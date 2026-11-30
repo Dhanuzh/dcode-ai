@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.0.99 — 2026-11-30
+
+### Fixed
+- **Claude couldn't see pasted images or screenshots** with the Claude
+  account backend (`claude`): the conversation went to it as text only, so
+  the model got `[Image #1]` and a path it couldn't open — then the file
+  was deleted after sending. Images now go along as image blocks (as with
+  the API backend), up to the 8 newest per turn; browser screenshots and
+  images from MCP tools reach it too.
+
 ## 1.0.98 — 2026-11-30
 
 ### New

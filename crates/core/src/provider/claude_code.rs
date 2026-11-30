@@ -21,7 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dcode_ai_common::config::{AnthropicConfig, DcodeAiConfig};
-use dcode_ai_common::message::{Message, MessageContent, Role};
+use dcode_ai_common::message::{ContentPart, Message, MessageContent, Role};
 use dcode_ai_common::provider_runtime::{has_claude_cli, windows_compat_command_tokio};
 use dcode_ai_common::tool::{ToolCall, ToolDefinition};
 use serde_json::{Value, json};
@@ -118,8 +118,8 @@ impl Provider for ClaudeCodeProvider {
     fn capabilities(&self) -> ProviderCapabilities {
         ProviderCapabilities {
             supports_thinking_stream: ClaudeFamily::for_model(&self.config.model).is_adaptive(),
-            // Input is sent as text; image parts are referenced by path only.
-            supports_native_images: false,
+            // Images go to `claude` as image blocks beside the text.
+            supports_native_images: true,
             supports_video: false,
         }
     }
@@ -207,7 +207,7 @@ impl Provider for ClaudeCodeProvider {
             new
         });
 
-        let (mut session, payload) = match reusable {
+        let (mut session, payload, with_images) = match reusable {
             Some(new_messages) => {
                 let mut session = slot.take().expect("checked above");
                 let added: Vec<&ToolDefinition> = tools
@@ -226,7 +226,7 @@ impl Provider for ClaudeCodeProvider {
                 for t in added {
                     session.tools_sent.insert(t.name.clone(), tool_hash(t));
                 }
-                (session, payload)
+                (session, payload, new_messages)
             }
             None => {
                 if let Some(mut old) = slot.take() {
@@ -242,7 +242,7 @@ impl Provider for ClaudeCodeProvider {
                 .await?;
                 session.tools_sent = tool_hashes.clone();
                 SESSION_STARTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                (session, render_replay(conversation))
+                (session, render_replay(conversation), conversation)
             }
         };
         drop(slot);
@@ -255,7 +255,7 @@ impl Provider for ClaudeCodeProvider {
 
         let line = json!({
             "type": "user",
-            "message": { "role": "user", "content": payload },
+            "message": { "role": "user", "content": user_content(payload, with_images, workspace_root) },
         });
         let mut bytes =
             serde_json::to_vec(&line).map_err(|e| ProviderError::Other(e.to_string()))?;
@@ -317,7 +317,10 @@ async fn one_shot(
     let mut session = spawn_session(model, None, &system, 0, workspace_root).await?;
     let line = json!({
         "type": "user",
-        "message": { "role": "user", "content": payload },
+        "message": {
+            "role": "user",
+            "content": user_content(payload, &messages[system_len..], workspace_root),
+        },
     });
     let mut bytes = serde_json::to_vec(&line).map_err(|e| ProviderError::Other(e.to_string()))?;
     bytes.push(b'\n');
@@ -1209,6 +1212,49 @@ fn render_message(message: &Message, conversation: &[Message], out: &mut String,
     }
 }
 
+/// Most images sent in one turn (newest kept): a replay of a long chat with
+/// many screenshots shouldn't become one huge message.
+const MAX_IMAGES: usize = 8;
+
+/// The turn's text plus the images in `messages` as image blocks — `claude`'s
+/// stream-json input takes the API's content blocks, so the model sees them
+/// (before, it got only `[Image #1]` and a path it couldn't open). An image
+/// already deleted after an earlier send is skipped; its placeholder text
+/// stays in the transcript.
+fn user_content(payload: String, messages: &[Message], workspace_root: &Path) -> Value {
+    use base64::{Engine, engine::general_purpose::STANDARD as B64};
+    let mut images: Vec<Value> = messages
+        .iter()
+        .filter(|m| matches!(m.role, Role::User | Role::Tool))
+        .filter_map(|m| match &m.content {
+            MessageContent::Parts(parts) => Some(parts),
+            MessageContent::Text(_) => None,
+        })
+        .flatten()
+        .filter_map(|p| match p {
+            ContentPart::Image { media_type, path } => {
+                let (bytes, media) =
+                    crate::image_shrink::read_for_model(&workspace_root.join(path), media_type)
+                        .ok()?;
+                Some(json!({
+                    "type": "image",
+                    "source": { "type": "base64", "media_type": media, "data": B64.encode(bytes) },
+                }))
+            }
+            ContentPart::Text { .. } => None,
+        })
+        .collect();
+    if images.is_empty() {
+        return Value::String(payload);
+    }
+    if images.len() > MAX_IMAGES {
+        images.drain(..images.len() - MAX_IMAGES);
+    }
+    let mut blocks = vec![json!({ "type": "text", "text": payload })];
+    blocks.extend(images);
+    Value::Array(blocks)
+}
+
 fn message_text(content: &MessageContent) -> String {
     content.to_summary_text()
 }
@@ -1253,6 +1299,45 @@ mod tests {
 
     use super::*;
     use dcode_ai_common::message::MessageToolCall;
+
+    #[test]
+    fn images_go_to_claude_as_image_blocks() {
+        let dir = tempfile::tempdir().unwrap();
+        // 1×1 PNG.
+        let png = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x06, 0x00, 0x00,
+            0x00, 0x1F, 0x15, 0xC4, 0x89, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x44, 0x41, 0x54, 0x78,
+            0x9C, 0x63, 0x00, 0x01, 0x00, 0x00, 0x05, 0x00, 0x01, 0x0D, 0x0A, 0x2D, 0xB4, 0x00,
+            0x00, 0x00, 0x00, 0x49, 0x45, 0x4E, 0x44, 0xAE, 0x42, 0x60, 0x82,
+        ];
+        std::fs::write(dir.path().join("shot.png"), png).unwrap();
+        let msg = Message::user_with_parts(vec![
+            ContentPart::Text {
+                text: "look [Image #1]".into(),
+            },
+            ContentPart::Image {
+                media_type: "image/png".into(),
+                path: "shot.png".into(),
+            },
+            // Deleted after an earlier send: skipped, not an error.
+            ContentPart::Image {
+                media_type: "image/png".into(),
+                path: "gone.png".into(),
+            },
+        ]);
+        let content = user_content("USER:\nlook".into(), &[msg], dir.path());
+        let blocks = content.as_array().expect("blocks");
+        assert_eq!(blocks.len(), 2);
+        assert_eq!(blocks[0]["type"], "text");
+        assert_eq!(blocks[1]["type"], "image");
+        assert_eq!(blocks[1]["source"]["type"], "base64");
+        // No images: plain text as before.
+        assert_eq!(
+            user_content("hi".into(), &[Message::user("hi")], dir.path()),
+            Value::String("hi".into())
+        );
+    }
 
     fn split_all(chunks: &[&str]) -> (Vec<Segment>, Result<Option<String>, String>) {
         let mut s = ToolCallSplitter::default();
