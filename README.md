@@ -361,7 +361,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 
 ### 🤖 Agents and automation
 
-- **Sub-agents** in isolated git worktrees, with parent/child lineage. Merge, keep or discard their changes. They can run in the background while you keep chatting, within a token and time budget (`[harness] subagent_max_tokens`, `subagent_max_minutes`); `x` in the sub-agents list stops one.
+- **Sub-agents** in isolated git worktrees, with parent/child lineage. Merge, keep or discard their changes. They can run in the background while you keep chatting, within a token and time budget (`[harness] subagent_max_tokens`, `subagent_max_minutes`). The agents panel under the composer shows each one's task, latest step, time and tokens; `↓` on an empty composer (or `Ctrl+G`) picks one to open, and `x` stops it.
 - **Continue, fork, fleet:** the agent continues a sub-agent with `send_message` (history intact, same worktree) instead of starting over; `fork: true` gives a helper the whole conversation; **`/fleet [n] <task>`** splits a task into parallel sub-agents with dependencies and merges their branches as they finish.
 - **Swarm board:** sub-agents share a board (`swarm_post` / `swarm_read`): they claim their piece so nobody duplicates it, post findings and ask each other questions; new posts reach the others at their next step. `/fleet board` or the dashboard's swarm tab shows it.
 - **Workflow fan-out (`run_workflow`):** the agent runs a list of tasks (or one task per item: every file, every module, every failing test) with up to 8 sub-agents at a time, up to 100 tasks, each up to 2 hours, and gets every report back; progress (`12/40 done · 2 failed · ~6 min left`) shows on the swarm board, and cancelling stops them.

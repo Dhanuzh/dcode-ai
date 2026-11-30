@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.1.2 — 2026-12-01
+
+### New
+- **Background agents panel** under the composer, like Claude Code: one row
+  per sub-agent with its task, latest step, run time and tokens
+  (`20s · ↓ 50.8k tokens`). `↓` on an empty composer (or `Ctrl+G`) focuses
+  it: `↑↓` pick, Enter opens, `x` stops, Esc or typing goes back.
+- **Agents started together share one block**: `● 5 agents launched
+  (↓ to manage)` with a tree of their tasks, instead of a line per agent
+  plus a live activity line each.
+- **Footer and waiting line**: `· 3 agents · ↓ to manage` while they run,
+  and `✻ Waiting for 3 background agents to finish` between turns.
+
+### Fixed
+- **`Ctrl+G` showed nothing in the inline view**: the sub-agents list was
+  opened but never drawn, and the keys pressed went to it unseen. The new
+  panel is that list.
+
 ## 1.1.1 — 2026-11-30
 
 ### New
