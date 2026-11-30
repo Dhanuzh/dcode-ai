@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.1.1 — 2026-11-30
+
+### New
+- **Google Gemini (Vertex AI)** as a fourth provider: `dcode-ai login google`
+  (or "Google Gemini" in the sign-in picker and `/provider`) signs in with
+  Google's own `gcloud` (`gcloud auth application-default login`) and picks
+  your Google Cloud project. dcode-ai asks gcloud for an hour-long token
+  when needed and stores none. `/provider google`, `/models` (Gemini 3.5
+  Flash, 3 Pro preview, 2.5 Pro, 2.5 Flash; any id works),
+  `[provider.google] project / location / model`. Clear messages when the
+  Vertex AI API is off or the "Vertex AI User" role is missing. (Not the
+  Antigravity sign-in: Google doesn't allow other tools to use it.)
+- **`/talk call`**: a spoken conversation. Replies are read aloud sentence
+  by sentence while they're written (code is mentioned, not read; tool
+  work in a few words: "reading main.rs…"); talk over a reply to cut it
+  off; "goodbye" or Esc hangs up.
+- **`/talk check`**: walks through the microphone, pause detection, the
+  wake word, push-to-talk, another language and the reply voice, then
+  lists ✓/✗ with what to fix.
+- **`/talk model`**: shows and switches the speech model (tiny.en,
+  base.en, tiny, base, small — sizes shown; downloaded on first use).
+- **Video: keycaps** for keys pressed while recording (`Ctrl` `Shift` `P`),
+  at the bottom for a moment (`key_badges`: false hides them).
+- **Video: callouts** — `callouts` in the edit list: an arrow, a box or a
+  label pointing at something for a few seconds.
+- **Video: fades over cuts** — a short dissolve where the edit jumps over
+  a cut-out stretch (`cut_fades`: false for hard cuts).
+- **`/video fix`**: the agent fixes what `/video check` found (shortens a
+  line that runs past its footage or slows that part, moves lines and zooms
+  out of cut-away parts) and renders again.
+- **`/video timeline edit`**: move narration lines and zooms with the keys
+  (↑↓ pick, ←→ 0.1 s, Shift 1 s, Enter saves, Esc cancels).
+
 ## 1.0.99 — 2026-11-30
 
 ### Fixed
