@@ -801,6 +801,7 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
                 "/connect",
                 "/setup",
                 "/reload",
+                "/restart",
             ],
         ),
         (

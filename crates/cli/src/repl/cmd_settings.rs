@@ -79,7 +79,7 @@ impl Repl {
                         format!("[update] {tag} is available — /update installs it")
                     }
                     Ok(crate::self_update::Outcome::Updated { tag, path }) => format!(
-                        "[update] installed {tag} at {} — restart dcode-ai to use it",
+                        "[update] installed {tag} at {} — /restart to use it now",
                         path.display()
                     ),
                     Ok(crate::self_update::Outcome::NeedsSudo {
@@ -118,7 +118,7 @@ impl Repl {
                             let _ = std::fs::remove_dir_all(&pending.work);
                             match r {
                                 Ok(()) => format!(
-                                    "[update] installed {tag} at {} — restart dcode-ai to use it",
+                                    "[update] installed {tag} at {} — /restart to use it now",
                                     pending.target.display()
                                 ),
                                 Err(e) => format!("[update] not installed: {e}"),

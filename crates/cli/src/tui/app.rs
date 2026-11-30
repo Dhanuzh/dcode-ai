@@ -1185,6 +1185,7 @@ pub fn run_blocking(
             if !was_busy && g.busy {
                 busy_since = Some(std::time::Instant::now());
             }
+            g.sync_prompt_draft();
             had_active_question = g.active_question.is_some();
             was_busy = g.busy;
             had_active_approval = g.active_approval.is_some();

@@ -729,7 +729,15 @@ fn main() -> ExitCode {
                 })
         })
         .expect("spawn main thread");
-    result.join().unwrap_or(ExitCode::FAILURE)
+    let code = result.join().unwrap_or(ExitCode::FAILURE);
+    // `/restart`: the session ended cleanly; come back on the new binary.
+    if let Some(session) = self_update::take_restart() {
+        let err = self_update::restart_into(session.as_deref());
+        let again = session.map_or("dcode-ai".to_string(), |s| format!("dcode-ai --resume {s}"));
+        eprintln!("Error: could not restart dcode-ai: {err} — run `{again}`");
+        return ExitCode::FAILURE;
+    }
+    code
 }
 
 /// An error from writing our output to a reader that closed early.

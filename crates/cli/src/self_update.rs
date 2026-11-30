@@ -177,6 +177,48 @@ fn is_homebrew_install(exe: &Path) -> bool {
         && exe.to_string_lossy().contains("/dcode-ai/")
 }
 
+/// The session `/restart` asked to come back to, read by `main` once the
+/// interactive session has ended (screen restored, session saved).
+/// `Some(None)`: restart without a conversation to resume.
+static RESTART: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
+
+pub fn request_restart(session_id: Option<String>) {
+    if let Ok(mut r) = RESTART.lock() {
+        *r = Some(session_id);
+    }
+}
+
+pub fn take_restart() -> Option<Option<String>> {
+    RESTART.lock().ok().and_then(|mut r| r.take())
+}
+
+/// Start dcode-ai again — the binary now on disk, so an update installed in
+/// the background is used — resuming `session` in this folder. On Unix the
+/// process replaces itself (same terminal, same PID; also under `dcode-ai
+/// host`); elsewhere it runs the new one and waits. Returns only on failure.
+pub fn restart_into(session: Option<&str>) -> std::io::Error {
+    let exe = match std::env::current_exe() {
+        Ok(e) => e,
+        Err(e) => return e,
+    };
+    let mut cmd = std::process::Command::new(exe);
+    if let Some(session) = session {
+        cmd.arg("--resume").arg(session);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.exec()
+    }
+    #[cfg(not(unix))]
+    {
+        match cmd.status() {
+            Ok(status) => std::process::exit(status.code().unwrap_or(0)),
+            Err(e) => e,
+        }
+    }
+}
+
 pub async fn update(
     check_only: bool,
     force: bool,

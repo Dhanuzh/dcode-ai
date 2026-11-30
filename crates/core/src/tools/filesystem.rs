@@ -80,6 +80,36 @@ const DEFAULT_READ_CHARS: usize = 20_000;
 
 /// The requested lines of `content`, or as much as fits from the top. A
 /// partial read ends with a note giving the total and the next offset.
+/// Why `path` can't be read as a file, when it is something else: a named
+/// pipe (a `.env` served by a secrets manager) blocks a read until something
+/// writes to it — forever, often; a device can stream without end.
+fn not_a_regular_file(path: &std::path::Path) -> Option<String> {
+    let ft = std::fs::metadata(path).ok()?.file_type();
+    if ft.is_file() {
+        return None;
+    }
+    if ft.is_dir() {
+        return Some("is a directory — list it with list_directory".into());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::FileTypeExt;
+        if ft.is_fifo() {
+            return Some(
+                "is a named pipe (FIFO); reading it would wait for a writer, so it isn't read"
+                    .into(),
+            );
+        }
+        if ft.is_socket() {
+            return Some("is a socket, not a file".into());
+        }
+        if ft.is_char_device() || ft.is_block_device() {
+            return Some("is a device, not a file".into());
+        }
+    }
+    Some("is not a regular file".into())
+}
+
 fn read_window(content: &str, offset: Option<usize>, limit: Option<usize>) -> String {
     if offset.is_none() && limit.is_none() && content.len() <= DEFAULT_READ_CHARS {
         return content.to_string();
@@ -163,6 +193,14 @@ impl ToolExecutor for ReadFileTool {
                     .extension()
                     .and_then(|e| e.to_str())
                     .map(str::to_ascii_lowercase);
+                if let Some(why) = not_a_regular_file(&canonical) {
+                    return ToolResult {
+                        call_id: call.id.clone(),
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!("{path} {why}")),
+                    };
+                }
                 let offset = call.input["offset"].as_u64().map(|n| n as usize);
                 let limit = call.input["limit"].as_u64().map(|n| n as usize);
                 if ext.as_deref() == Some("pdf") {
@@ -230,6 +268,30 @@ impl ToolExecutor for ReadFileTool {
 #[cfg(test)]
 mod read_window_tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_named_pipe_is_refused_not_waited_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join(".env");
+        let ok = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if !ok {
+            return; // no mkfifo here
+        }
+        assert!(not_a_regular_file(&fifo).unwrap().contains("named pipe"));
+        assert!(
+            not_a_regular_file(dir.path())
+                .unwrap()
+                .contains("directory")
+        );
+        let file = dir.path().join("a.txt");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(not_a_regular_file(&file), None);
+    }
 
     #[test]
     fn pdf_pages_are_windowed() {

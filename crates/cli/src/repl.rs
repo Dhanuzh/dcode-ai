@@ -1012,6 +1012,20 @@ impl Repl {
 
         match command {
             "/q" | "/quit" | "/exit" => return Ok(false),
+            // Leave like /exit (session saved, screen restored), then start
+            // again on the binary now installed, in this conversation.
+            "/restart" => {
+                // Nothing said yet: nothing saved to resume, start fresh.
+                let said = self
+                    .runtime
+                    .messages()
+                    .iter()
+                    .any(|m| m.role == dcode_ai_common::message::Role::User);
+                crate::self_update::request_restart(
+                    said.then(|| self.runtime.session_id().to_string()),
+                );
+                return Ok(false);
+            }
             "/stop" | "/run-bg" | "/bashes" | "/tasks" | "/ps" | "/session-name" | "/rename"
             | "/rewind" | "/clear" | "/undo" | "/redo" | "/fork" | "/approve" | "/input"
             | "/side" | "/delete" | "/compact" | "/logs" | "/attach" | "/sessions"
@@ -1739,6 +1753,22 @@ impl Repl {
         let mut mcp_auth: Option<cmd_mcp::McpAuthTask> = None;
 
         loop {
+            // Commands sent during the last turn come before the queued
+            // messages, and quitting drops the queue: messages queued before
+            // `/exit` (or Ctrl+C twice) must not run after it.
+            while let Ok(cmd) = cmd_rx.try_recv() {
+                pending_cmds.push_back(cmd);
+            }
+            if pending_cmds.iter().any(is_exit_cmd)
+                && let Ok(mut g) = tui_state.lock()
+            {
+                g.followup_queue.clear();
+                if let Some(inbox) = &g.steer_inbox
+                    && let Ok(mut inbox) = inbox.lock()
+                {
+                    inbox.clear();
+                }
+            }
             // Messages typed during the last turn: ones the agent did not
             // get to (sent as Enter right as it finished) go first, then the
             // queued ones, one turn each.
@@ -2038,7 +2068,7 @@ impl Repl {
                         Ok(()) => {
                             let _ = std::fs::remove_dir_all(&pending.work);
                             format!(
-                                "[update] installed {} at {} — restart dcode-ai to use it",
+                                "[update] installed {} at {} — /restart to use it now",
                                 pending.tag,
                                 pending.target.display()
                             )
@@ -3828,7 +3858,9 @@ fn spawn_auto_update(st: Arc<Mutex<TuiSessionState>>) {
         };
         let line = match crate::self_update::update(false, false, &|_| {}).await {
             Ok(crate::self_update::Outcome::Updated { tag, .. }) => {
-                format!("⬆ dcode-ai updated to {tag} — restart dcode-ai to use it")
+                format!(
+                    "⬆ dcode-ai updated to {tag} — /restart to use it now (this conversation stays)"
+                )
             }
             Ok(crate::self_update::Outcome::NeedsSudo { tag, work, .. }) => {
                 let _ = std::fs::remove_dir_all(&work);
@@ -3845,4 +3877,13 @@ fn spawn_auto_update(st: Arc<Mutex<TuiSessionState>>) {
             g.touch_transcript();
         }
     });
+}
+
+/// `TuiCmd::Exit`, or `/exit` (`/quit`, `/q`) sent as a line.
+fn is_exit_cmd(cmd: &TuiCmd) -> bool {
+    match cmd {
+        TuiCmd::Exit => true,
+        TuiCmd::Submit(line) => matches!(line.trim(), "/q" | "/quit" | "/exit" | "/restart"),
+        _ => false,
+    }
 }

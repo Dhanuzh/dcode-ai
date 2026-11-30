@@ -411,6 +411,9 @@ pub struct TuiSessionState {
     pub command_palette_query: String,
     /// Approval request currently waiting for a local TUI answer.
     pub active_approval: Option<ApprovalRequest>,
+    /// What was in the composer when a permission prompt or question took
+    /// it over; put back once it's answered (`sync_prompt_draft`).
+    pub draft_before_prompt: Option<String>,
     /// Allow-pattern of the most recent approval request (persists after the
     /// request resolves) so `/approve` can re-allow it for the session.
     pub last_approval_pattern: Option<String>,

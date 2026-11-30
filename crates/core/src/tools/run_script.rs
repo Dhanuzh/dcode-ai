@@ -117,6 +117,15 @@ fn host_call(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVal
     }
 }
 
+/// `__mcp_name(server, tool)` → the tool's name as registered (cleaned up
+/// the same way, so `mcp["my.server"].tool()` finds it).
+fn host_mcp_name(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let server = str_arg(args, 0, ctx)?;
+    let tool = str_arg(args, 1, ctx)?;
+    let name = crate::tools::mcp::mcp_tool_name(&server, &tool);
+    Ok(JsValue::from(JsString::from(name.as_str())))
+}
+
 /// `__parallel(callsJson)` → JSON `[{ok, text} | {ok: false, error}]`.
 fn host_parallel(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let json = str_arg(args, 0, ctx)?;
@@ -191,7 +200,7 @@ fn host_print(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsVa
 const PRELUDE: &str = r#"
 const tools = new Proxy({}, { get: (_, name) => (args) => __call(String(name), JSON.stringify(args ?? {})) });
 const mcp = new Proxy({}, { get: (_, server) => new Proxy({}, {
-  get: (_, tool) => (args) => __call("mcp__" + String(server) + "__" + String(tool), JSON.stringify(args ?? {})) }) });
+  get: (_, tool) => (args) => __call(__mcp_name(String(server), String(tool)), JSON.stringify(args ?? {})) }) });
 const console = { log: (...a) => print(...a), error: (...a) => print(...a) };
 const log = (...a) => print(...a);
 const preview = (v, n = 2000) => {
@@ -222,6 +231,12 @@ pub fn run(code: String, tx: tokio::sync::mpsc::UnboundedSender<ScriptMsg>) {
             js_string!("__call"),
             2,
             NativeFunction::from_fn_ptr(host_call),
+        )
+        .map_err(|e| e.to_string())?;
+        ctx.register_global_callable(
+            js_string!("__mcp_name"),
+            2,
+            NativeFunction::from_fn_ptr(host_mcp_name),
         )
         .map_err(|e| e.to_string())?;
         ctx.register_global_callable(

@@ -2331,7 +2331,7 @@ impl Supervisor {
             .cloned()
             .collect();
         for name in &removed {
-            let prefix = format!("mcp__{name}__");
+            let prefix = dcode_ai_core::tools::mcp::mcp_tool_prefix(name);
             self.agent
                 .tools
                 .retain_by_name(|tool| !tool.starts_with(&prefix));
@@ -2402,7 +2402,7 @@ impl Supervisor {
 
     /// Tools this session has from MCP server `name`.
     pub fn mcp_tool_count(&self, name: &str) -> usize {
-        let prefix = format!("mcp__{name}__");
+        let prefix = dcode_ai_core::tools::mcp::mcp_tool_prefix(name);
         self.agent
             .tools
             .count_matching(|tool| tool.starts_with(&prefix))
@@ -2410,7 +2410,7 @@ impl Supervisor {
 
     /// Drop MCP server `name` from this session: its connection and tools.
     pub async fn disconnect_mcp_server(&mut self, name: &str) {
-        let prefix = format!("mcp__{name}__");
+        let prefix = dcode_ai_core::tools::mcp::mcp_tool_prefix(name);
         self.agent
             .tools
             .retain_by_name(|tool| !tool.starts_with(&prefix));

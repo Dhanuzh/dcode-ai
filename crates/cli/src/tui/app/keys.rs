@@ -52,6 +52,8 @@ pub(super) fn handle_key_event(
         }
         return KeyFlow::Continue;
     }
+    // A prompt that arrived since the last tick takes the composer first.
+    g.sync_prompt_draft();
     // Customizable keybindings: translate the key through the
     // user's remap (rewrite custom→default, suppress reassigned
     // defaults). No-op when nothing is remapped.

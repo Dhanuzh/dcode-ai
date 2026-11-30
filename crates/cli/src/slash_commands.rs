@@ -123,6 +123,7 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/plugins",
     "/setup",
     "/update",
+    "/restart",
     "/goal",
     "/reload",
     "/verify",
@@ -315,6 +316,7 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/security-review" => "security review of pending changes (or the branch vs its base)",
         "/pr-comments" => "fetch the PR's review comments (gh) and summarize what to change",
         "/reload" => "reload MCP servers, hooks and commands from config and plugins",
+        "/restart" => "restart dcode-ai (e.g. after an update) and continue this conversation",
         "/plugins" => "list plugins; /plugins enable|disable <name>",
         "/goal" => {
             "keep working across turns until an objective is done: /goal <objective> [--budget N] · pause · resume · clear"

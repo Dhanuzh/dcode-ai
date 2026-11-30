@@ -16,6 +16,44 @@ use tokio::sync::{Mutex, mpsc};
 pub const DEFAULT_STARTUP_TIMEOUT: Duration = Duration::from_secs(30);
 pub const DEFAULT_TOOL_TIMEOUT: Duration = Duration::from_secs(300);
 
+/// Longest tool name every provider takes (OpenAI-style APIs, Copilot: 64).
+const MAX_TOOL_NAME: usize = 64;
+
+/// A server or tool name as providers accept it: `[A-Za-z0-9_-]`, anything
+/// else becomes `_`. A server named `my.server` or a tool `get user` made the
+/// whole request fail before.
+fn name_part(s: &str) -> String {
+    s.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// `mcp__<server>__`: every tool of that server starts with it.
+pub fn mcp_tool_prefix(server: &str) -> String {
+    format!("mcp__{}__", name_part(server))
+}
+
+/// The name the model sees for `tool` of `server`: valid characters only and
+/// at most 64 long. A longer one keeps its start and ends in a short hash of
+/// the full name, so two long names stay apart (and stay the same every run).
+pub fn mcp_tool_name(server: &str, tool: &str) -> String {
+    let full = format!("{}{}", mcp_tool_prefix(server), name_part(tool));
+    if full.len() <= MAX_TOOL_NAME {
+        return full;
+    }
+    // FNV-1a: stable across runs and Rust versions, unlike DefaultHasher.
+    let hash = full.bytes().fold(0x811c_9dc5_u32, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    format!("{}_{hash:08x}", &full[..MAX_TOOL_NAME - 9])
+}
+
 /// Aggregates and manages long-lived MCP server connections.
 pub struct McpConnectionManager {
     workspace_root: PathBuf,
@@ -212,7 +250,7 @@ impl McpTool {
         server_config: McpServerConfig,
         tool_schema: McpToolSchema,
     ) -> Self {
-        let prefixed_name = format!("mcp__{}__{}", server_config.name, tool_schema.name);
+        let prefixed_name = mcp_tool_name(&server_config.name, &tool_schema.name);
         let definition = ToolDefinition {
             name: prefixed_name,
             description: tool_schema.description.unwrap_or_else(|| {
@@ -1130,6 +1168,33 @@ pub fn with_login_hint(server: &str, err: &str) -> String {
         format!("{err} — run `dcode-ai mcp login {server}`")
     } else {
         err.to_string()
+    }
+}
+
+#[cfg(test)]
+mod tool_name_tests {
+    use super::*;
+
+    #[test]
+    fn tool_names_are_valid_for_every_provider() {
+        assert_eq!(
+            mcp_tool_name("github", "list_issues"),
+            "mcp__github__list_issues"
+        );
+        assert_eq!(
+            mcp_tool_name("my.server", "get user"),
+            "mcp__my_server__get_user"
+        );
+        let long = mcp_tool_name("atlassian", &"x".repeat(80));
+        assert_eq!(long.len(), 64);
+        assert!(long.starts_with(&mcp_tool_prefix("atlassian")));
+        assert_ne!(long, mcp_tool_name("atlassian", &"x".repeat(81)));
+        assert_eq!(long, mcp_tool_name("atlassian", &"x".repeat(80)));
+        let ok = |n: &str| {
+            n.chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        };
+        assert!(ok(&mcp_tool_name("ünïcode srv", "tool/with:colons")));
     }
 }
 

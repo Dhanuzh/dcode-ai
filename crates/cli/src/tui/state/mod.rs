@@ -145,6 +145,7 @@ impl TuiSessionState {
             command_palette_open: false,
             command_palette_query: String::new(),
             active_approval: None,
+            draft_before_prompt: None,
             last_approval_pattern: None,
             approval_option_index: 0,
             approval_hunk_selection: Vec::new(),
@@ -1108,6 +1109,26 @@ impl TuiSessionState {
                 self.refresh_palette_text_hits();
                 self.clamp_palette_index();
             }
+        }
+    }
+
+    /// A permission prompt or question answers through the composer, so a
+    /// half-typed message would be taken as the answer — or wiped by it.
+    /// Set it aside when one opens; put it back when none is left.
+    pub fn sync_prompt_draft(&mut self) {
+        let prompt = self.active_approval.is_some() || self.active_question.is_some();
+        match (prompt, self.draft_before_prompt.is_some()) {
+            (true, false) => {
+                let draft = self.take_input_text();
+                self.draft_before_prompt = Some(draft);
+            }
+            (false, true) => {
+                let draft = self.draft_before_prompt.take().unwrap_or_default();
+                if !draft.is_empty() && self.composer.text().trim().is_empty() {
+                    self.set_input_text(draft);
+                }
+            }
+            _ => {}
         }
     }
 

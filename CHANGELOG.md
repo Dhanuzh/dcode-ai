@@ -1,5 +1,33 @@
 # Changelog
 
+## 1.0.98 — 2026-11-30
+
+### New
+- **`/restart`**: an update installed in the background is used right away,
+  without losing your place: dcode-ai exits as `/exit` does and starts
+  again on the new binary, resuming this conversation. The "updated to …"
+  notice now points to it.
+
+### Fixed
+- **MCP tools with unusual names broke every request**: a server called
+  `my.server`, a tool with a space or a colon, or a name over 64 characters
+  made Copilot and the Claude API refuse the whole request. Names are now
+  cleaned up to `[A-Za-z0-9_-]` and kept to 64 (long ones end in a short
+  stable hash); `mcp.server.tool()` in scripts still finds them.
+- **Reading a named pipe hung the turn**: the read tool now refuses a FIFO
+  (e.g. a `.env` served by a secrets manager), a socket, a device or a
+  folder and says what it is, instead of waiting for a writer forever.
+- **Answering a permission prompt or question lost your half-typed
+  message** (y / n / a cleared the composer; Enter could even send the
+  draft as the answer). The draft is set aside while the prompt is open and
+  comes back after.
+- **Messages queued before `/exit` ran anyway**: quitting (also Ctrl+C
+  twice, `/restart`) now drops the queue, and commands sent during a turn
+  run before the queued messages.
+
+### Housekeeping
+- Removed the leftover `crates/web-api` folder.
+
 ## 1.0.97 — 2026-11-27
 
 ### Fixed
