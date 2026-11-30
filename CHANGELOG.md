@@ -9,6 +9,11 @@
   was deleted after sending. Images now go along as image blocks (as with
   the API backend), up to the 8 newest per turn; browser screenshots and
   images from MCP tools reach it too.
+- **Images forgotten after the first step (Copilot and Claude)**: an
+  attached image was deleted and replaced by "[image processed and removed
+  after send]" as soon as the model first replied — so once it read a file
+  or ran a tool, its next step no longer had the picture ("I can't see the
+  images, they were removed"). Images now stay for the whole session.
 
 ## 1.0.98 — 2026-11-30
 

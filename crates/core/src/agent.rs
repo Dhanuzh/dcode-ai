@@ -7,7 +7,6 @@ use dcode_ai_common::tool::{PermissionTier, ToolCall, ToolDefinition, ToolResult
 use futures_util::StreamExt;
 use futures_util::stream::FuturesUnordered;
 use serde_json::json;
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -418,7 +417,6 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
 
         let mut turn = 0_u32;
         let mut empty_retries = 0_u32;
-        let mut attachments_cleaned = attachments.is_empty();
         const MAX_EMPTY_RETRIES: u32 = 2;
         // Consecutive failures of the same tool — stops infinite retry loops.
         let mut consecutive_tool_failures: u32 = 0;
@@ -794,11 +792,6 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                 self.undo.abort_turn();
                 return Err(ProviderError::RequestFailed(message));
             };
-
-            if !attachments_cleaned {
-                cleanup_processed_attachments(&mut self.messages, workspace_root, attachments);
-                attachments_cleaned = true;
-            }
 
             if tool_calls.is_empty() {
                 if assistant_text.trim().is_empty() {
@@ -2089,37 +2082,6 @@ fn image_paths_in(output: &str) -> Vec<String> {
         })
         .take(4)
         .collect()
-}
-
-fn cleanup_processed_attachments(
-    messages: &mut [Message],
-    workspace_root: &Path,
-    attachments: &[ImageAttachment],
-) {
-    let removed_paths: HashSet<String> = attachments.iter().map(|a| a.path.clone()).collect();
-    if removed_paths.is_empty() {
-        return;
-    }
-
-    for message in messages {
-        let _ = message.content.strip_image_paths(&removed_paths);
-    }
-
-    for attachment in attachments {
-        let full_path = workspace_root.join(&attachment.path);
-        if let Err(err) = std::fs::remove_file(&full_path)
-            && err.kind() != std::io::ErrorKind::NotFound
-        {
-            tracing::warn!(
-                "failed to remove processed image attachment {}: {}",
-                full_path.display(),
-                err
-            );
-        }
-        if let Some(parent) = full_path.parent() {
-            let _ = std::fs::remove_dir(parent);
-        }
-    }
 }
 
 /// The part of a shell command that decides its safety: leading
