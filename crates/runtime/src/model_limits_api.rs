@@ -193,6 +193,15 @@ pub async fn fetch_provider_model_ids(
             })?;
         return finish_catalog(provider.display_name(), ids);
     }
+    // Vertex has no documented model list for its OpenAI-compatible API:
+    // the known Gemini ids (any other can be typed with /model).
+    if provider == ProviderKind::Google {
+        let ids = dcode_ai_core::provider::google::GEMINI_MODELS
+            .iter()
+            .map(|m| m.to_string())
+            .collect();
+        return finish_catalog(provider.display_name(), ids);
+    }
     let cache_tag = disk_cache_tag(config);
     if let Some(ids) = disk_cache_read(&cache_tag) {
         tracing::debug!(provider = %provider.display_name(), "model catalog loaded from disk cache");
@@ -201,7 +210,7 @@ pub async fn fetch_provider_model_ids(
     let ids = match provider {
         ProviderKind::Anthropic => fetch_claude_model_ids(config).await?,
         ProviderKind::Copilot => fetch_copilot_model_ids(config).await?,
-        ProviderKind::Local => unreachable!("handled above"),
+        ProviderKind::Local | ProviderKind::Google => unreachable!("handled above"),
     };
     let ids = finish_catalog(provider.display_name(), ids)?;
     disk_cache_write(&cache_tag, &ids);
@@ -324,6 +333,7 @@ fn disk_cache_tag(config: &DcodeAiConfig) -> String {
             .map(|k| secret_tag(&k))
             .unwrap_or(0),
         ProviderKind::Local => secret_tag(&config.provider.local.base_url),
+        ProviderKind::Google => secret_tag(&config.provider.google.project),
         ProviderKind::Anthropic => secret_tag(&format!(
             "{:?}/{}",
             config.provider.anthropic.backend,

@@ -1376,6 +1376,8 @@ struct Scene<'a> {
     clicks: Vec<&'a Event>,
     /// Clicks and typing with the element's size, for highlights.
     targets: Vec<&'a Event>,
+    /// Keys pressed (recording second, key), for keycap badges.
+    presses: Vec<(f64, String)>,
     /// When each marked action's page went away: (action time, end).
     ends: Vec<(f64, f64)>,
     privacy: &'a [Privacy],
@@ -1872,6 +1874,23 @@ fn compose(sc: &Scene, fr: &mut Frames, s: f64, w: u32, h: u32, shutter: f64) ->
             spotlight(&mut img, (ax, ay, bx - ax, by - ay), wgt as f32);
         }
     }
+    for c in &sc.edl.callouts {
+        let d = s - c.at;
+        if d < 0.0 || d >= c.seconds || s >= sc.end_of(c.at) {
+            continue;
+        }
+        let alpha = (ease(d / 0.25) * ease((c.seconds - d) / 0.25)) as f32;
+        let (ox, oy) = to_out(c.x, c.y);
+        let scale = ratio * k;
+        draw_callout(
+            &mut img,
+            c,
+            (ox, oy),
+            (c.w * scale, c.h * scale),
+            (w.min(h) as f64 / 720.0).max(0.6),
+            alpha,
+        );
+    }
     if sc.edl.cursor {
         let unit = (w.min(h) as f64 / 720.0).max(0.6);
         let mut pressed = 1.0;
@@ -2021,6 +2040,211 @@ fn crossfade(mut a: RgbImage, b: &RgbImage, k: f32) -> RgbImage {
 
 /// Seconds of a crossfade between a card and the footage.
 const XFADE: f64 = 0.45;
+/// Seconds of the dissolve over a jump between kept stretches.
+const CUT_FADE: f64 = 0.3;
+/// Seconds a pressed key stays on screen.
+const KEY_BADGE_SECONDS: f64 = 1.4;
+/// Callout colour.
+const CALLOUT: [u8; 3] = [255, 92, 56];
+
+/// Keycaps for a key press (`Ctrl+Shift+P` → three caps), bottom centre,
+/// pressed down for a moment, then fading out.
+fn key_badge(img: &mut RgbImage, f: &FontRef, key: &str, since: f64) {
+    let (w, h) = img.dimensions();
+    let px = (h as f32 * 0.04).clamp(14.0, 48.0);
+    let alpha = (ease(since / 0.12) * ease((KEY_BADGE_SECONDS - since) / 0.3)) as f32;
+    if alpha <= 0.0 {
+        return;
+    }
+    let caps: Vec<&str> = if key == "+" {
+        vec!["+"]
+    } else {
+        key.split('+')
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .collect()
+    };
+    let pad = px * 0.55;
+    let gap = px * 0.6;
+    let widths: Vec<f32> = caps
+        .iter()
+        .map(|c| text_width(f, px, c).max(px * 0.9) + pad * 2.0)
+        .collect();
+    let total: f32 = widths.iter().sum::<f32>() + gap * (caps.len().saturating_sub(1)) as f32;
+    let cap_h = px * 1.9;
+    // Pressed: the caps sit a little lower for the first moment.
+    let dip = if since < 0.15 { px * 0.08 } else { 0.0 };
+    let y = h as f32 * 0.74 + dip;
+    let mut x = (w as f32 - total) / 2.0;
+    for (i, (c, cw)) in caps.iter().zip(&widths).enumerate() {
+        // Shadow, the cap's side, its top.
+        fill_round_rect(
+            img,
+            (x, y + px * 0.18, *cw, cap_h),
+            px * 0.4,
+            [10, 12, 18],
+            0.35 * alpha,
+        );
+        fill_round_rect(
+            img,
+            (x, y + px * 0.1 - dip, *cw, cap_h),
+            px * 0.4,
+            [58, 62, 74],
+            0.95 * alpha,
+        );
+        fill_round_rect(
+            img,
+            (x, y - dip, *cw, cap_h - px * 0.12),
+            px * 0.4,
+            [32, 35, 44],
+            0.95 * alpha,
+        );
+        let tw = text_width(f, px, c);
+        draw_text(
+            img,
+            f,
+            px,
+            x + (cw - tw) / 2.0,
+            y - dip + cap_h * 0.66,
+            c,
+            [240, 242, 248],
+            alpha,
+        );
+        x += cw;
+        if i + 1 < caps.len() {
+            // On a small dark disc, so it shows on light and dark footage.
+            let d = px * 0.95;
+            fill_round_rect(
+                img,
+                (x + (gap - d) / 2.0, y + (cap_h - d) / 2.0, d, d),
+                d / 2.0,
+                [32, 35, 44],
+                0.85 * alpha,
+            );
+            let pw = text_width(f, px * 0.8, "+");
+            draw_text(
+                img,
+                f,
+                px * 0.8,
+                x + (gap - pw) / 2.0,
+                y + cap_h / 2.0 + px * 0.28,
+                "+",
+                [240, 242, 248],
+                alpha,
+            );
+            x += gap;
+        }
+    }
+}
+
+/// A round brush stroke from `a` to `b`.
+fn stroke(img: &mut RgbImage, a: (f64, f64), b: (f64, f64), width: f64, c: [u8; 3], alpha: f32) {
+    let len = ((b.0 - a.0).powi(2) + (b.1 - a.1).powi(2)).sqrt();
+    let r = width / 2.0;
+    let x0 = (a.0.min(b.0) - r - 1.0).floor() as i64;
+    let x1 = (a.0.max(b.0) + r + 1.0).ceil() as i64;
+    let y0 = (a.1.min(b.1) - r - 1.0).floor() as i64;
+    let y1 = (a.1.max(b.1) + r + 1.0).ceil() as i64;
+    for y in y0..=y1 {
+        for x in x0..=x1 {
+            let (px, py) = (x as f64 + 0.5, y as f64 + 0.5);
+            // Distance from the point to the segment.
+            let t = if len > 0.0 {
+                (((px - a.0) * (b.0 - a.0) + (py - a.1) * (b.1 - a.1)) / (len * len))
+                    .clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let (qx, qy) = (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1));
+            let dist = ((px - qx).powi(2) + (py - qy).powi(2)).sqrt();
+            let cover = (r + 0.5 - dist).clamp(0.0, 1.0) as f32;
+            if cover > 0.0 {
+                blend(img, x, y, c, alpha * cover);
+            }
+        }
+    }
+}
+
+/// One callout at output point `(x, y)` (a box of `size` around it).
+fn draw_callout(
+    img: &mut RgbImage,
+    c: &super::Callout,
+    (x, y): (f64, f64),
+    (bw, bh): (f64, f64),
+    unit: f64,
+    alpha: f32,
+) {
+    let f = font();
+    let px = (22.0 * unit) as f32;
+    let line = 5.0 * unit;
+    let (w, h) = img.dimensions();
+    // Words in a pill at `(lx, ly)` (top-left), kept on screen.
+    let label = |img: &mut RgbImage, lx: f64, ly: f64| {
+        if c.text.trim().is_empty() {
+            return;
+        }
+        let tw = text_width(&f, px, c.text.trim()) as f64;
+        let (pw, ph) = (tw + 28.0 * unit, px as f64 * 1.8);
+        let lx = lx.clamp(4.0, (w as f64 - pw - 4.0).max(4.0));
+        let ly = ly.clamp(4.0, (h as f64 - ph - 4.0).max(4.0));
+        fill_round_rect(
+            img,
+            (lx as f32, ly as f32, pw as f32, ph as f32),
+            (ph / 2.0) as f32,
+            CALLOUT,
+            0.95 * alpha,
+        );
+        draw_text(
+            img,
+            &f,
+            px,
+            (lx + 14.0 * unit) as f32,
+            (ly + ph * 0.68) as f32,
+            c.text.trim(),
+            [255, 255, 255],
+            alpha,
+        );
+    };
+    match c.shape.as_str() {
+        "box" => {
+            let (bw, bh) = (bw.max(40.0 * unit), bh.max(28.0 * unit));
+            let (l, t, r, b) = (x - bw / 2.0, y - bh / 2.0, x + bw / 2.0, y + bh / 2.0);
+            for (a, z) in [
+                ((l, t), (r, t)),
+                ((r, t), (r, b)),
+                ((r, b), (l, b)),
+                ((l, b), (l, t)),
+            ] {
+                stroke(img, a, z, line, CALLOUT, alpha);
+            }
+            label(img, l, t - px as f64 * 2.2);
+        }
+        "label" => {
+            stroke(img, (x, y), (x, y), 12.0 * unit, CALLOUT, alpha);
+            label(img, x + 14.0 * unit, y - px as f64 * 0.9);
+        }
+        _ => {
+            // From up-left (or the other side near an edge) to the point.
+            let dx = if x > w as f64 * 0.3 { -1.0 } else { 1.0 };
+            let dy = if y > h as f64 * 0.3 { -1.0 } else { 1.0 };
+            let tail = (x + dx * 120.0 * unit, y + dy * 80.0 * unit);
+            let tip = (x + dx * 8.0 * unit, y + dy * 6.0 * unit);
+            stroke(img, tail, tip, line, CALLOUT, alpha);
+            let ang = (tip.1 - tail.1).atan2(tip.0 - tail.0);
+            for side in [-0.5f64, 0.5] {
+                let a = ang + std::f64::consts::PI + side;
+                let end = (tip.0 + a.cos() * 22.0 * unit, tip.1 + a.sin() * 22.0 * unit);
+                stroke(img, tip, end, line, CALLOUT, alpha);
+            }
+            let lx = if dx < 0.0 {
+                tail.0 - text_width(&f, px, c.text.trim()) as f64 - 28.0 * unit
+            } else {
+                tail.0
+            };
+            label(img, lx, tail.1 - px as f64 * 0.9 + dy * 18.0 * unit);
+        }
+    }
+}
 
 /// The frame at finished-video second `ot`, without captions: the
 /// footage on its background, cards crossfading into and out of it.
@@ -2048,6 +2272,15 @@ fn frame_at(
         };
         if let Some(cam) = &sc.webcam {
             draw_cam(&mut img, cam, s);
+        }
+        if edl.key_badges
+            && let Some((t, key)) = sc
+                .presses
+                .iter()
+                .rev()
+                .find(|(t, _)| s >= *t && s < t + KEY_BADGE_SECONDS)
+        {
+            key_badge(&mut img, f, key, s - t);
         }
         super::brand::stamp(&mut img, 0.055, 0.85);
         img
@@ -2090,7 +2323,17 @@ fn frame_at(
                 c
             }
         }
-        Moment::Frame(s) => footage(fr, s, shutter(s)),
+        Moment::Frame(s) => match tl.after_cut(ot) {
+            Some((before, since)) if edl.cut_fades && since < CUT_FADE => {
+                let from = footage(fr, (before - 0.02).max(0.0), 0.0);
+                crossfade(
+                    from,
+                    &footage(fr, s, shutter(s)),
+                    ease(since / CUT_FADE) as f32,
+                )
+            }
+            _ => footage(fr, s, shutter(s)),
+        },
         Moment::Insert(i, _) if i.kind == "hold" => footage(fr, i.at, 0.0),
         Moment::Insert(i, l) => {
             let c = insert_card(w, h, f, i, 1.0);
@@ -2606,6 +2849,11 @@ pub fn render_with(
             .copied()
             .filter(|e| e.w.is_some_and(|w| w > 0.0))
             .collect(),
+        presses: events
+            .iter()
+            .filter(|e| e.kind == "press" && !e.label.trim().is_empty() && shown(e.t))
+            .map(|e| (e.t, e.label.trim().to_string()))
+            .collect(),
         ends,
         privacy: &privacy,
         stills,
@@ -2924,6 +3172,87 @@ pub fn timeline_view(dir: &Path, cols: usize) -> Result<Vec<String>, String> {
 
 /// Moves narration line `target` (its id) or `zoom-N` by `delta` seconds in
 /// the saved edit list (an anchor on it is dropped: the time is yours now).
+/// Something on the timeline that can be moved: a narration line (by id)
+/// or a zoom (`zoom-N`, in time order).
+#[derive(Debug, Clone, PartialEq)]
+pub struct TimelineItem {
+    pub target: String,
+    /// What it is: the line's words, or "zoom ×1.6".
+    pub label: String,
+    /// Recording second.
+    pub at: f64,
+}
+
+/// The recording's length and its movable lines and zooms, in time order.
+pub fn timeline_items(dir: &Path) -> Result<(f64, Vec<TimelineItem>), String> {
+    let s = load(dir)?;
+    let mut edl = s.edl.clone();
+    let _ = super::resolve_anchors(&mut edl, &s.texts);
+    let mut items: Vec<TimelineItem> = edl
+        .lines
+        .iter()
+        .map(|l| TimelineItem {
+            target: l.id.clone(),
+            label: l.text.clone(),
+            at: l.at,
+        })
+        .collect();
+    let mut zooms = edl.zooms.clone();
+    zooms.sort_by(|a, b| a.at.total_cmp(&b.at));
+    for (i, z) in zooms.iter().enumerate() {
+        items.push(TimelineItem {
+            target: format!("zoom-{}", i + 1),
+            label: format!("zoom ×{:.1}", z.scale),
+            at: z.at,
+        });
+    }
+    items.sort_by(|a, b| a.at.total_cmp(&b.at));
+    Ok((s.duration, items))
+}
+
+/// Sets several lines and zooms (targets as [`timeline_items`] names them)
+/// to new recording seconds in one save. Zoom numbers refer to the order
+/// before any of them moved.
+pub fn set_times(dir: &Path, moves: &[(String, f64)]) -> Result<Vec<String>, String> {
+    let p = dir.join("edl.json");
+    let mut edl: Edl =
+        serde_json::from_str(&std::fs::read_to_string(&p).map_err(|e| format!("edl.json: {e}"))?)
+            .map_err(|e| format!("edl.json: {e}"))?;
+    let s = load(dir)?;
+    let _ = super::resolve_anchors(&mut edl, &s.texts);
+    edl.zooms.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let mut done = Vec::new();
+    for (target, at) in moves {
+        let at = at.clamp(0.0, s.duration);
+        if let Some(n) = target
+            .strip_prefix("zoom-")
+            .and_then(|n| n.trim().parse::<usize>().ok())
+        {
+            let z = edl
+                .zooms
+                .get_mut(n.wrapping_sub(1))
+                .ok_or_else(|| format!("no zoom {n}"))?;
+            z.at = at;
+            z.anchor.clear();
+        } else {
+            let l = edl
+                .lines
+                .iter_mut()
+                .find(|l| l.id == *target)
+                .ok_or_else(|| format!("no line `{target}`"))?;
+            l.at = at;
+            l.anchor.clear();
+        }
+        done.push(format!("{target} → {}", clock(at)));
+    }
+    std::fs::write(
+        &p,
+        serde_json::to_string_pretty(&edl).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(done)
+}
+
 pub fn nudge(dir: &Path, target: &str, delta: f64) -> Result<String, String> {
     let p = dir.join("edl.json");
     let mut edl: Edl =

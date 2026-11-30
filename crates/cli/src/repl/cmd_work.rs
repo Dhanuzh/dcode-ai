@@ -33,6 +33,11 @@ Report what was re-recorded and the new length.
 
 ";
 
+/// `/video fix`: the agent fixes what `/video check` found.
+pub(crate) const VIDEO_FIX_PROMPT: &str = "Fix what the edit report below found in a recorded video. Read `.dcode-ai/videos/<id>/edl.json` (and `events.json` for timing). For each ⚠ line: a narration line that takes longer than its footage → shorten its text (same meaning, fewer words; keep its id) or, if the words are needed, slow the segment it plays over (lower that segment's `speed`, never below 1); a line or zoom in a cut-away part → move its `at` into the nearest kept segment; a video over 10 minutes → speed up waiting parts (raise `speed` on segments with no lines). Leave `·` lines alone. Then call `video_render` (load it with `tool_search`) with the id and an `edl` holding only the fields you changed, run the check again by reading the render's notes, and report per finding what you changed (or why you left it). Never touch `voice/` or `approved.json`.
+
+";
+
 /// `/video translate`: the narration in another language.
 pub(crate) const VIDEO_TRANSLATE_PROMPT: &str = "Translate a recorded video's narration. Read `.dcode-ai/videos/<id>/edl.json`. Write `translations` for the language below: a short language code as the key (\"de\", \"ta\", \"fr\" …) and, for EVERY narration line, {\"id\": <the same id>, \"text\": <the translation>} — natural spoken language, same meaning, similar length; keep product names and UI labels as they appear on screen. Then call `video_render` (load it with `tool_search`) with the id, `edl` holding only `translations` (all languages already there plus this one), and `lang` set to the code. Report the files it wrote (video.<code>.mp4, captions.<code>.srt). If the draft voice can't speak the language, say so: the user can add a Piper voice for it and set `voices.<code>` to `piper:<path to .onnx>`.
 
@@ -485,6 +490,22 @@ impl Repl {
                             }
                         }
                     }
+                    "fix" => match pick(words.next()) {
+                        Some((id, dir)) => match dcode_ai_core::video::render::check(&dir) {
+                            Ok(lines) if lines.iter().any(|l| l.starts_with('⚠')) => {
+                                out.println(&format!("[video] {id}: fixing what the check found…"));
+                                self.run_preset(
+                                    VIDEO_FIX_PROMPT,
+                                    &format!("Video id: {id}\nEdit report:\n{}", lines.join("\n")),
+                                    out,
+                                )
+                                .await?;
+                            }
+                            Ok(_) => out.println(&format!("[video] {id}: the check found nothing to fix ✓")),
+                            Err(e) => out.eprintln(&format!("[video] {e}")),
+                        },
+                        None => out.println("[video] no recordings yet — /record <what to show>"),
+                    },
                     "check" => match pick(words.next()) {
                         Some((id, dir)) => match dcode_ai_core::video::render::check(&dir) {
                             Ok(lines) => {
@@ -497,6 +518,32 @@ impl Repl {
                         },
                         None => out.println("[video] no recordings yet — /record <what to show>"),
                     },
+                    "timeline" if words.clone().any(|w| w == "edit") => {
+                        let id_word = words.clone().find(|w| *w != "edit");
+                        match pick(id_word) {
+                            Some((id, dir)) => match dcode_ai_core::video::render::timeline_items(&dir) {
+                                Ok((_, items)) if items.is_empty() => {
+                                    out.println(&format!("[video] {id} has no narration lines or zooms to move"));
+                                }
+                                Ok((duration, items)) => {
+                                    if let ReplOutput::Tui(st) = &out
+                                        && let Ok(mut g) = st.lock()
+                                    {
+                                        g.video_timeline = Some(crate::tui::video_timeline::VideoTimelineEditor::new(
+                                            id.clone(),
+                                            dir.clone(),
+                                            duration,
+                                            items,
+                                        ));
+                                    } else {
+                                        out.println("[video] the timeline editor needs the full-screen terminal UI — /video nudge moves one from here");
+                                    }
+                                }
+                                Err(e) => out.eprintln(&format!("[video] {e}")),
+                            },
+                            None => out.println("[video] no recordings yet — /record <what to show>"),
+                        }
+                    }
                     "timeline" => match pick(words.next()) {
                         Some((id, dir)) => {
                             let cols = crossterm::terminal::size().map(|s| s.0 as usize).unwrap_or(100).saturating_sub(14);

@@ -1467,6 +1467,7 @@ pub fn run_blocking(
             match ev {
                 Event::Mouse(_) if g.command_palette_open => continue,
                 Event::Mouse(_) if g.info_modal_open => continue,
+                Event::Mouse(_) if g.video_timeline.is_some() => continue,
                 Event::Mouse(_) if g.model_picker_open => continue,
                 Event::Mouse(m) if g.connect_modal_open => {
                     let rows = build_connect_rows(&g.connect_search);

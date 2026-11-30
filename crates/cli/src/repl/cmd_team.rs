@@ -100,7 +100,26 @@ enum TalkMode {
     Ptt,
     /// Waits for "hey dcode", then takes the request (hands-free).
     Wake,
+    /// A spoken conversation: replies are read sentence by sentence while
+    /// they're written, and talking over one cuts it off.
+    Call,
+    /// Guided check of the microphone, speech model, pauses, wake word,
+    /// push-to-talk and the reply voice.
+    Check,
 }
+
+/// Speech models `/talk model` offers: (name, size, what it's for).
+pub(crate) const STT_MODELS: [(&str, &str, &str); 5] = [
+    ("tiny.en", "~40 MB", "English, fastest (default)"),
+    ("base.en", "~290 MB", "English, more accurate"),
+    ("tiny", "~40 MB", "any language, fast"),
+    ("base", "~290 MB", "any language, better"),
+    (
+        "small",
+        "~970 MB",
+        "any language, best for Tamil, Hindi and the like",
+    ),
+];
 
 fn talk_say(st: &Arc<Mutex<TuiSessionState>>, line: String) {
     if let Ok(mut g) = st.lock() {
@@ -160,6 +179,14 @@ async fn talk_session(
     let _armed = run_talk_stop_guard_with_state(Some(Arc::clone(&st)), stop.clone());
     if mode == TalkMode::Test {
         talk_mic_test(&st, &model, &stop).await;
+        return;
+    }
+    if mode == TalkMode::Call {
+        talk_call(&st, &tx, &model, &stop).await;
+        return;
+    }
+    if mode == TalkMode::Check {
+        talk_check(&st, &model, &stop).await;
         return;
     }
     if mode == TalkMode::Wake {
@@ -486,7 +513,7 @@ async fn talk_mic_test(
     st: &Arc<Mutex<TuiSessionState>>,
     model: &str,
     stop: &Arc<std::sync::atomic::AtomicBool>,
-) {
+) -> bool {
     use dcode_ai_cli::voice::{audio, mixer, stt, vad};
     use std::sync::atomic::Ordering;
     talk_say(
@@ -498,7 +525,7 @@ async fn talk_mic_test(
         Ok(io) => io,
         Err(e) => {
             talk_say(st, format!("[talk] ✗ can't open the microphone: {e}"));
-            return;
+            return false;
         }
     };
     let backend = io.backend();
@@ -542,7 +569,7 @@ async fn talk_mic_test(
                 "[talk] ✗ no sound arrived from the microphone ({backend}). On WSL: Windows 11 with WSLg, and the microphone allowed for desktop apps in Windows privacy settings."
             ),
         );
-        return;
+        return false;
     }
     let mut sorted = levels.clone();
     sorted.sort_by(|a, b| a.total_cmp(b));
@@ -562,7 +589,7 @@ async fn talk_mic_test(
             "[talk] ✗ almost silent — the microphone may be muted or the wrong input is selected"
                 .into(),
         );
-        return;
+        return false;
     }
     if floor > 900.0 {
         talk_say(
@@ -576,14 +603,430 @@ async fn talk_mic_test(
             st,
             "[talk] ⚠ no speech detected — speak louder or closer".into(),
         );
-        return;
+        return false;
     }
     stop.store(false, Ordering::SeqCst);
     talk_live(st, "[talk] ✎ transcribing…".into());
     match stt::transcribe_pcm(model, pcm, stop.clone()).await {
-        Ok(t) if !t.is_empty() => talk_say(st, format!("[talk] ✓ heard: “{t}” — /talk is ready")),
-        Ok(_) => talk_say(st, "[talk] ⚠ heard sound but no words".into()),
-        Err(e) => talk_say(st, format!("[talk] ✗ {e}")),
+        Ok(t) if !t.is_empty() => {
+            talk_say(st, format!("[talk] ✓ heard: “{t}” — /talk is ready"));
+            true
+        }
+        Ok(_) => {
+            talk_say(st, "[talk] ⚠ heard sound but no words".into());
+            false
+        }
+        Err(e) => {
+            talk_say(st, format!("[talk] ✗ {e}"));
+            false
+        }
+    }
+}
+
+/// The reply so far in this turn: the assistant text after the last thing
+/// said, plus what is streaming now.
+fn turn_reply_text(g: &TuiSessionState) -> String {
+    use crate::tui::state::DisplayBlock;
+    let from = g
+        .blocks
+        .iter()
+        .rposition(|b| matches!(b, DisplayBlock::User(_)))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    let mut text = String::new();
+    for b in &g.blocks[from..] {
+        if let DisplayBlock::Assistant(t) = b {
+            if !text.is_empty() {
+                text.push_str("\n\n");
+            }
+            text.push_str(t);
+        }
+    }
+    if let Some(live) = &g.streaming_assistant {
+        if !text.is_empty() && !live.is_empty() {
+            text.push_str("\n\n");
+        }
+        text.push_str(live);
+    }
+    text
+}
+
+/// The tools started in this turn: (name, shown input).
+fn turn_tools(g: &TuiSessionState) -> Vec<(String, String)> {
+    use crate::tui::state::DisplayBlock;
+    let from = g
+        .blocks
+        .iter()
+        .rposition(|b| matches!(b, DisplayBlock::User(_)))
+        .map(|i| i + 1)
+        .unwrap_or(0);
+    g.blocks[from..]
+        .iter()
+        .filter_map(|b| match b {
+            DisplayBlock::ToolRunning { name, input, .. }
+            | DisplayBlock::ToolDone { name, input, .. } => Some((name.clone(), input.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+/// `/talk call`: a spoken conversation. You talk; the reply is read aloud
+/// sentence by sentence while it's written (tool work is mentioned in a few
+/// words); talking over it cuts it off and it listens. "Goodbye" or Esc
+/// ends the call.
+async fn talk_call(
+    st: &Arc<Mutex<TuiSessionState>>,
+    tx: &tokio::sync::mpsc::UnboundedSender<TuiCmd>,
+    model: &str,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+) {
+    use dcode_ai_cli::voice::call_agent::{BargeIn, SentenceFeed, is_goodbye, narrate_tool};
+    use dcode_ai_cli::voice::{audio, mixer, stt};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    talk_say(
+        st,
+        "[talk] 📞 call started — talk any time; speak over a reply to cut it off; say \"goodbye\" or press Esc to hang up (headphones keep the reply out of the microphone)".into(),
+    );
+    let progress = {
+        let st = Arc::clone(st);
+        move |s: String| talk_live(&st, format!("[talk] {s}"))
+    };
+    let started = std::time::Instant::now();
+    'call: for _ in 0..200 {
+        if stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let heard = match stt::listen(
+            model,
+            std::time::Duration::from_secs(90),
+            std::time::Duration::from_millis(1200),
+            stop.clone(),
+            &progress,
+        )
+        .await
+        {
+            Ok(h) => h,
+            Err(e) if e == "stopped" => break,
+            Err(e) => {
+                talk_say(st, format!("[talk] {e}"));
+                break;
+            }
+        };
+        if heard.text.is_empty() {
+            if heard.by_esc {
+                break;
+            }
+            continue;
+        }
+        if is_goodbye(&heard.text) {
+            let _ = crate::tui::notify::speak("Bye!");
+            break;
+        }
+        talk_say(st, format!("[talk] you: {}", heard.text));
+        let _ = tx.send(TuiCmd::Submit(spoken_request(
+            &heard.text,
+            heard.language.as_deref(),
+        )));
+
+        // Speak while the reply is written.
+        let cut = Arc::new(AtomicBool::new(false));
+        let barged = Arc::new(AtomicBool::new(false));
+        let done = Arc::new(AtomicBool::new(false));
+        let pending = Arc::new(AtomicUsize::new(0));
+        let (say_tx, say_rx) = std::sync::mpsc::channel::<String>();
+        let speaker = {
+            let cut = cut.clone();
+            let pending = pending.clone();
+            std::thread::spawn(move || {
+                while let Ok(line) = say_rx.recv() {
+                    if !cut.load(Ordering::SeqCst) {
+                        let _ = crate::tui::notify::speak_until(&line, &cut);
+                    }
+                    pending.fetch_sub(1, Ordering::SeqCst);
+                }
+            })
+        };
+        // Barge-in: the microphone stays open while the reply is read.
+        let monitor = {
+            let (cut, barged, done) = (cut.clone(), barged.clone(), done.clone());
+            tokio::spawn(async move {
+                let (atx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<i16>>();
+                let Ok(io) = audio::start(atx, Arc::new(Mutex::new(mixer::Mixer::default())))
+                else {
+                    return;
+                };
+                let mut b = BargeIn::default();
+                while !done.load(Ordering::SeqCst) {
+                    match tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv())
+                        .await
+                    {
+                        Ok(Some(frame)) => {
+                            if b.feed(&frame) {
+                                barged.store(true, Ordering::SeqCst);
+                                cut.store(true, Ordering::SeqCst);
+                                break;
+                            }
+                        }
+                        Ok(None) => break,
+                        Err(_) => {}
+                    }
+                }
+                drop(io);
+            })
+        };
+        let say = |line: String| {
+            pending.fetch_add(1, Ordering::SeqCst);
+            if say_tx.send(line).is_err() {
+                pending.fetch_sub(1, Ordering::SeqCst);
+            }
+        };
+        let mut feed = SentenceFeed::default();
+        let mut tools_seen = 0usize;
+        let mut last_said = std::time::Instant::now();
+        let mut saw_busy = false;
+        let wait_from = std::time::Instant::now();
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            if stop.load(Ordering::SeqCst) {
+                cut.store(true, Ordering::SeqCst);
+                break;
+            }
+            if cut.load(Ordering::SeqCst) {
+                break;
+            }
+            let (busy, text, tools) = match st.lock() {
+                Ok(g) => (g.busy, turn_reply_text(&g), turn_tools(&g)),
+                Err(_) => break,
+            };
+            saw_busy |= busy;
+            for line in feed.ready(&text) {
+                say(line);
+                last_said = std::time::Instant::now();
+            }
+            if tools.len() > tools_seen {
+                let (name, input) = tools[tools.len() - 1].clone();
+                tools_seen = tools.len();
+                if pending.load(Ordering::SeqCst) == 0
+                    && last_said.elapsed() > std::time::Duration::from_secs(4)
+                {
+                    let label = dcode_ai_cli::tool_ui::metadata(&name).label;
+                    say(narrate_tool(&label, &input));
+                    last_said = std::time::Instant::now();
+                }
+            }
+            let finished = (saw_busy && !busy)
+                || (!saw_busy && wait_from.elapsed() > std::time::Duration::from_secs(8));
+            if finished {
+                for line in feed.rest(&text) {
+                    say(line);
+                }
+                break;
+            }
+        }
+        drop(say_tx);
+        // Let the last sentences finish (or be cut off).
+        while pending.load(Ordering::SeqCst) > 0 && !cut.load(Ordering::SeqCst) {
+            if stop.load(Ordering::SeqCst) {
+                cut.store(true, Ordering::SeqCst);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
+        done.store(true, Ordering::SeqCst);
+        let _ = monitor.await;
+        let _ = tokio::task::spawn_blocking(move || speaker.join()).await;
+        if stop.load(Ordering::SeqCst) {
+            break 'call;
+        }
+        if barged.load(Ordering::SeqCst) {
+            talk_say(st, "[talk] ✋ go ahead".into());
+        }
+    }
+    talk_say(
+        st,
+        format!(
+            "[talk] 📞 call ended ({})",
+            dcode_ai_cli::voice::clock(started.elapsed())
+        ),
+    );
+}
+
+/// `/talk check`: walks through everything `/talk` needs, one try each,
+/// and ends with a ✓/✗ list and what to fix.
+async fn talk_check(
+    st: &Arc<Mutex<TuiSessionState>>,
+    model: &str,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+) {
+    use dcode_ai_cli::voice::stt;
+    use std::sync::atomic::Ordering;
+    let mut results: Vec<(&str, Result<String, String>)> = Vec::new();
+    let quiet = |_: String| {};
+    let step = |n: usize, what: &str| {
+        talk_say(st, format!("[talk] ── check {n}/6: {what} (Esc skips)"));
+    };
+
+    step(1, "microphone");
+    let mic = talk_mic_test(st, model, stop).await;
+    results.push((
+        "microphone",
+        if mic {
+            Ok("hears you".into())
+        } else {
+            Err("see the lines above".into())
+        },
+    ));
+    if !mic {
+        talk_say(
+            st,
+            "[talk] the other checks need a working microphone — fix it, then /talk check again"
+                .into(),
+        );
+    }
+
+    if mic {
+        stop.store(false, Ordering::SeqCst);
+        step(
+            2,
+            "pause detection — say one short sentence, then stop talking",
+        );
+        let r = stt::listen(
+            model,
+            std::time::Duration::from_secs(15),
+            std::time::Duration::from_millis(1500),
+            stop.clone(),
+            &quiet,
+        )
+        .await;
+        results.push((
+            "pauses",
+            match r {
+                Ok(h) if h.by_esc => Err("skipped".into()),
+                Ok(h) if !h.text.is_empty() => Ok(format!("ended on its own: “{}”", h.text)),
+                Ok(_) => Err(
+                    "heard nothing — speak closer, or use /talk ptt (no pause detection)".into(),
+                ),
+                Err(e) => Err(e),
+            },
+        ));
+
+        stop.store(false, Ordering::SeqCst);
+        step(3, "wake word — say \"hey dcode\"");
+        let r = stt::listen(
+            model,
+            std::time::Duration::from_secs(8),
+            std::time::Duration::from_millis(900),
+            stop.clone(),
+            &quiet,
+        )
+        .await;
+        results.push((
+            "wake word",
+            match r {
+                Ok(h) if h.by_esc => Err("skipped".into()),
+                Ok(h) if after_wake_word(&h.text).is_some() => Ok("“hey dcode” recognised".into()),
+                Ok(h) => Err(format!(
+                    "heard “{}” — say it clearly; /talk wake listens for it",
+                    h.text
+                )),
+                Err(e) => Err(e),
+            },
+        ));
+
+        stop.store(false, Ordering::SeqCst);
+        step(4, "push-to-talk — say something, then press Enter");
+        if let Ok(mut g) = st.lock() {
+            g.talk_ptt = Some(false);
+        }
+        let r = stt::listen(
+            model,
+            std::time::Duration::from_secs(30),
+            std::time::Duration::from_secs(30),
+            stop.clone(),
+            &quiet,
+        )
+        .await;
+        let by_enter = st.lock().is_ok_and(|g| g.talk_ptt == Some(true));
+        if let Ok(mut g) = st.lock() {
+            g.talk_ptt = None;
+        }
+        results.push((
+            "push-to-talk",
+            match r {
+                Ok(h) if by_enter && !h.text.is_empty() => {
+                    Ok(format!("Enter ended it: “{}”", h.text))
+                }
+                Ok(_) if by_enter => Err("Enter worked but no words were heard".into()),
+                Ok(_) => Err("skipped (Esc)".into()),
+                Err(e) => Err(e),
+            },
+        ));
+
+        stop.store(false, Ordering::SeqCst);
+        if model.ends_with(".en") {
+            results.push((
+                "other languages",
+                Err(format!(
+                    "`{model}` hears English only — /talk model small (or tiny) for other languages"
+                )),
+            ));
+        } else {
+            step(5, "another language — say a sentence in any language");
+            let r = stt::listen(
+                model,
+                std::time::Duration::from_secs(15),
+                std::time::Duration::from_millis(1500),
+                stop.clone(),
+                &quiet,
+            )
+            .await;
+            results.push((
+                "other languages",
+                match r {
+                    Ok(h) if h.by_esc => Err("skipped".into()),
+                    Ok(h) if !h.text.is_empty() => Ok(format!(
+                        "heard {}: “{}”",
+                        h.language
+                            .as_deref()
+                            .map(stt::language_name)
+                            .unwrap_or("it"),
+                        h.text
+                    )),
+                    Ok(_) => Err("heard nothing".into()),
+                    Err(e) => Err(e),
+                },
+            ));
+        }
+    }
+
+    stop.store(false, Ordering::SeqCst);
+    step(6, "reply voice — listen");
+    let s2 = stop.clone();
+    let spoken = tokio::task::spawn_blocking(move || {
+        crate::tui::notify::speak_until("This is how replies will sound.", &s2)
+    })
+    .await;
+    results.push((
+        "reply voice",
+        match spoken {
+            Ok(Ok(false)) => Ok(format!(
+                "{} (/talk voice changes it)",
+                crate::tui::notify::talk_voice()
+            )),
+            Ok(Ok(true)) => Err("skipped".into()),
+            Ok(Err(e)) => Err(e),
+            Err(e) => Err(e.to_string()),
+        },
+    ));
+
+    talk_say(st, format!("[talk] ── results (speech model {model}):"));
+    for (what, r) in &results {
+        talk_say(
+            st,
+            match r {
+                Ok(m) => format!("[talk]   ✓ {what}: {m}"),
+                Err(m) => format!("[talk]   ✗ {what}: {m}"),
+            },
+        );
     }
 }
 
@@ -875,6 +1318,46 @@ impl Repl {
                     }
                     return Ok(true);
                 }
+                // `/talk model [name]`: which speech model hears you.
+                if command == "/talk" && (sub == "model" || sub.starts_with("model ")) {
+                    let want = sub.trim_start_matches("model").trim();
+                    if want.is_empty() {
+                        out.println(&format!("[talk] speech model: {model} — /talk model <name> switches (downloaded only when first used):"));
+                        for (name, size, what) in STT_MODELS {
+                            let have = if dcode_ai_cli::voice::stt::is_downloaded(name) {
+                                " · downloaded"
+                            } else {
+                                ""
+                            };
+                            let here = if name == model { "▸" } else { " " };
+                            out.println(&format!(
+                                "[talk] {here} {name:<8} {size:>8}  {what}{have}"
+                            ));
+                        }
+                        return Ok(true);
+                    }
+                    let Some((name, size, _)) = STT_MODELS.iter().find(|(n, _, _)| *n == want)
+                    else {
+                        out.println(
+                            "[talk] unknown model — choose tiny.en, base.en, tiny, base or small",
+                        );
+                        return Ok(true);
+                    };
+                    let mut global = dcode_ai_common::config::DcodeAiConfig::load_global_file()
+                        .unwrap_or_default();
+                    global.ui.stt_model = Some(name.to_string());
+                    if let Err(e) = global.save_global() {
+                        out.eprintln(&format!("[talk] couldn't save: {e}"));
+                        return Ok(true);
+                    }
+                    self.runtime.config_mut().ui.stt_model = Some(name.to_string());
+                    if dcode_ai_cli::voice::stt::is_downloaded(name) {
+                        out.println(&format!("[talk] speech model: {name} ✓"));
+                    } else {
+                        out.println(&format!("[talk] speech model: {name} — it downloads ({size}) the first time you talk"));
+                    }
+                    return Ok(true);
+                }
                 // `/talk lang [code]`: any language; a code skips guessing it.
                 let mut forced: Option<String> = None;
                 if command == "/talk"
@@ -977,9 +1460,17 @@ impl Repl {
                         (_, "ptt") => TalkMode::Ptt,
                         (_, "wake") => TalkMode::Wake,
                         (_, "lang") => TalkMode::Loop,
+                        (_, "call") => TalkMode::Call,
+                        (_, "check") => TalkMode::Check,
                         _ => TalkMode::Prompt,
                     };
                     tokio::spawn(talk_session(Arc::clone(st), tx, model, mode));
+                    return Ok(true);
+                }
+                if command == "/talk" && matches!(sub, "call" | "check") {
+                    out.println(&format!(
+                        "[talk] /talk {sub} needs the full-screen terminal UI"
+                    ));
                     return Ok(true);
                 }
                 let progress = |s: String| {

@@ -106,6 +106,22 @@ pub async fn copilot() -> Option<Signin> {
     })
 }
 
+/// Google's sign-in (only when chosen with `dcode-ai login google`): can
+/// gcloud still mint an access token?
+pub async fn google() -> Option<Signin> {
+    dcode_ai_common::auth::AuthStore::load().ok()?.google?;
+    let problem = dcode_ai_core::provider::google::fetch_access_token()
+        .await
+        .err()
+        .map(|_| "gcloud can't get a token (signed out or expired)".to_string());
+    Some(Signin {
+        provider: "Google".into(),
+        expires: None,
+        problem,
+        renew: "dcode-ai login google".into(),
+    })
+}
+
 /// The warning for a sign-in, if it needs one now.
 pub fn warning(s: &Signin, now: DateTime<Utc>) -> Option<String> {
     if let Some(p) = &s.problem {
@@ -191,6 +207,9 @@ pub async fn check(config: &dcode_ai_common::config::DcodeAiConfig, fresh: bool)
         out.push(c);
     }
     if let Some(c) = copilot().await {
+        out.push(c);
+    }
+    if let Some(c) = google().await {
         out.push(c);
     }
     if let Some(p) = path {

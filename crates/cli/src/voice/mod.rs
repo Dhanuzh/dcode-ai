@@ -7,6 +7,7 @@
 
 pub mod adpcm;
 pub mod audio;
+pub mod call_agent;
 pub mod mixer;
 pub mod stt;
 pub mod vad;

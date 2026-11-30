@@ -12,6 +12,10 @@ pub struct AuthStore {
     pub anthropic: Option<ProviderAuth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copilot: Option<CopilotAuth>,
+    /// Google (Vertex AI) chosen with `dcode-ai login google`. Only the
+    /// project is kept: the Google sign-in itself stays with `gcloud`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub google: Option<GoogleAuth>,
     /// Last provider selected by successful login.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_provider: Option<LoggedProvider>,
@@ -24,6 +28,8 @@ pub enum LoggedProvider {
     Copilot,
     /// A model on this machine (Ollama / LM Studio).
     Local,
+    /// Gemini on Vertex AI (signed in with `gcloud`).
+    Google,
     /// A provider that is no longer supported.
     #[serde(other)]
     Other,
@@ -34,6 +40,13 @@ pub struct ProviderAuth {
     pub token: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<i64>,
+}
+
+/// Google sign-in marker: no token here (gcloud keeps the credentials).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GoogleAuth {
+    /// Google Cloud project chosen at sign-in.
+    pub project: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,7 +77,7 @@ impl AuthStore {
     }
 
     pub fn any_auth_present(&self) -> bool {
-        self.anthropic.is_some() || self.copilot.is_some()
+        self.anthropic.is_some() || self.copilot.is_some() || self.google.is_some()
     }
 }
 

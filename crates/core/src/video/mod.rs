@@ -178,6 +178,36 @@ fn forever() -> f64 {
     f64::MAX
 }
 
+/// An arrow, box or label pointing at something on the page (CSS pixels)
+/// for a few seconds from `at` (recording seconds).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Callout {
+    pub at: f64,
+    #[serde(default = "default_callout_seconds")]
+    pub seconds: f64,
+    pub x: f64,
+    pub y: f64,
+    /// The box's size (for `box`), centred on x, y.
+    #[serde(default)]
+    pub w: f64,
+    #[serde(default)]
+    pub h: f64,
+    /// Words shown with it (optional for `arrow` and `box`).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub text: String,
+    /// `arrow` (default), `box` or `label`.
+    #[serde(default = "arrow_shape")]
+    pub shape: String,
+}
+
+fn default_callout_seconds() -> f64 {
+    2.5
+}
+
+fn arrow_shape() -> String {
+    "arrow".into()
+}
+
 /// How the draft voice says something written otherwise.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Respell {
@@ -280,6 +310,16 @@ pub struct Edl {
     /// A presenter's camera in a corner bubble.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webcam: Option<Webcam>,
+    /// Keys pressed while recording (`Ctrl+\`, `Enter`) shown as keycaps
+    /// at the bottom for a moment.
+    #[serde(default = "yes")]
+    pub key_badges: bool,
+    /// A short dissolve where the edit jumps over a cut-out stretch.
+    #[serde(default = "yes")]
+    pub cut_fades: bool,
+    /// Arrows, boxes and labels pointing at things.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub callouts: Vec<Callout>,
 }
 
 /// A webcam (or any) clip shown picture-in-picture, following the edit's
@@ -431,6 +471,18 @@ impl Edl {
         }
         self.captions
             .retain(|c| c.to > c.from && !c.text.trim().is_empty());
+        self.callouts.retain(|c| {
+            c.at.is_finite() && c.x.is_finite() && c.y.is_finite() && c.seconds.is_finite()
+        });
+        for c in &mut self.callouts {
+            c.at = c.at.clamp(0.0, d);
+            c.seconds = c.seconds.clamp(0.3, 30.0);
+            c.w = if c.w.is_finite() { c.w.max(0.0) } else { 0.0 };
+            c.h = if c.h.is_finite() { c.h.max(0.0) } else { 0.0 };
+            if !matches!(c.shape.as_str(), "arrow" | "box" | "label") {
+                c.shape = "arrow".into();
+            }
+        }
         self.width = self.width.clamp(320, 1920) / 2 * 2;
         self.padding = if self.padding.is_finite() {
             self.padding.clamp(0.0, 0.15)
@@ -644,6 +696,9 @@ pub fn draft(events: &[Event], duration: f64, goal: &str) -> Edl {
         click_sounds: true,
         autoframe: true,
         webcam: None,
+        key_badges: true,
+        cut_fades: true,
+        callouts: Vec::new(),
     }
     .normalized(duration)
 }

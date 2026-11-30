@@ -471,6 +471,8 @@ pub struct TuiSessionState {
     pub anthropic_oauth_code_verifier: String,
     pub anthropic_oauth_code_input: String,
     /// Generic info popup (read-only scrollable lines).
+    /// `/video timeline edit`: moving lines and zooms with the keys.
+    pub video_timeline: Option<crate::tui::video_timeline::VideoTimelineEditor>,
     pub info_modal_open: bool,
     pub info_modal_title: String,
     pub info_modal_lines: Vec<String>,

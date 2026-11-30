@@ -122,6 +122,7 @@ The first launch opens a sign-in picker (also `dcode-ai login`): each choice sho
 | --- | --- | --- |
 | **Claude** | `dcode-ai login anthropic` | Runs your own signed-in `claude` as the model, so usage counts against your Claude plan. dcode-ai's own tools do the work. |
 | **GitHub Copilot** | `dcode-ai login copilot` | GitHub device login. `/models` lists everything on your plan (Claude, GPT, Gemini, …). Only your own prompts count as premium requests. |
+| **Google Gemini** | `dcode-ai login google` | Vertex AI in your Google Cloud project, signed in with Google's own `gcloud`. dcode-ai asks gcloud for short-lived tokens and stores none. |
 
 Switch any time with `/provider` and `/model` (Claude aliases: `opus`, `sonnet`, `haiku`, `fable`). Prefer API billing? Set `[provider.anthropic] backend = "api"` and sign in with Anthropic's `ant` CLI. See [configuration](docs/configuration.md).
 
@@ -424,7 +425,7 @@ Rarely used tools load on demand through `tool_search`, which keeps every reques
 ```toml
 # ~/.dcode-ai/config.toml     (per project: .dcode.toml, shared · .dcode-ai/config.local.toml, yours)
 [provider]
-default = "anthropic"          # anthropic | copilot | local
+default = "anthropic"          # anthropic | copilot | google | local
 
 [provider.anthropic]
 backend = "claude-code"        # your Claude account; "api" = Console OAuth via `ant`
@@ -440,6 +441,11 @@ model = "claude-sonnet-5-5"    # or "auto": cheap model for quick ones, strong f
 # [provider.local]             # free, offline: Ollama or LM Studio (found automatically)
 # model = "qwen3-coder:30b"    # empty = the server's first model; dcode-ai never downloads one
 # base_url = "http://127.0.0.1:11434/v1"
+
+# [provider.google]            # Gemini on Vertex AI (`dcode-ai login google`)
+# project = "my-gcp-project"   # empty = GOOGLE_CLOUD_PROJECT, then gcloud's default
+# location = "global"
+# model = "google/gemini-3.5-flash"
 
 [session]
 # max_cost_usd = 5.0           # a cost budget per session: asks before going over (/budget changes it)

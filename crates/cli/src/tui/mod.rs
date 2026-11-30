@@ -63,6 +63,7 @@ pub mod transcript;
 pub mod transcript_overlay;
 pub mod tui_types;
 pub mod tui_viewport;
+pub mod video_timeline;
 pub mod widgets;
 
 #[cfg(test)]

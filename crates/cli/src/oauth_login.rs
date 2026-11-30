@@ -37,6 +37,8 @@ const ANT_INSTALL_HINT: &str = "Anthropic sign-in needs Anthropic's `ant` CLI: h
 pub enum OAuthProvider {
     Anthropic,
     Copilot,
+    /// Gemini on Vertex AI: Google's own `gcloud` signs you in.
+    Google,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +51,7 @@ pub struct AnthropicLoginPrompt {
 pub enum LogoutTarget {
     Anthropic,
     Copilot,
+    Google,
     All,
 }
 
@@ -79,6 +82,13 @@ pub fn show_auth_status() -> anyhow::Result<()> {
         "  │ copilot      │ {} │",
         pad_status(mark(store.copilot.is_some()))
     );
+    println!(
+        "  │ google       │ {} │",
+        pad_status(mark(google_signed_in()))
+    );
+    if let Some(g) = &store.google {
+        println!("  │   project    │ {} │", pad_status(&g.project));
+    }
     println!("  └──────────────┴──────────────────────────────┘");
     println!();
     Ok(())
@@ -122,6 +132,15 @@ where
             store.preferred_provider = None;
         }
     }
+    if matches!(target, LogoutTarget::Google | LogoutTarget::All) && store.google.is_some() {
+        store.google = None;
+        if matches!(store.preferred_provider, Some(LoggedProvider::Google)) {
+            store.preferred_provider = None;
+        }
+        emit(
+            "dcode-ai no longer uses Google. Your gcloud sign-in is untouched (other tools share it; `gcloud auth application-default revoke` signs it out).",
+        );
+    }
     store.save()?;
     emit("Logged out.");
     Ok(())
@@ -156,6 +175,7 @@ where
     let already = match provider {
         OAuthProvider::Anthropic => anthropic_ready(),
         OAuthProvider::Copilot => copilot_signed_in(),
+        OAuthProvider::Google => google_signed_in(),
     };
     if already {
         emit("Already logged in. Use `dcode-ai logout ...` first if you want to re-login.");
@@ -164,7 +184,92 @@ where
     match provider {
         OAuthProvider::Anthropic => login_anthropic(&mut emit).await,
         OAuthProvider::Copilot => login_copilot(&mut emit).await,
+        OAuthProvider::Google => login_google(&mut emit).await,
     }
+}
+
+/// Chosen with `dcode-ai login google` and gcloud credentials on disk.
+pub fn google_signed_in() -> bool {
+    AuthStore::load().unwrap_or_default().google.is_some()
+        && dcode_ai_common::provider_runtime::google_signed_in()
+}
+
+/// Why Google can't be signed in to right now (for the picker), if so.
+pub async fn google_login_blocker() -> Option<&'static str> {
+    if dcode_ai_core::provider::google::gcloud_installed().await {
+        None
+    } else {
+        Some(dcode_ai_core::provider::google::GCLOUD_INSTALL_HINT)
+    }
+}
+
+/// Google sign-in through Google's own CLI: `gcloud auth application-default
+/// login` opens the browser; dcode-ai only keeps which project to use.
+async fn login_google<F>(emit: &mut F) -> anyhow::Result<()>
+where
+    F: FnMut(&str),
+{
+    use dcode_ai_core::provider::google;
+    use tokio::io::AsyncBufReadExt;
+    if !google::gcloud_installed().await {
+        bail!("{}", google::GCLOUD_INSTALL_HINT);
+    }
+    emit("");
+    emit("Google (Vertex AI) login — gcloud opens your browser");
+    if !dcode_ai_common::provider_runtime::google_signed_in() {
+        let mut child = dcode_ai_common::provider_runtime::windows_compat_command_tokio("gcloud")
+            .args(["auth", "application-default", "login"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        // gcloud prints the sign-in link on stderr; pass its lines on (the
+        // TUI has no terminal for it to write to).
+        let mut lines = tokio::io::BufReader::new(child.stderr.take().expect("piped")).lines();
+        let status = loop {
+            tokio::select! {
+                line = lines.next_line() => match line {
+                    Ok(Some(l)) => {
+                        let l = l.trim();
+                        if !l.is_empty() {
+                            emit(&format!("  {l}"));
+                        }
+                    }
+                    _ => break child.wait().await?,
+                },
+                _ = tokio::signal::ctrl_c() => {
+                    let _ = child.kill().await;
+                    bail!("Google login cancelled");
+                }
+            }
+        };
+        if !status.success() {
+            bail!(
+                "gcloud sign-in didn't finish — run `gcloud auth application-default login` to see why"
+            );
+        }
+    }
+    let config = dcode_ai_common::config::DcodeAiConfig::load_global_file().unwrap_or_default();
+    let project = match google::resolve_project(&config.provider.google).await {
+        Ok(p) => p,
+        Err(_) => bail!(
+            "signed in to Google, but no Google Cloud project is set — `gcloud config set project <id>` (or set [provider.google] project), then `dcode-ai login google` again"
+        ),
+    };
+    google::fetch_access_token()
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+    let mut store = AuthStore::load().unwrap_or_default();
+    store.google = Some(dcode_ai_common::auth::GoogleAuth {
+        project: project.clone(),
+    });
+    store.preferred_provider = Some(LoggedProvider::Google);
+    store.save()?;
+    emit(&format!(
+        "Logged in to Google ✓ (project {project}; Vertex AI needs the API on: `gcloud services enable aiplatform.googleapis.com`)"
+    ));
+    Ok(())
 }
 
 fn anthropic_config() -> dcode_ai_common::config::AnthropicConfig {

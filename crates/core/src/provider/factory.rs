@@ -16,6 +16,9 @@ pub fn build_provider(config: &DcodeAiConfig) -> Result<Box<dyn Provider>, Provi
         },
         ProviderKind::Copilot => Ok(Box::new(CopilotProvider::from_config(config)?)),
         ProviderKind::Local => Ok(Box::new(super::local::LocalProvider::from_config(config)?)),
+        ProviderKind::Google => Ok(Box::new(super::google::GoogleProvider::from_config(
+            config,
+        )?)),
     }
 }
 

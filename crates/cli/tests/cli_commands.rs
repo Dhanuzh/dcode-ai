@@ -573,8 +573,8 @@ model = "gpt-4.1"
     let provider_models = payload["provider_models"]
         .as_array()
         .expect("provider_models array");
-    // Claude, Copilot and the local model server.
-    assert_eq!(provider_models.len(), 3);
+    // Claude, Copilot, the local model server and Google (Vertex AI).
+    assert_eq!(provider_models.len(), 4);
     assert!(provider_models.iter().any(|entry| {
         entry["provider"] == "GitHub Copilot"
             && entry["model"] == "gpt-4.1"
@@ -621,12 +621,17 @@ model = "claude-sonnet-5-5"
     assert_eq!(payload["provider"], "Claude");
     assert_eq!(payload["default_model"], "claude-sonnet-5-5");
     let providers = payload["providers"].as_array().expect("providers array");
-    // Claude, Copilot and the local model server.
-    assert_eq!(providers.len(), 3);
+    // Claude, Copilot, the local model server and Google (Vertex AI).
+    assert_eq!(providers.len(), 4);
     assert!(
         providers
             .iter()
             .any(|entry| entry["provider"] == "Local model")
+    );
+    assert!(
+        providers
+            .iter()
+            .any(|entry| entry["provider"] == "Google Gemini (Vertex AI)")
     );
     // api_key_present depends on the test environment having ANTHROPIC_API_KEY set.
     // We only assert the shape (provider + selected flag), not the key presence.

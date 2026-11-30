@@ -178,3 +178,30 @@ pub fn anthropic_backend_available(config: &crate::config::AnthropicConfig) -> b
         crate::config::AnthropicBackend::Api => has_ant_cli(),
     }
 }
+
+/// Where `gcloud auth application-default login` keeps its credentials:
+/// `GOOGLE_APPLICATION_CREDENTIALS`, else `CLOUDSDK_CONFIG` or the gcloud
+/// config folder (`%APPDATA%\gcloud` on Windows, `~/.config/gcloud`).
+pub fn google_adc_path() -> Option<std::path::PathBuf> {
+    if let Ok(p) = std::env::var("GOOGLE_APPLICATION_CREDENTIALS") {
+        let p = p.trim();
+        if !p.is_empty() {
+            return Some(std::path::PathBuf::from(p));
+        }
+    }
+    let dir = if let Ok(d) = std::env::var("CLOUDSDK_CONFIG") {
+        std::path::PathBuf::from(d)
+    } else if cfg!(windows) {
+        std::path::PathBuf::from(std::env::var("APPDATA").ok()?).join("gcloud")
+    } else {
+        crate::config::home_dir()?.join(".config").join("gcloud")
+    };
+    Some(dir.join("application_default_credentials.json"))
+}
+
+/// Cheap check (no subprocess): a Google access token in the env, or
+/// Application Default Credentials on disk from `gcloud`.
+pub fn google_signed_in() -> bool {
+    std::env::var("DCODE_AI_GOOGLE_ACCESS_TOKEN").is_ok_and(|t| !t.trim().is_empty())
+        || google_adc_path().is_some_and(|p| p.is_file())
+}

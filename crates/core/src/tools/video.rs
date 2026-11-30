@@ -232,7 +232,9 @@ about a second before the action, a `section` on each (chapters), ids short and 
 user's own takes are filed under them). Optional: `respell` [{{text, say}}] for words the voice \
 says wrong (\"UX\" → \"you ex\"); `inserts` [{{at, seconds, kind: section|bullets|quote|code|terminal, \
 title, items}}] for cards; `cuts` [\"long\",\"short\"] for a 9:16 short too; `blur` \
-[{{x,y,w,h,from,to}}] for anything private the automatic blur missed.",
+[{{x,y,w,h,from,to}}] for anything private the automatic blur missed; `callouts` \
+[{{at, seconds, x, y, w, h, text, shape: arrow|box|label}}] to point at something (page CSS pixels, \
+like the event track's); key presses show as keycaps (`key_badges`: false hides them).",
                         id = s.id,
                         dur = s.duration,
                         frames = s.frames,

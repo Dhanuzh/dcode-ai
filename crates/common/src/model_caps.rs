@@ -37,6 +37,8 @@ pub fn model_accepts_native_images(kind: ProviderKind, model: &str) -> bool {
                 || m.contains("gemma3")
                 || m.contains("minicpm-v")
         }
+        // Every Gemini model on Vertex takes images.
+        ProviderKind::Google => m.contains("gemini"),
     }
 }
 

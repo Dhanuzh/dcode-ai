@@ -56,6 +56,7 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
             ),
             ("note", true, "a review note: <line> <what to change>"),
             ("notes", false, "the open review notes"),
+            ("fix", false, "the agent fixes what /video check found"),
             ("apply", false, "the agent applies the review notes"),
             ("translate", true, "another language: <language>"),
             ("status", false, "takes, renders, approval"),
@@ -84,6 +85,11 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
                 "timeline",
                 false,
                 "the edit as a time bar: kept parts, zooms, lines",
+            ),
+            (
+                "timeline edit",
+                false,
+                "move lines and zooms with the arrow keys",
             ),
             ("nudge", true, "<line|zoom-N> <±seconds>: move one"),
             (
@@ -157,6 +163,21 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
                 "the voice replies are read in (Piper or Windows)",
             ),
             ("persona", false, "how replies sound: calm, brief, cheerful"),
+            (
+                "call",
+                false,
+                "a spoken conversation: replies read as they're written, talk over them to cut in",
+            ),
+            (
+                "check",
+                false,
+                "walk through mic, pauses, wake word, push-to-talk, voice",
+            ),
+            (
+                "model",
+                false,
+                "the speech model: tiny.en, base.en, tiny, base, small",
+            ),
         ],
     ),
     ("/standup", &[("voice", false, "talk through your day")]),
@@ -404,6 +425,7 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
         &[
             ("anthropic", false, "Claude"),
             ("copilot", false, "GitHub Copilot"),
+            ("google", false, "Google Gemini (Vertex AI)"),
         ],
     ),
     (

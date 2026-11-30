@@ -330,8 +330,8 @@ impl DcodeAiConfig {
         match provider {
             ProviderKind::Anthropic => self.provider.anthropic.api_key = Some(key.into()),
             // Copilot authenticates with a GitHub login, not a stored key;
-            // local models need none.
-            ProviderKind::Copilot | ProviderKind::Local => {}
+            // local models need none; Google signs in through gcloud.
+            ProviderKind::Copilot | ProviderKind::Local | ProviderKind::Google => {}
         }
     }
 
@@ -1019,6 +1019,94 @@ pub struct ProviderConfig {
     /// Ollama / LM Studio on this machine.
     #[serde(default)]
     pub local: LocalConfig,
+    /// Gemini on Google Cloud Vertex AI (signed in with `gcloud`).
+    #[serde(default)]
+    pub google: GoogleConfig,
+}
+
+/// Gemini through Google Cloud Vertex AI's OpenAI-compatible endpoint.
+/// Google's own `gcloud` does the sign-in (`gcloud auth application-default
+/// login`); dcode-ai asks it for a short-lived access token per hour and
+/// never stores one.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct GoogleConfig {
+    /// Google Cloud project id; empty uses `GOOGLE_CLOUD_PROJECT`, then
+    /// `gcloud config get-value project`.
+    pub project: String,
+    /// Vertex location (`global`, `us-central1`, …).
+    pub location: String,
+    /// Model id as Vertex names it (`google/gemini-3.5-flash`); a bare
+    /// `gemini-…` id gets the `google/` prefix.
+    pub model: String,
+    pub temperature: f32,
+    /// Most tokens per reply.
+    pub max_tokens: u32,
+    /// Endpoint base override (tests, proxies); empty uses
+    /// `https://aiplatform.googleapis.com/v1/projects/{project}/locations/{location}/endpoints/openapi`.
+    pub base_url: String,
+}
+
+/// Default Gemini model on Vertex.
+pub const DEFAULT_GOOGLE_MODEL: &str = "google/gemini-3.5-flash";
+
+impl Default for GoogleConfig {
+    fn default() -> Self {
+        Self {
+            project: String::new(),
+            location: "global".into(),
+            model: DEFAULT_GOOGLE_MODEL.into(),
+            temperature: 0.2,
+            max_tokens: 8192,
+            base_url: String::new(),
+        }
+    }
+}
+
+impl GoogleConfig {
+    /// The project from config or `GOOGLE_CLOUD_PROJECT` (gcloud's own
+    /// default is looked up by the provider).
+    pub fn configured_project(&self) -> Option<String> {
+        let p = self.project.trim();
+        if !p.is_empty() {
+            return Some(p.to_string());
+        }
+        std::env::var("GOOGLE_CLOUD_PROJECT")
+            .ok()
+            .map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+
+    /// The chat-completions base for `project`.
+    pub fn endpoint_base(&self, project: &str) -> String {
+        let base = self.base_url.trim().trim_end_matches('/');
+        if !base.is_empty() {
+            return base.to_string();
+        }
+        let location = match self.location.trim() {
+            "" => "global",
+            l => l,
+        };
+        let host = if location == "global" {
+            "aiplatform.googleapis.com".to_string()
+        } else {
+            format!("{location}-aiplatform.googleapis.com")
+        };
+        format!("https://{host}/v1/projects/{project}/locations/{location}/endpoints/openapi")
+    }
+}
+
+/// `gemini-3.5-flash` → `google/gemini-3.5-flash` (Vertex wants the
+/// publisher prefix); ids that already have one are kept.
+pub fn vertex_model_id(model: &str) -> String {
+    let m = model.trim().trim_start_matches("google:");
+    if m.is_empty() {
+        DEFAULT_GOOGLE_MODEL.to_string()
+    } else if m.contains('/') {
+        m.to_string()
+    } else {
+        format!("google/{m}")
+    }
 }
 
 /// A local model server speaking the OpenAI chat API: Ollama
@@ -1163,6 +1251,7 @@ impl Default for ProviderConfig {
             anthropic: AnthropicConfig::default(),
             copilot: CopilotConfig::default(),
             local: LocalConfig::default(),
+            google: GoogleConfig::default(),
         }
     }
 }
@@ -1178,6 +1267,9 @@ impl ProviderConfig {
         }
         if let Some(local) = partial.local {
             self.local = local;
+        }
+        if let Some(google) = partial.google {
+            self.google = google;
         }
         if let Some(default) = partial.default.as_deref() {
             match ProviderKind::from_cli_name(default) {
@@ -1224,6 +1316,7 @@ impl ProviderConfig {
             ProviderKind::Anthropic => self.anthropic.model = model,
             ProviderKind::Copilot => self.copilot.model = model,
             ProviderKind::Local => self.local.model = model,
+            ProviderKind::Google => self.google.model = model,
         }
     }
 
@@ -1232,6 +1325,7 @@ impl ProviderConfig {
             ProviderKind::Anthropic => &self.anthropic.model,
             ProviderKind::Copilot => &self.copilot.model,
             ProviderKind::Local => &self.local.model,
+            ProviderKind::Google => &self.google.model,
         }
     }
 
@@ -1240,6 +1334,7 @@ impl ProviderConfig {
             ProviderKind::Anthropic => &self.anthropic.base_url,
             ProviderKind::Copilot => &self.copilot.base_url,
             ProviderKind::Local => &self.local.base_url,
+            ProviderKind::Google => &self.google.base_url,
         }
     }
 
@@ -1247,7 +1342,7 @@ impl ProviderConfig {
         match provider {
             ProviderKind::Anthropic => &self.anthropic.api_key_env,
             ProviderKind::Copilot => &self.copilot.api_key_env,
-            ProviderKind::Local => "",
+            ProviderKind::Local | ProviderKind::Google => "",
         }
     }
 
@@ -1259,6 +1354,10 @@ impl ProviderConfig {
             ProviderKind::Copilot => self.copilot.resolve_github_token().is_some(),
             // Nothing to sign in to; whether a server runs is checked when used.
             ProviderKind::Local => false,
+            // CI: a token in the env (gcloud sign-in is checked by the CLI).
+            ProviderKind::Google => {
+                std::env::var("DCODE_AI_GOOGLE_ACCESS_TOKEN").is_ok_and(|t| !t.trim().is_empty())
+            }
         }
     }
 
@@ -1276,13 +1375,16 @@ pub enum ProviderKind {
     Copilot,
     /// A model on this machine: Ollama or LM Studio (OpenAI-compatible API).
     Local,
+    /// Gemini on Google Cloud Vertex AI, signed in with `gcloud`.
+    Google,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 3] = [
+    pub const ALL: [ProviderKind; 4] = [
         ProviderKind::Anthropic,
         ProviderKind::Copilot,
         ProviderKind::Local,
+        ProviderKind::Google,
     ];
 
     /// Parse user/CLI input (slash commands, TUI pickers, env, config).
@@ -1291,6 +1393,9 @@ impl ProviderKind {
             "anthropic" | "claude" => Some(Self::Anthropic),
             "copilot" | "github-copilot" | "github" | "gh" => Some(Self::Copilot),
             "local" | "ollama" | "lmstudio" | "lm-studio" => Some(Self::Local),
+            // Not "antigravity": that sign-in is Google's own app's and isn't
+            // supported (removed providers keep mapping to None).
+            "google" | "gemini" | "vertex" | "vertex-ai" | "vertexai" => Some(Self::Google),
             _ => None,
         }
     }
@@ -1300,6 +1405,7 @@ impl ProviderKind {
             ProviderKind::Anthropic => "Claude",
             ProviderKind::Copilot => "GitHub Copilot",
             ProviderKind::Local => "Local model",
+            ProviderKind::Google => "Google Gemini (Vertex AI)",
         }
     }
 
@@ -1308,6 +1414,7 @@ impl ProviderKind {
             ProviderKind::Anthropic => "anthropic",
             ProviderKind::Copilot => "copilot",
             ProviderKind::Local => "local",
+            ProviderKind::Google => "google",
         }
     }
 
@@ -2467,6 +2574,7 @@ struct PartialProviderConfig {
     anthropic: Option<PartialAnthropicConfig>,
     copilot: Option<PartialCopilotConfig>,
     local: Option<LocalConfig>,
+    google: Option<GoogleConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]

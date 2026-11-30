@@ -278,6 +278,7 @@ pub(super) async fn probe_provider_health(config: &DcodeAiConfig, kind: Provider
                 || AuthStore::load().unwrap_or_default().copilot.is_some()
         }
         ProviderKind::Local => dcode_ai_core::provider::local::local_server_running().await,
+        ProviderKind::Google => dcode_ai_common::provider_runtime::google_signed_in(),
     };
     if !signed_in {
         return "skipped (not signed in)".to_string();
@@ -370,7 +371,7 @@ pub(super) async fn show_doctor(
         );
         println!("Provider: {}", output.provider);
         println!("Default model: {}", output.default_model);
-        println!("Providers (sign-in is OAuth: `dcode-ai login anthropic|copilot`):");
+        println!("Providers (sign-in is OAuth: `dcode-ai login anthropic|copilot|google`):");
         let store = AuthStore::load().unwrap_or_default();
         for provider in &output.providers {
             let signed_in = match provider.provider.as_str() {

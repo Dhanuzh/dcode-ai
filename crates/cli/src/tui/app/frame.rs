@@ -272,6 +272,9 @@ pub(super) fn draw_session_pane(
     } else if g.info_modal_open {
         render_info_modal(frame, area, g);
     }
+    if let Some(ed) = &g.video_timeline {
+        crate::tui::video_timeline::render(frame, area, ed);
+    }
 
     if g.toast.as_ref().is_some_and(|t| t.is_expired()) {
         g.toast = None;

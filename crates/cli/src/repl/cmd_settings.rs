@@ -1120,7 +1120,7 @@ impl Repl {
                             self.runtime.config().provider.default.display_name(),
                             self.runtime.model()
                         ));
-                        out.println("usage: /provider <anthropic|copilot>");
+                        out.println("usage: /provider <anthropic|copilot|google|local>");
                     }
                 } else if rest.eq_ignore_ascii_case("copilot")
                     || rest.eq_ignore_ascii_case("github")

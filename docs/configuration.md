@@ -15,7 +15,7 @@ then the environment variable named by `api_key_env`, then the OAuth auth store.
 
 ```toml
 [provider]
-default = "anthropic"   # anthropic | copilot | local
+default = "anthropic"   # anthropic | copilot | google | local
 
 [provider.anthropic]
 backend       = "claude-code"       # claude-code (your Claude account, default) | api
@@ -36,7 +36,23 @@ base_url    = ""                    # empty: Ollama (127.0.0.1:11434), then LM S
 model       = ""                    # e.g. "qwen3-coder:30b"; empty = the server's first model
 temperature = 0.2
 max_tokens  = 8192
+
+[provider.google]                   # Gemini on Vertex AI — `dcode-ai login google`
+project     = ""                    # empty: GOOGLE_CLOUD_PROJECT, then `gcloud config get-value project`
+location    = "global"              # or a region, e.g. "us-central1"
+model       = "google/gemini-3.5-flash"   # a bare "gemini-…" id gets the "google/" prefix
+temperature = 0.2
+max_tokens  = 8192
+base_url    = ""                    # override the Vertex endpoint (proxies, tests)
 ```
+
+**`default = "google"`** uses Gemini through Vertex AI's OpenAI-compatible
+endpoint in your Google Cloud project. Google's own `gcloud` does the sign-in
+(`gcloud auth application-default login`, run for you by `dcode-ai login google`);
+dcode-ai asks it for a short-lived access token when needed and stores none
+(`DCODE_AI_GOOGLE_ACCESS_TOKEN` supplies one in CI). The project needs the
+Vertex AI API on (`gcloud services enable aiplatform.googleapis.com`) and your
+account the "Vertex AI User" role.
 
 **`default = "local"`** talks to a model server on this machine through its
 OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`). There is nothing to

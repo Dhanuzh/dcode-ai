@@ -2495,6 +2495,8 @@ fn model_fits_provider(model: &str, provider: dcode_ai_common::config::ProviderK
         ProviderKind::Copilot => !claude_api_id,
         // Whatever the server has; Claude API ids are never local.
         ProviderKind::Local => !claude_api_id && !m.starts_with("claude"),
+        // Gemini ids, bare or with the `google/` publisher prefix.
+        ProviderKind::Google => m.contains("gemini"),
     }
 }
 

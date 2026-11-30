@@ -174,6 +174,7 @@ impl TuiSessionState {
             anthropic_oauth_url: String::new(),
             anthropic_oauth_code_verifier: String::new(),
             anthropic_oauth_code_input: String::new(),
+            video_timeline: None,
             info_modal_open: false,
             info_modal_title: String::new(),
             info_modal_lines: Vec::new(),

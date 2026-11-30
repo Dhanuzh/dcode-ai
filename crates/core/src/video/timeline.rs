@@ -131,6 +131,20 @@ impl Timeline {
         at_end
     }
 
+    /// Just after a jump in the recording (a cut-out stretch between two
+    /// kept ones, nothing in between): (the recording second before the
+    /// jump, seconds since it).
+    pub fn after_cut(&self, ot: f64) -> Option<(f64, f64)> {
+        let idx = self.pieces.partition_point(|p| p.0 <= ot).checked_sub(1)?;
+        let (start, _, Piece::Span { from, .. }) = self.pieces.get(idx)? else {
+            return None;
+        };
+        let (_, _, Piece::Span { to: prev_to, .. }) = self.pieces.get(idx.checked_sub(1)?)? else {
+            return None;
+        };
+        (from - prev_to > 0.05).then_some((*prev_to, ot - start))
+    }
+
     /// What is on screen at finished-video second `ot`.
     pub fn at(&self, ot: f64) -> Moment<'_> {
         let idx = self.pieces.partition_point(|p| p.0 <= ot).saturating_sub(1);

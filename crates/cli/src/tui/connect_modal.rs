@@ -32,6 +32,13 @@ pub const CONNECT_CATALOG: &[CatalogEntry] = &[
         subtitle: "Copilot models via GitHub device login",
         action: ConnectAction::OAuthLogin("copilot"),
     },
+    CatalogEntry {
+        section: "Providers",
+        kind: ProviderKind::Google,
+        title: "Google Gemini",
+        subtitle: "Vertex AI, signed in with Google's `gcloud`",
+        action: ConnectAction::OAuthLogin("google"),
+    },
 ];
 
 #[derive(Debug, Clone)]
