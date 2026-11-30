@@ -82,6 +82,7 @@ fn subagent_row_fields_round_trip() {
         running: true,
         skill: None,
         log: Vec::new(),
+        ..Default::default()
     };
     assert_eq!(row.id, "child-1");
     assert_eq!(row.task, "read src/main.rs");
@@ -100,6 +101,7 @@ fn subagent_row_with_skill() {
         running: true,
         skill: Some("pi-agent-rust".into()),
         log: Vec::new(),
+        ..Default::default()
     };
     assert_eq!(row.skill.as_deref(), Some("pi-agent-rust"));
 }

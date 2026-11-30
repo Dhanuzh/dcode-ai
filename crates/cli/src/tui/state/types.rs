@@ -60,6 +60,11 @@ pub enum DisplayBlock {
     },
     /// `✻ Crunched for 1m 9s · 1 shell still running` after a turn.
     TurnSummary(String),
+    /// `⏺ 3 agents launched (↓ to manage)` and a tree of their tasks:
+    /// sub-agents started together share one block. `(id, task)`.
+    AgentsLaunched {
+        agents: Vec<(String, String)>,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -80,7 +85,7 @@ impl ApprovalRequest {
 }
 
 /// One row in the sidebar for a child / sub-agent session.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct SubagentRow {
     pub id: String,
     pub task: String,
@@ -90,6 +95,27 @@ pub struct SubagentRow {
     pub skill: Option<String>,
     /// Recent activity lines (`phase · detail`), newest last, bounded.
     pub log: Vec<String>,
+    /// When it started / finished, for the agents panel's `20s`.
+    pub started: Option<Instant>,
+    pub finished: Option<Instant>,
+    /// Tokens used so far (input + output).
+    pub tokens: u64,
+    /// Finished and out of the agents panel (still in Ctrl+G / dashboard).
+    pub dismissed: bool,
+}
+
+impl SubagentRow {
+    /// Seconds it has run (until now, or until it finished).
+    pub fn elapsed_secs(&self) -> Option<u64> {
+        let start = self.started?;
+        let end = self.finished.unwrap_or_else(Instant::now);
+        Some(end.saturating_duration_since(start).as_secs())
+    }
+
+    /// Shown in the agents panel under the composer.
+    pub fn in_panel(&self) -> bool {
+        self.running || !self.dismissed
+    }
 }
 
 /// Activity lines kept per sub-agent.

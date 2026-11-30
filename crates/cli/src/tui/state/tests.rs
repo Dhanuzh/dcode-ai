@@ -695,10 +695,93 @@ fn child_session_activity_updates_subagent_row() {
     assert_eq!(
         st.blocks.len(),
         lines_before,
-        "activity updates one line in place"
+        "activity shows in the agents panel, not the transcript"
     );
-    assert!(matches!(st.blocks.last(), Some(DisplayBlock::System(s)) if s.contains("search_code")));
+    assert_eq!(st.subagents[0].phase, "provider_request");
     assert_eq!(st.subagents[0].log.len(), 3);
+}
+
+fn spawn(st: &mut TuiSessionState, id: &str, task: &str) {
+    st.apply_event(&AgentEvent::ChildSessionSpawned {
+        parent_session_id: "session-x".into(),
+        child_session_id: id.into(),
+        task: task.into(),
+        workspace: std::path::PathBuf::from("/tmp"),
+        branch: None,
+    });
+}
+
+#[test]
+fn agents_started_together_share_one_launched_block() {
+    let mut st = test_state();
+    for (i, task) in ["Rust browsers", "AI browsers", "Low-RAM Chromium"]
+        .iter()
+        .enumerate()
+    {
+        // As the model emits them: the tool call, then the spawn.
+        st.push_block(DisplayBlock::ToolRunning {
+            name: "spawn_subagent".into(),
+            call_id: format!("call-{i}"),
+            input: String::new(),
+            output: String::new(),
+        });
+        spawn(&mut st, &format!("child-{i}"), task);
+    }
+    let groups: Vec<_> = st
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            DisplayBlock::AgentsLaunched { agents } => Some(agents.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(groups, vec![3]);
+    assert!(
+        st.subagents
+            .iter()
+            .all(|r| r.started.is_some() && r.running),
+        "rows are timed from the spawn"
+    );
+
+    // Something else in between starts a new group.
+    st.push_block(DisplayBlock::Assistant("next".into()));
+    spawn(&mut st, "child-9", "later");
+    let n = st
+        .blocks
+        .iter()
+        .filter(|b| matches!(b, DisplayBlock::AgentsLaunched { .. }))
+        .count();
+    assert_eq!(n, 2);
+}
+
+#[test]
+fn child_usage_sets_the_rows_token_count() {
+    let mut st = test_state();
+    spawn(&mut st, "child-a", "research");
+    st.apply_event(&AgentEvent::ChildSessionUsage {
+        child_session_id: "child-a".into(),
+        input_tokens: 50_000,
+        output_tokens: 800,
+    });
+    assert_eq!(st.subagents[0].tokens, 50_800);
+}
+
+#[test]
+fn finished_agents_leave_the_panel_when_the_next_turn_starts() {
+    let mut st = test_state();
+    spawn(&mut st, "child-a", "done soon");
+    spawn(&mut st, "child-b", "still going");
+    st.apply_event(&AgentEvent::ChildSessionCompleted {
+        parent_session_id: "session-x".into(),
+        child_session_id: "child-a".into(),
+        status: "completed".into(),
+    });
+    assert!(st.subagents[0].finished.is_some());
+    assert!(st.subagents[0].in_panel(), "stays until the next turn");
+    st.set_busy_state(BusyState::Thinking);
+    assert!(!st.subagents[0].in_panel());
+    assert!(st.subagents[1].in_panel());
+    assert_eq!(crate::tui::agents_panel::rows(&st), vec![1]);
 }
 
 #[test]

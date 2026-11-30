@@ -522,6 +522,7 @@ mod tests {
             running,
             skill: None,
             log: vec!["read_file src/a.rs".into()],
+            ..Default::default()
         }
     }
 

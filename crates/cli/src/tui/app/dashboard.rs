@@ -1331,6 +1331,7 @@ mod tests {
             running: true,
             skill: None,
             log: Vec::new(),
+            ..Default::default()
         });
         g.current_plan = Some("1. read code\n2. fix bug".into());
         g.input_tokens = 12_400;
@@ -1357,6 +1358,7 @@ mod tests {
             running,
             skill: None,
             log: log.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
         };
         let agents = vec![
             row("child-aaaa1111", false, &["read_file · a.rs"]),
@@ -1380,6 +1382,7 @@ mod tests {
             running: true,
             skill: None,
             log: Vec::new(),
+            ..Default::default()
         }];
         let lines = agents_lines(&agents, 24, 20);
         let task: Vec<String> = lines[1..3]

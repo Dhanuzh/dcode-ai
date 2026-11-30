@@ -104,6 +104,15 @@ pub fn map_child_event_for_parent_broadcast(
             phase: "error".to_string(),
             detail: truncate_child_detail(message, 160),
         }),
+        AgentEvent::CostUpdated {
+            input_tokens,
+            output_tokens,
+            ..
+        } => Some(AgentEvent::ChildSessionUsage {
+            child_session_id: child_session_id.to_string(),
+            input_tokens: *input_tokens,
+            output_tokens: *output_tokens,
+        }),
         _ => None,
     }
 }

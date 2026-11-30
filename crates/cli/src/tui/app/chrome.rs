@@ -75,6 +75,9 @@ fn compact_count(n: u64) -> String {
 /// `▰▰▱▱▱▱ writing · 12s · ↓ 1.2k tokens · esc to stop` while a turn runs.
 pub(super) fn spinner_line(g: &TuiSessionState) -> Option<Line<'static>> {
     let busy = g.busy || g.current_busy_state.is_active();
+    if !busy && g.active_approval.is_none() {
+        return waiting_line(g);
+    }
     if !busy || g.active_approval.is_some() {
         return None;
     }
@@ -212,6 +215,32 @@ pub(super) fn short_model_name(model: &str) -> String {
     format!("{}-{}", name.join("-"), nums.join("."))
 }
 
+/// `✻ Waiting for 3 background agents to finish` between turns while
+/// sub-agents still run (their reports start the next turn).
+fn waiting_line(g: &TuiSessionState) -> Option<Line<'static>> {
+    let n = crate::tui::agents_panel::running_count(g);
+    if n == 0 {
+        return None;
+    }
+    let what = if n == 1 { "agent" } else { "agents" };
+    Some(Line::from(vec![
+        Span::styled("✻ ", Style::default().fg(theme::accent())),
+        Span::styled(
+            format!("Waiting for {n} background {what} to finish"),
+            Style::default().fg(theme::muted()),
+        ),
+    ]))
+}
+
+/// `3 agents · ↓ to manage` while sub-agents run.
+pub(super) fn agents_badge(g: &TuiSessionState) -> Option<String> {
+    match crate::tui::agents_panel::running_count(g) {
+        0 => None,
+        1 => Some("1 agent · ↓ to manage".into()),
+        n => Some(format!("{n} agents · ↓ to manage")),
+    }
+}
+
 /// `1 shell` / `3 shells` while the agent's background jobs run.
 pub(super) fn shells_badge(g: &TuiSessionState) -> Option<String> {
     match g.background_shells.len() {
@@ -321,6 +350,12 @@ pub(super) fn render_footer(frame: &mut ratatui::Frame<'_>, rect: Rect, g: &TuiS
     }
 
     if let Some(badge) = shells_badge(g) {
+        left.push(Span::styled(
+            format!(" · {badge}"),
+            Style::default().fg(theme::accent()),
+        ));
+    }
+    if let Some(badge) = agents_badge(g) {
         left.push(Span::styled(
             format!(" · {badge}"),
             Style::default().fg(theme::accent()),

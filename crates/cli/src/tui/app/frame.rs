@@ -77,6 +77,9 @@ pub(super) fn draw_session_pane(
         super::chrome::queued_lines(g, area.width.saturating_sub(2) as usize)
     };
     let queue_h = queued.len() as u16;
+    // Sub-agents under the footer (Claude Code's background-agents list).
+    let agents = crate::tui::agents_panel::lines(g, area.width as usize);
+    let agents_h = (agents.len() as u16).min(area.height / 3);
 
     // ── Live content (unflushed blocks + streaming) ──
     // Follows the tail by default; respects user scroll position
@@ -99,9 +102,9 @@ pub(super) fn draw_session_pane(
     };
     // Rows available for live content = viewport − spacer − slash
     // − input box − status.
-    let avail_for_live = area
-        .height
-        .saturating_sub(1 + queue_h + slash_h + box_h + 1) as usize;
+    let avail_for_live =
+        area.height
+            .saturating_sub(1 + queue_h + slash_h + box_h + 1 + agents_h) as usize;
     let total = lines.len();
     // Top-align when it fits; show the tail when at default scroll
     // state, or preserve user's manual scroll position.
@@ -157,7 +160,7 @@ pub(super) fn draw_session_pane(
     let live_h = visible.len() as u16;
 
     // Contiguous block from the top:
-    // [live][spacer][queued][slash][input-box][status][bg].
+    // [live][spacer][queued][slash][input-box][status][agents][bg].
     // Inline: content-hugging stack from the top of the viewport. Dashboard:
     // the transcript fills the pane and the composer is pinned to the bottom.
     let live_constraint = if dashboard {
@@ -177,6 +180,7 @@ pub(super) fn draw_session_pane(
         Constraint::Length(slash_h),
         Constraint::Length(box_h),
         Constraint::Length(1),
+        Constraint::Length(agents_h),
         tail_constraint,
     ])
     .split(area);
@@ -227,6 +231,9 @@ pub(super) fn draw_session_pane(
 
     // ── Footer: mode indicator · model / context ──
     super::chrome::render_footer(frame, status_r, g);
+    if agents_h > 0 {
+        frame.render_widget(Paragraph::new(Text::from(agents)), chunks[6]);
+    }
 
     // ── Centered popups ──
     if let Some(panel) = &g.mcp_panel {

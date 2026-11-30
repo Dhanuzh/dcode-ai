@@ -1,6 +1,7 @@
 //! Full-screen session TUI (transcript + streaming + composer).
 
 pub mod activity;
+pub mod agents_panel;
 pub mod answer_parse;
 pub mod app;
 pub mod board_overlay;

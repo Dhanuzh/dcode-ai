@@ -1132,13 +1132,29 @@ pub(super) fn handle_key_event(
         return KeyFlow::Continue;
     }
 
+    // Typing while the agents panel has focus goes back to the composer
+    // (`x` stays the panel's stop key).
+    if g.subagent_modal_open
+        && matches!(key.code, KeyCode::Char(c) if c != 'x')
+        && !key
+            .modifiers
+            .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        g.close_subagent_modal();
+    }
+
     if g.subagent_modal_open {
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) | (KeyCode::Char('g'), KeyModifiers::CONTROL) => {
                 g.close_subagent_modal();
             }
             (KeyCode::Up, _) => {
-                g.subagent_modal_index = g.subagent_modal_index.saturating_sub(1);
+                // Above the first agent: back to the composer.
+                if g.subagent_modal_index == 0 {
+                    g.close_subagent_modal();
+                } else {
+                    g.subagent_modal_index -= 1;
+                }
             }
             (KeyCode::Down, _) => {
                 if !g.subagents.is_empty() {
@@ -2305,6 +2321,17 @@ pub(super) fn handle_key_event(
                     } // end else (moved_up)
                 }
             }
+        }
+        // `↓` on an empty composer focuses the agents panel (Claude Code's
+        // "↓ to manage"); history browsing and menus keep `↓` otherwise.
+        (KeyCode::Down, KeyModifiers::NONE)
+            if g.input_buffer.is_empty()
+                && composer_history_index.is_none()
+                && crate::tui::agents_panel::visible(g) =>
+        {
+            let first = crate::tui::agents_panel::rows(g).first().copied();
+            g.open_subagent_modal();
+            g.subagent_modal_index = first.unwrap_or(0);
         }
         (KeyCode::Down, _) => {
             let at_matches =

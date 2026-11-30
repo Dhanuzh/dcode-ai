@@ -315,6 +315,13 @@ pub enum AgentEvent {
         /// One-line detail for the sidebar/transcript.
         detail: String,
     },
+    /// A child session's token use so far (cumulative), for the parent's
+    /// agents panel.
+    ChildSessionUsage {
+        child_session_id: String,
+        input_tokens: u64,
+        output_tokens: u64,
+    },
     /// User must pick an option, use the suggested answer, or enter custom text.
     /// Emitted when the `ask_question` tool runs; answer via `AgentCommand::AnswerQuestion` or local CLI.
     QuestionRequested {

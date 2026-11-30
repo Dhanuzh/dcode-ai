@@ -318,6 +318,24 @@ impl TuiSessionState {
         self.blocks.push(block);
     }
 
+    /// The `AgentsLaunched` block a newly started sub-agent joins: the newest
+    /// one not yet in the scrollback, with only `spawn_subagent` calls after
+    /// it. `None` = start a new block.
+    fn open_agents_group(&self) -> Option<usize> {
+        let spawn = |name: &str| name == "spawn_subagent";
+        for idx in (self.flushed_block_count..self.blocks.len()).rev() {
+            match &self.blocks[idx] {
+                DisplayBlock::AgentsLaunched { .. } => return Some(idx),
+                DisplayBlock::ToolRunning { name, .. } | DisplayBlock::ToolDone { name, .. }
+                    if spawn(name) => {}
+                DisplayBlock::ApprovalResolved { tool, .. } if spawn(tool) => {}
+                DisplayBlock::ApprovalPending(req) if spawn(&req.tool) => {}
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// Remove blocks matching `predicate`, keeping `block_timestamps` in sync.
     pub fn retain_blocks<F>(&mut self, mut predicate: F)
     where
@@ -2019,6 +2037,10 @@ impl TuiSessionState {
                 self.turn_started_at = Some(now_ms);
                 // Reset the per-turn streaming counter for the new turn.
                 self.turn_output_tokens = 0;
+                // Finished sub-agents leave the panel under the composer.
+                for row in self.subagents.iter_mut().filter(|r| !r.running) {
+                    row.dismissed = true;
+                }
             }
             // When returning to idle, compute elapsed latency and fire OS notification.
             if new_state == BusyState::Idle {
@@ -2712,8 +2734,8 @@ impl TuiSessionState {
                 task,
                 ..
             } => {
-                let short = short_session_prefix(child_session_id);
                 let task_s = truncate(task, 200);
+                let now = Some(std::time::Instant::now());
                 if let Some(row) = self
                     .subagents
                     .iter_mut()
@@ -2721,21 +2743,33 @@ impl TuiSessionState {
                 {
                     row.task = task_s.clone();
                     row.running = true;
+                    row.started = row.started.or(now);
+                    row.finished = None;
+                    row.dismissed = false;
                 } else {
                     self.subagents.push(SubagentRow {
                         id: child_session_id.clone(),
                         task: task_s.clone(),
-                        phase: String::new(),
-                        detail: String::new(),
                         running: true,
-                        skill: None,
-                        log: Vec::new(),
+                        started: now,
+                        ..Default::default()
                     });
                 }
-                self.push_block(DisplayBlock::System(format!(
-                    "Sub-agent {short}… — {}",
-                    truncate(task, 80)
-                )));
+                // Agents started together share one `⏺ N agents launched`
+                // block; their live activity is in the agents panel.
+                let entry = (child_session_id.clone(), truncate(task, 80));
+                match self.open_agents_group() {
+                    Some(idx) => {
+                        if let DisplayBlock::AgentsLaunched { agents } = &mut self.blocks[idx]
+                            && !agents.iter().any(|(id, _)| *id == entry.0)
+                        {
+                            agents.push(entry);
+                        }
+                    }
+                    None => self.push_block(DisplayBlock::AgentsLaunched {
+                        agents: vec![entry],
+                    }),
+                }
                 transcript_dirty = true;
             }
             AgentEvent::ChildSessionActivity {
@@ -2743,8 +2777,8 @@ impl TuiSessionState {
                 phase,
                 detail,
             } => {
-                let short = short_session_prefix(child_session_id);
                 let d = truncate(detail, 120);
+                let skill = (phase == "skill" || phase == "invoke_skill").then(|| detail.clone());
                 if let Some(row) = self
                     .subagents
                     .iter_mut()
@@ -2756,8 +2790,8 @@ impl TuiSessionState {
                     row.log.push(format!("{phase} · {d}"));
                     let excess = row.log.len().saturating_sub(SUBAGENT_LOG_LINES);
                     row.log.drain(..excess);
-                    if phase == "skill" || phase == "invoke_skill" {
-                        row.skill = Some(detail.clone());
+                    if skill.is_some() {
+                        row.skill = skill;
                     }
                 } else {
                     self.subagents.push(SubagentRow {
@@ -2766,27 +2800,26 @@ impl TuiSessionState {
                         phase: phase.clone(),
                         detail: d.clone(),
                         running: true,
-                        skill: if phase == "skill" || phase == "invoke_skill" {
-                            Some(detail.clone())
-                        } else {
-                            None
-                        },
+                        skill,
                         log: vec![format!("{phase} · {d}")],
+                        started: Some(std::time::Instant::now()),
+                        ..Default::default()
                     });
                 }
-                // One live line per sub-agent that updates in place (the full
-                // log is in the dashboard's agents tab); model-turn ticks are
-                // not worth a line.
-                if phase != "provider_request" {
-                    let prefix = format!("↳ {short}…");
-                    let line = DisplayBlock::System(format!("{prefix} · {phase} · {d}"));
-                    match self.blocks.last_mut() {
-                        Some(DisplayBlock::System(last)) if last.starts_with(&prefix) => {
-                            *last = format!("{prefix} · {phase} · {d}");
-                        }
-                        _ => self.blocks.push(line),
-                    }
-                    transcript_dirty = true;
+                // No transcript line: the agents panel under the composer
+                // shows each agent's latest step (the dashboard keeps the log).
+            }
+            AgentEvent::ChildSessionUsage {
+                child_session_id,
+                input_tokens,
+                output_tokens,
+            } => {
+                if let Some(row) = self
+                    .subagents
+                    .iter_mut()
+                    .find(|r| r.id == *child_session_id)
+                {
+                    row.tokens = input_tokens + output_tokens;
                 }
             }
             AgentEvent::ChildSessionCompleted {
@@ -2803,6 +2836,9 @@ impl TuiSessionState {
                     row.running = false;
                     row.phase = "done".into();
                     row.detail = status.clone();
+                    if row.finished.is_none() {
+                        row.finished = Some(std::time::Instant::now());
+                    }
                 }
                 self.push_block(DisplayBlock::System(format!(
                     "Sub-agent {short}… done: {status}"

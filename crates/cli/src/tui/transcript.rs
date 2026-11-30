@@ -556,6 +556,16 @@ pub(crate) fn has_running_tool(state: &TuiSessionState) -> bool {
         .any(|b| matches!(b, DisplayBlock::ToolRunning { .. }))
 }
 
+/// A `spawn_subagent` call that started its agent in the background.
+fn is_background_spawn(name: &str, detail: &str) -> bool {
+    name == "spawn_subagent"
+        && detail.starts_with("Agent ")
+        && detail
+            .lines()
+            .next()
+            .is_some_and(|l| l.contains(" started in the background"))
+}
+
 /// Indent of result lines under a tool header (`  ⎿  `).
 const RESULT_INDENT: &str = "     ";
 
@@ -892,6 +902,11 @@ fn render_block(
                 push_transcript_line(lines, hits, result_line(false, vec![status]), None);
             }
         }
+        // A background sub-agent's start is shown by its `AgentsLaunched`
+        // block; the tool call itself adds nothing.
+        DisplayBlock::ToolDone {
+            name, ok, detail, ..
+        } if *ok && is_background_spawn(name, detail) => {}
         DisplayBlock::ToolDone {
             name,
             call_id,
@@ -1238,6 +1253,37 @@ fn render_block(
                 push_transcript_line(lines, hits, Line::from(spans), None);
             }
         }
+        DisplayBlock::AgentsLaunched { agents } => {
+            push_transcript_line(lines, hits, Line::default(), None);
+            // Drawn once into the scrollback, so nothing here may depend on
+            // the agents' live state.
+            let n = agents.len();
+            let what = if n == 1 { "agent" } else { "agents" };
+            let head = vec![
+                bullet(theme::success()),
+                Span::styled(
+                    format!("{n} {what} launched"),
+                    Style::default().fg(theme::text()),
+                ),
+                Span::styled(" (↓ to manage)", dim()),
+            ];
+            push_transcript_line(lines, hits, Line::from(head), None);
+            for (i, (_, task)) in agents.iter().enumerate() {
+                let branch = if i + 1 == n { "  └ " } else { "  ├ " };
+                push_transcript_line(
+                    lines,
+                    hits,
+                    Line::from(vec![
+                        Span::styled(branch, dim()),
+                        Span::styled(
+                            truncate_chars(task, w.saturating_sub(6)),
+                            Style::default().fg(theme::text()),
+                        ),
+                    ]),
+                    None,
+                );
+            }
+        }
         DisplayBlock::TurnSummary(text) => {
             push_transcript_line(lines, hits, Line::default(), None);
             push_transcript_line(
@@ -1568,6 +1614,35 @@ mod tests {
         assert!(t.contains("-x") && t.contains("+y"), "diff expanded: {t}");
         assert!(t.contains("● Write(new.txt)"), "{t}");
         assert!(t.contains("⎿  Wrote 2 lines to new.txt"), "{t}");
+    }
+
+    #[test]
+    fn launched_agents_render_as_one_tree() {
+        let mut st = state_with_assistant_block("ok");
+        st.push_block(DisplayBlock::ToolDone {
+            name: "spawn_subagent".into(),
+            call_id: "c1".into(),
+            input: "{}".into(),
+            ok: true,
+            detail: "Agent child-1 started in the background on: Rust browsers\n\
+                     You get a <task-notification> when it finishes."
+                .into(),
+        });
+        st.push_block(DisplayBlock::AgentsLaunched {
+            agents: vec![
+                ("child-1".into(), "Rust browsers".into()),
+                ("child-2".into(), "Ardia repo deep dive".into()),
+            ],
+        });
+        let (lines, _) = transcript_lines_and_hits(&st, 80);
+        let t = flat(&lines);
+        assert!(t.contains("● 2 agents launched (↓ to manage)"), "{t}");
+        assert!(t.contains("  ├ Rust browsers\n"), "{t}");
+        assert!(t.contains("  └ Ardia repo deep dive"), "{t}");
+        assert!(
+            !t.contains("started in the background"),
+            "the background spawn call itself is hidden: {t}"
+        );
     }
 
     #[test]
