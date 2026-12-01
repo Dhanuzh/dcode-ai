@@ -45,6 +45,9 @@ pub struct Page {
     last: std::sync::Mutex<Option<Value>>,
     /// While recording: where screencast frames go.
     screencast: ScreencastSink,
+    /// Set when this page is a dsurf tab (reached through dsurf's control
+    /// socket rather than a debug port).
+    dsurf: Option<Arc<crate::dsurf_link::DsurfLink>>,
 }
 
 type ScreencastSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Value>>>>;
@@ -438,9 +441,111 @@ pub async fn observe_now() -> Result<(), String> {
     Ok(())
 }
 
+/// Route one incoming CDP message: a reply to its waiter, a screencast
+/// frame to the recorder, console output to the log.
+fn dispatch_incoming(
+    v: Value,
+    pending: &Pending,
+    console: &Arc<std::sync::Mutex<VecDeque<String>>>,
+    screencast: &ScreencastSink,
+) {
+    if let Some(id) = v["id"].as_u64() {
+        let tx = pending.lock().ok().and_then(|mut p| p.remove(&id));
+        if let Some(tx) = tx {
+            let r = match v.get("error") {
+                Some(e) => Err(e["message"].as_str().unwrap_or("CDP error").to_string()),
+                None => Ok(v["result"].clone()),
+            };
+            let _ = tx.send(r);
+        }
+    } else if v["method"] == "Page.screencastFrame" {
+        if let Ok(s) = screencast.lock()
+            && let Some(tx) = s.as_ref()
+        {
+            let _ = tx.send(v);
+        }
+    } else if let Some(line) = console_line(&v)
+        && let Ok(mut c) = console.lock()
+    {
+        if c.len() >= CONSOLE_KEEP {
+            c.pop_front();
+        }
+        c.push_back(line);
+    }
+}
+
 impl Page {
-    /// Connect to a page's WebSocket debugger URL.
+    /// Connect to a dsurf tab through dsurf's control socket. CDP commands
+    /// travel as `cdp.send`; events come back routed by tab.
+    async fn connect_dsurf(tab: u64) -> Result<Self, String> {
+        let link = crate::dsurf_link::link()
+            .await
+            .ok_or("dsurf is not running")?;
+        link.request("cdp.attach", json!({"tab": tab})).await?;
+        let mut events = link.route(tab);
+        let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
+        let pending: Pending = Default::default();
+        let console: Arc<std::sync::Mutex<VecDeque<String>>> = Default::default();
+        let screencast: ScreencastSink = Default::default();
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        {
+            let link = Arc::clone(&link);
+            let pending = pending.clone();
+            tokio::spawn(async move {
+                while let Some(text) = out_rx.recv().await {
+                    let Ok(v) = serde_json::from_str::<Value>(&text) else {
+                        continue;
+                    };
+                    let link = Arc::clone(&link);
+                    let pending = pending.clone();
+                    tokio::spawn(async move {
+                        let params = json!({
+                            "tab": tab,
+                            "method": v["method"],
+                            "params": v.get("params").cloned().unwrap_or_else(|| json!({})),
+                        });
+                        let r = link.request("cdp.send", params).await;
+                        if let Some(id) = v["id"].as_u64()
+                            && let Some(tx) = pending.lock().ok().and_then(|mut p| p.remove(&id))
+                        {
+                            let _ = tx.send(r);
+                        }
+                    });
+                }
+            });
+        }
+        {
+            let (pending, console, screencast) =
+                (pending.clone(), console.clone(), screencast.clone());
+            tokio::spawn(async move {
+                while let Some(v) = events.recv().await {
+                    dispatch_incoming(v, &pending, &console, &screencast);
+                }
+            });
+        }
+        let page = Self {
+            out,
+            pending,
+            next_id: Arc::new(AtomicU64::new(1)),
+            console,
+            port: crate::dsurf_link::DSURF_PORT,
+            target_id: tab.to_string(),
+            alive,
+            last: std::sync::Mutex::new(None),
+            screencast,
+            dsurf: Some(link),
+        };
+        for domain in ["Page.enable", "Runtime.enable", "Log.enable"] {
+            page.call(domain, json!({})).await?;
+        }
+        Ok(page)
+    }
+
+    /// Connect to a page's WebSocket debugger URL (or a dsurf tab address).
     async fn connect(ws_url: &str, port: u16) -> Result<Self, String> {
+        if let Some(tab) = crate::dsurf_link::tab_of(ws_url) {
+            return Self::connect_dsurf(tab).await;
+        }
         let (ws, _) = tokio_tungstenite::connect_async(ws_url)
             .await
             .map_err(|e| format!("could not connect to the browser: {e}"))?;
@@ -470,31 +575,7 @@ impl Page {
                     let Ok(v) = serde_json::from_str::<Value>(&text) else {
                         continue;
                     };
-                    if let Some(id) = v["id"].as_u64() {
-                        let tx = pending.lock().ok().and_then(|mut p| p.remove(&id));
-                        if let Some(tx) = tx {
-                            let r = match v.get("error") {
-                                Some(e) => {
-                                    Err(e["message"].as_str().unwrap_or("CDP error").to_string())
-                                }
-                                None => Ok(v["result"].clone()),
-                            };
-                            let _ = tx.send(r);
-                        }
-                    } else if v["method"] == "Page.screencastFrame" {
-                        if let Ok(s) = screencast.lock()
-                            && let Some(tx) = s.as_ref()
-                        {
-                            let _ = tx.send(v);
-                        }
-                    } else if let Some(line) = console_line(&v)
-                        && let Ok(mut c) = console.lock()
-                    {
-                        if c.len() >= CONSOLE_KEEP {
-                            c.pop_front();
-                        }
-                        c.push_back(line);
-                    }
+                    dispatch_incoming(v, &pending, &console, &screencast);
                 }
                 alive.store(false, Ordering::Relaxed);
                 // Fail anything still waiting.
@@ -515,6 +596,7 @@ impl Page {
             alive,
             last: std::sync::Mutex::new(None),
             screencast,
+            dsurf: None,
         };
         for domain in ["Page.enable", "Runtime.enable", "Log.enable"] {
             page.call(domain, json!({})).await?;
@@ -523,7 +605,12 @@ impl Page {
     }
 
     pub fn is_alive(&self) -> bool {
-        self.alive.load(Ordering::Relaxed)
+        self.alive.load(Ordering::Relaxed) && self.dsurf.as_ref().is_none_or(|l| l.is_alive())
+    }
+
+    /// Whether this page is a dsurf tab.
+    pub fn is_dsurf(&self) -> bool {
+        self.dsurf.is_some()
     }
 
     /// Send a CDP command and wait for its result.
@@ -843,6 +930,22 @@ fn is_blank(url: &str) -> bool {
 
 /// Open tabs, most recently used first (the order the browser reports).
 pub async fn list_tabs(port: u16) -> Result<Vec<Tab>, String> {
+    if port == crate::dsurf_link::DSURF_PORT {
+        let link = crate::dsurf_link::link()
+            .await
+            .ok_or("dsurf is not running")?;
+        return Ok(link
+            .tabs()
+            .await?
+            .into_iter()
+            .map(|(tab, url, title, _)| Tab {
+                id: tab.to_string(),
+                title,
+                url,
+                ws: crate::dsurf_link::tab_address(tab),
+            })
+            .collect());
+    }
     let list: Value = http()
         .get(format!("http://127.0.0.1:{port}/json/list"))
         .send()
@@ -882,6 +985,15 @@ fn tabs_from_list(list: &Value) -> Vec<Tab> {
 
 /// Connect to `tab` and bring it to the front.
 async fn attach_tab(port: u16, tab: &Tab) -> Result<Page, String> {
+    if port == crate::dsurf_link::DSURF_PORT {
+        if let (Some(link), Some(t)) = (
+            crate::dsurf_link::link().await,
+            crate::dsurf_link::tab_of(&tab.ws),
+        ) {
+            let _ = link.request("tabs.activate", json!({"tab": t})).await;
+        }
+        return Page::connect(&tab.ws, port).await;
+    }
     let _ = http()
         .get(format!("http://127.0.0.1:{port}/json/activate/{}", tab.id))
         .send()
@@ -891,6 +1003,19 @@ async fn attach_tab(port: u16, tab: &Tab) -> Result<Page, String> {
 
 /// Open a new tab at `url` and connect to it.
 async fn open_tab(port: u16, url: &str) -> Result<Page, String> {
+    if port == crate::dsurf_link::DSURF_PORT {
+        let link = crate::dsurf_link::link()
+            .await
+            .ok_or("dsurf is not running")?;
+        let url = if url.starts_with("http://") || url.starts_with("https://") {
+            url
+        } else {
+            "about:blank"
+        };
+        let opened = link.request("tabs.open", json!({"url": url})).await?;
+        let tab = opened["tab"].as_u64().ok_or("dsurf did not open a tab")?;
+        return Page::connect(&crate::dsurf_link::tab_address(tab), port).await;
+    }
     let new: Value = http()
         .put(format!("http://127.0.0.1:{port}/json/new?{url}"))
         .send()
@@ -936,10 +1061,36 @@ async fn ensure_page(
             return Err("that app isn't connected any more — /app open it again".into());
         }
         None => {
-            if !port_alive(DEFAULT_PORT).await {
-                launch(DEFAULT_PORT, None).await?;
+            // A running dsurf is used first: no debug port, and the user
+            // sees the agent work in their own browser.
+            if let Some(link) = crate::dsurf_link::link().await {
+                *slot = Some(if crate::dsurf_link::follow_user() {
+                    connect_user_tab(&link).await?
+                } else {
+                    attach(crate::dsurf_link::DSURF_PORT).await?
+                });
+            } else {
+                if !port_alive(DEFAULT_PORT).await {
+                    launch(DEFAULT_PORT, None).await?;
+                }
+                *slot = Some(attach(DEFAULT_PORT).await?);
             }
-            *slot = Some(attach(DEFAULT_PORT).await?);
+        }
+        // Started from dsurf's agent panel: stay on the tab the user is
+        // looking at, moving when they switch tabs.
+        Some(page) if page.is_dsurf() && crate::dsurf_link::follow_user() => {
+            if let Some(link) = crate::dsurf_link::link().await
+                && let Ok(u) = link.request("tabs.user", json!({})).await
+                && let Some(tab) = u["tab"].as_u64()
+                && tab.to_string() != page.target_id
+            {
+                note = Some(format!(
+                    "(Now on the user's current tab: {} — {})",
+                    u["title"].as_str().unwrap_or(""),
+                    u["url"].as_str().unwrap_or("")
+                ));
+                *slot = Some(connect_user_tab(&link).await?);
+            }
         }
         Some(page) => {
             let port = page.port;
@@ -1823,13 +1974,19 @@ async fn follow_new_tab(page: &Page, before: &[String]) -> Option<String> {
     if is_blank(&url) {
         return None;
     }
-    let _ = http()
-        .get(format!(
-            "http://127.0.0.1:{}/json/close/{}",
-            page.port, tab.id
-        ))
-        .send()
-        .await;
+    if page.is_dsurf() {
+        if let (Some(link), Ok(t)) = (crate::dsurf_link::link().await, tab.id.parse::<u64>()) {
+            let _ = link.request("tabs.close", json!({"tab": t})).await;
+        }
+    } else {
+        let _ = http()
+            .get(format!(
+                "http://127.0.0.1:{}/json/close/{}",
+                page.port, tab.id
+            ))
+            .send()
+            .await;
+    }
     restore_site(page, &url).await;
     page.call("Page.navigate", json!({"url": url})).await.ok()?;
     page.wait_loaded().await;
@@ -2146,7 +2303,14 @@ pub async fn status() -> String {
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default();
-            format!("connected on port {} · {url}", p.port)
+            if p.is_dsurf() {
+                format!("connected to dsurf · {url}")
+            } else {
+                format!("connected on port {} · {url}", p.port)
+            }
+        }
+        _ if crate::dsurf_link::find_running().is_some() => {
+            "not connected · dsurf is running and will be used on first use".into()
         }
         _ => match find_browser() {
             Some(b) => format!(
@@ -2156,6 +2320,45 @@ pub async fn status() -> String {
             None => "not connected · no Chrome/Edge found (set DCODE_AI_BROWSER)".into(),
         },
     }
+}
+
+/// Attach to the tab the user is looking at in dsurf (dsurf asks the user
+/// unless it started this dcode-ai from its agent panel).
+async fn connect_user_tab(link: &crate::dsurf_link::DsurfLink) -> Result<Page, String> {
+    let r = link
+        .request("cdp.attach", json!({"tab": "user", "client": "dcode-ai"}))
+        .await?;
+    let tab = r["tab"].as_u64().ok_or("dsurf gave no tab")?;
+    Page::connect(
+        &crate::dsurf_link::tab_address(tab),
+        crate::dsurf_link::DSURF_PORT,
+    )
+    .await
+}
+
+/// `/browser dsurf [tab]`: use the running dsurf browser — its agent window,
+/// or (`user_tab`) the tab the user is looking at, after they approve.
+pub async fn connect_dsurf(user_tab: bool) -> Result<String, String> {
+    let link = crate::dsurf_link::link()
+        .await
+        .ok_or("dsurf is not running (start it; dcode-ai finds it through its running.json)")?;
+    let page = if user_tab {
+        connect_user_tab(&link).await?
+    } else {
+        attach(crate::dsurf_link::DSURF_PORT).await?
+    };
+    let url = page
+        .eval("location.href")
+        .await
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default();
+    *shared().lock().await = Some(page);
+    Ok(if user_tab {
+        format!("working in your dsurf tab · {url}")
+    } else {
+        format!("connected to dsurf's agent window · {url}")
+    })
 }
 
 /// `/browser connect <port>`: attach to a browser the user started.
@@ -2327,6 +2530,10 @@ pub fn remembered_sites() -> Vec<String> {
 
 /// Puts a remembered sign-in back before opening `url`.
 async fn restore_site(page: &Page, url: &str) {
+    // dsurf keeps sign-ins in its own profile.
+    if page.is_dsurf() {
+        return;
+    }
     let Some(host) = host_of(url) else { return };
     // The host or a parent domain may have been remembered.
     let mut h = host.as_str();
@@ -2389,7 +2596,12 @@ async fn restore_site(page: &Page, url: &str) {
 /// `/browser close`: disconnect, and close the browser when it is the one
 /// dcode-ai launched (a browser the user attached stays open).
 pub async fn close() -> Result<String, String> {
-    let port = shared().lock().await.take().map(|p| p.port);
+    let page = shared().lock().await.take();
+    if page.as_ref().is_some_and(Page::is_dsurf) {
+        crate::dsurf_link::disconnect().await;
+        return Ok("disconnected from dsurf (the browser stays open)".into());
+    }
+    let port = page.map(|p| p.port);
     if port != Some(DEFAULT_PORT) && !(port.is_none() && port_alive(DEFAULT_PORT).await) {
         return Ok(match port {
             Some(p) => format!("disconnected from the browser on port {p} (left open)"),

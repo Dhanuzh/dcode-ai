@@ -698,7 +698,19 @@ fn session_cwd(params: &Value) -> Result<PathBuf, (i64, String)> {
     params
         .get("cwd")
         .and_then(Value::as_str)
-        .map(PathBuf::from)
+        .map(|c| {
+            // "~" (e.g. from dsurf on Windows, which cannot know the WSL
+            // home folder): the user's home.
+            match (
+                c.strip_prefix('~'),
+                std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")),
+            ) {
+                (Some(rest), Some(home)) if rest.is_empty() || rest.starts_with('/') => {
+                    PathBuf::from(home).join(rest.trim_start_matches('/'))
+                }
+                _ => PathBuf::from(c),
+            }
+        })
         .filter(|p| p.is_dir())
         .ok_or((-32602, "`cwd` must be an existing directory".to_string()))
 }

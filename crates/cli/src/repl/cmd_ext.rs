@@ -224,6 +224,7 @@ impl Repl {
                         Some(port) => browser::connect(port).await,
                         None => Err("usage: /browser connect <port> — start your browser with --remote-debugging-port=<port>".into()),
                     },
+                    Some("dsurf") => browser::connect_dsurf(words.next() == Some("tab")).await,
                     Some("close") => browser::close().await,
                     Some("remember") => browser::remember_site(words.next()).await,
                     Some("test") => {

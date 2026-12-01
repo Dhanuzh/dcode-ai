@@ -12,11 +12,22 @@
   plus a live activity line each.
 - **Footer and waiting line**: `· 3 agents · ↓ to manage` while they run,
   and `✻ Waiting for 3 background agents to finish` between turns.
+- **dsurf as the browser**: when the dsurf browser is running, the
+  `browser` tool drives it instead of launching Chrome — through
+  `dsurf-mcp --relay` and dsurf's owner-only control socket, no debug port
+  opened (also a Windows dsurf from WSL). dsurf asks once before letting
+  dcode-ai in; work happens in dsurf's isolated agent window, or the tab
+  you're on with `/browser dsurf tab`. `DCODE_AI_BROWSER_BACKEND=chrome`
+  turns it off.
+- **dsurf's agent panel can run on dcode-ai** (`dcode-ai acp`): the
+  `browser` tool follows the tab you're on.
 
 ### Fixed
 - **`Ctrl+G` showed nothing in the inline view**: the sub-agents list was
   opened but never drawn, and the keys pressed went to it unseen. The new
   panel is that list.
+- **ACP `cwd` of `~`** (sent by a Windows dsurf, which can't know the WSL
+  home folder) now means your home folder instead of failing.
 
 ## 1.1.1 — 2026-11-30
 

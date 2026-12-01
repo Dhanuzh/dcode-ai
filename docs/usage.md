@@ -576,6 +576,18 @@ theft). Sign in once in dcode-ai's browser instead — the logins stay.
   `~/.dcode-ai/browser-profile`, or `%LOCALAPPDATA%\dcode-ai` for the Windows
   browser from WSL) on debug port 9333. Sign in to sites there yourself;
   the logins stay for later sessions.
+- **dsurf:** when the dsurf browser is
+  running, `browser` uses it instead of launching Chrome. dcode-ai finds it
+  through `dsurf/running.json` (also a Windows dsurf from WSL) and talks to it
+  through `dsurf-mcp --relay` and dsurf's owner-only control socket — no
+  debug port is opened. dsurf asks you once before letting dcode-ai in, and
+  dcode-ai works in dsurf's isolated agent window. `/browser dsurf tab` works
+  in the tab you're looking at instead (dsurf asks first); `/browser dsurf`
+  goes back to the agent window. Cookies stay inside dsurf (`/browser
+  remember` is not needed). `DCODE_AI_BROWSER_BACKEND=chrome` turns this off.
+- dsurf's agent panel can also run **on** dcode-ai (dsurf → agent settings →
+  dcode-ai): dsurf starts `dcode-ai acp`, and the `browser` tool follows the
+  tab you're on, without separate prompts.
 - To use your own browser profile, start Chrome with
   `--remote-debugging-port=9222` and run `/browser connect 9222`.
 - `DCODE_AI_BROWSER` picks the executable. On WSL this needs

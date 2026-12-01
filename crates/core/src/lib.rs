@@ -10,6 +10,7 @@ pub mod code_intel;
 pub mod code_map;
 pub mod command_safety;
 pub mod cost;
+pub mod dsurf_link;
 pub mod harness;
 pub mod hooks;
 pub mod image_shrink;
