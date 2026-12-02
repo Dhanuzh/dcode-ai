@@ -695,6 +695,9 @@ impl CliPermissionMode {
 }
 
 fn main() -> ExitCode {
+    // Take dsurf's launch token out of the environment before anything can
+    // start a thread or a child process (see `dsurf_link::capture_launch_env`).
+    dcode_ai_core::dsurf_link::capture_launch_env();
     // A Code Mode script child (see `run_script::child_main`): nothing else.
     if std::env::args().nth(1).as_deref() == Some(dcode_ai_core::tools::run_script::CHILD_ARG) {
         dcode_ai_core::tools::run_script::child_main();

@@ -587,7 +587,13 @@ theft). Sign in once in dcode-ai's browser instead — the logins stay.
   remember` is not needed). `DCODE_AI_BROWSER_BACKEND=chrome` turns this off.
 - dsurf's agent panel can also run **on** dcode-ai (dsurf → agent settings →
   dcode-ai): dsurf starts `dcode-ai acp`, and the `browser` tool follows the
-  tab you're on, without separate prompts.
+  tab you're on, without separate prompts. The panel needs dcode-ai 1.1.3+;
+  dcode-ai removes dsurf's launch token from its environment at startup, so
+  commands it runs never see it. On Windows, dsurf uses a `dcode-ai.exe` on
+  the Windows PATH before the one in WSL — keep that copy updated too.
+- dsurf only opens http(s) pages: for local files, serve the folder (e.g.
+  `python3 -m http.server`) or use `DCODE_AI_BROWSER_BACKEND=chrome`. If you
+  close the agent's tab, the next `browser` call carries on in a new one.
 - To use your own browser profile, start Chrome with
   `--remote-debugging-port=9222` and run `/browser connect 9222`.
 - `DCODE_AI_BROWSER` picks the executable. On WSL this needs

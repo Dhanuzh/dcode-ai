@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.1.3 — 2026-12-02
+
+### Security
+- **dsurf's launch token no longer reaches the agent's commands.** When
+  dsurf's agent panel starts dcode-ai it passes a token that lets dcode-ai
+  work in your current tab without a prompt. dcode-ai now reads it once at
+  startup and removes `DSURF_TOKEN` / `DSURF_FOLLOW_USER` from its
+  environment, so bash commands, hooks, MCP servers and package scripts it
+  runs can't pick it up. dsurf now requires dcode-ai 1.1.3 for its panel.
+
+### Fixed
+- **Closing the agent's dsurf tab** no longer leaves the `browser` tool
+  timing out: it moves to another agent tab, or opens a new one.
+- **`file://` pages in dsurf**: instead of a blank tab, a clear message —
+  dsurf only opens http(s); serve the folder locally, or use Chrome with
+  `DCODE_AI_BROWSER_BACKEND=chrome`. Popups dsurf can't open stay as they are.
+- **`/browser remember` in dsurf** says it isn't needed (sign-ins stay in
+  dsurf) instead of a raw cookie error.
+- **Finding dsurf from WSL** asks Windows for its folder once, not on every
+  check.
+- A dsurf request that timed out was never forgotten (small leak).
+
 ## 1.1.2 — 2026-12-01
 
 ### New

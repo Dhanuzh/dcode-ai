@@ -1007,11 +1007,7 @@ async fn open_tab(port: u16, url: &str) -> Result<Page, String> {
         let link = crate::dsurf_link::link()
             .await
             .ok_or("dsurf is not running")?;
-        let url = if url.starts_with("http://") || url.starts_with("https://") {
-            url
-        } else {
-            "about:blank"
-        };
+        let url = crate::dsurf_link::checked_url(url)?;
         let opened = link.request("tabs.open", json!({"url": url})).await?;
         let tab = opened["tab"].as_u64().ok_or("dsurf did not open a tab")?;
         return Page::connect(&crate::dsurf_link::tab_address(tab), port).await;
@@ -1096,6 +1092,28 @@ async fn ensure_page(
             let port = page.port;
             if let Ok(tabs) = list_tabs(port).await {
                 let ours = tabs.iter().find(|t| t.id == page.target_id);
+                // A closed dsurf tab gives no signal on the connection (the
+                // link stays up), so it is noticed here: carry on in another
+                // agent tab, or a new one.
+                if page.is_dsurf() && ours.is_none() {
+                    *slot = Some(match tabs.iter().find(|t| !is_blank(&t.url)) {
+                        Some(other) => {
+                            note = Some(format!(
+                                "(The agent's tab was closed; now on {} — {})",
+                                other.title, other.url
+                            ));
+                            attach_tab(port, other).await?
+                        }
+                        None => {
+                            note = Some(
+                                "(The agent's tab was closed; opened a new one — navigate again.)"
+                                    .into(),
+                            );
+                            open_tab(port, "about:blank").await?
+                        }
+                    });
+                    return Ok((slot.as_ref().expect("set above"), note));
+                }
                 let stale = ours.is_none_or(|t| is_blank(&t.url));
                 if stale
                     && let Some(other) = tabs
@@ -1974,6 +1992,10 @@ async fn follow_new_tab(page: &Page, before: &[String]) -> Option<String> {
     if is_blank(&url) {
         return None;
     }
+    // dsurf could not open it in this tab; leave the new tab as it is.
+    if page.is_dsurf() && crate::dsurf_link::checked_url(&url).is_err() {
+        return None;
+    }
     if page.is_dsurf() {
         if let (Some(link), Ok(t)) = (crate::dsurf_link::link().await, tab.id.parse::<u64>()) {
             let _ = link.request("tabs.close", json!({"tab": t})).await;
@@ -2049,6 +2071,9 @@ async fn run_page_action(
                 return Err("navigate needs `url`".into());
             }
             url = with_scheme(&url);
+            if page.is_dsurf() {
+                crate::dsurf_link::checked_url(&url)?;
+            }
             restore_site(page, &url).await;
             let r = page.call("Page.navigate", json!({"url": url})).await?;
             if let Some(err) = r["errorText"].as_str().filter(|e| !e.is_empty()) {
@@ -2447,6 +2472,12 @@ fn site_file(host: &str) -> Option<PathBuf> {
 pub async fn remember_site(site: Option<&str>) -> Result<String, String> {
     let mut slot = shared().lock().await;
     let (page, _) = ensure_page(&mut slot, false).await?;
+    if page.is_dsurf() {
+        return Ok(
+            "not needed in dsurf: sign in there once and it stays (dsurf keeps sign-ins in its own profile)"
+                .into(),
+        );
+    }
     let host = match site {
         Some(s) => host_of(s).or_else(|| host_of(&format!("https://{s}"))),
         None => page

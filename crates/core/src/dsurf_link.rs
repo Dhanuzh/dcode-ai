@@ -43,6 +43,44 @@ pub struct DsurfLink {
     _child: std::sync::Mutex<tokio::process::Child>,
 }
 
+/// What dsurf handed this process at launch: its token and whether to
+/// follow the user's tab.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct Launch {
+    token: Option<String>,
+    follow_user: bool,
+}
+
+static LAUNCH: OnceLock<Launch> = OnceLock::new();
+
+/// Read `DSURF_TOKEN` / `DSURF_FOLLOW_USER` once and remove them from the
+/// environment, so commands the agent runs (bash, hooks, MCP servers,
+/// package scripts) never inherit the token: it lets its holder act in
+/// the user's dsurf tab without a prompt.
+///
+/// Call at the very start of `main`, before any thread starts. Later calls
+/// return what the first one saw.
+pub fn capture_launch_env() {
+    LAUNCH.get_or_init(|| {
+        let token = std::env::var("DSURF_TOKEN")
+            .ok()
+            .filter(|t| !t.is_empty());
+        let follow_user = std::env::var("DSURF_FOLLOW_USER").is_ok_and(|v| v == "1");
+        // SAFETY: called from `main` before other threads exist (and in
+        // tests, nothing else reads these variables).
+        unsafe {
+            std::env::remove_var("DSURF_TOKEN");
+            std::env::remove_var("DSURF_FOLLOW_USER");
+        }
+        Launch { token, follow_user }
+    });
+}
+
+fn launch() -> &'static Launch {
+    capture_launch_env();
+    LAUNCH.get().expect("set above")
+}
+
 /// What `running.json` says.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Running {
@@ -78,16 +116,27 @@ fn running_files() -> Vec<PathBuf> {
             dirs.push(PathBuf::from(h).join(".config"));
         }
         // WSL: a dsurf running on Windows.
-        if is_wsl()
-            && let Some(local) = output_of("cmd.exe", &["/c", "echo %LOCALAPPDATA%"])
-            && let Some(unix) = output_of("wslpath", &["-u", &local])
-        {
-            dirs.push(PathBuf::from(unix));
+        if let Some(d) = windows_local_app_data() {
+            dirs.push(d.clone());
         }
     }
     dirs.into_iter()
         .map(|d| d.join("dsurf").join("running.json"))
         .collect()
+}
+
+/// Windows' `%LOCALAPPDATA%` as a WSL path (asked once: `cmd.exe` across
+/// the WSL boundary is slow).
+fn windows_local_app_data() -> Option<&'static PathBuf> {
+    static DIR: OnceLock<Option<PathBuf>> = OnceLock::new();
+    DIR.get_or_init(|| {
+        if !is_wsl() {
+            return None;
+        }
+        let local = output_of("cmd.exe", &["/c", "echo %LOCALAPPDATA%"])?;
+        output_of("wslpath", &["-u", &local]).map(PathBuf::from)
+    })
+    .as_ref()
 }
 
 /// Parse `running.json`; a Windows relay path is converted on WSL.
@@ -237,7 +286,7 @@ impl DsurfLink {
             _child: std::sync::Mutex::new(child),
         };
         let mut hello = json!({"client": "dcode-ai"});
-        if let Ok(token) = std::env::var("DSURF_TOKEN") {
+        if let Some(token) = &launch().token {
             hello["token"] = json!(token);
         }
         link.request_timeout("hello", hello, Duration::from_secs(130))
@@ -279,7 +328,12 @@ impl DsurfLink {
         match tokio::time::timeout(timeout, rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err("dsurf closed the connection".into()),
-            Err(_) => Err(format!("dsurf did not answer {method}")),
+            Err(_) => {
+                if let Ok(mut p) = self.pending.lock() {
+                    p.remove(&id);
+                }
+                Err(format!("dsurf did not answer {method}"))
+            }
         }
     }
 
@@ -313,7 +367,24 @@ impl DsurfLink {
 /// Started by dsurf's agent panel (`DSURF_FOLLOW_USER=1`): the browser
 /// tool works in the user's current tab.
 pub fn follow_user() -> bool {
-    std::env::var("DSURF_FOLLOW_USER").is_ok_and(|v| v == "1")
+    launch().follow_user
+}
+
+/// The URL dsurf will open for `url` (already given a scheme): dsurf only
+/// navigates to http(s) and `about:blank`, so anything else gets a clear
+/// error instead of a blank tab.
+pub fn checked_url(url: &str) -> Result<&str, String> {
+    if url.starts_with("http://") || url.starts_with("https://") || url == "about:blank" {
+        return Ok(url);
+    }
+    if url.starts_with("file:") {
+        return Err(format!(
+            "dsurf only opens http(s) pages, not {url}. Serve the folder (e.g. \
+             `python3 -m http.server`) and open http://localhost:8000/, or use \
+             Chrome for local files: DCODE_AI_BROWSER_BACKEND=chrome"
+        ));
+    }
+    Err(format!("dsurf only opens http(s) pages, not {url}"))
 }
 
 /// `ws` address used for a dsurf tab inside the browser module.
@@ -337,5 +408,15 @@ mod tests {
         assert!(parse_running("{}", false).is_none());
         assert_eq!(tab_of(&tab_address(42)), Some(42));
         assert_eq!(tab_of("ws://127.0.0.1:9333/devtools/page/X"), None);
+    }
+
+    #[test]
+    fn only_web_urls_go_to_dsurf() {
+        assert_eq!(checked_url("https://a.test/"), Ok("https://a.test/"));
+        assert_eq!(checked_url("http://localhost:3000"), Ok("http://localhost:3000"));
+        assert_eq!(checked_url("about:blank"), Ok("about:blank"));
+        let e = checked_url("file:///tmp/index.html").unwrap_err();
+        assert!(e.contains("http.server") && e.contains("DCODE_AI_BROWSER_BACKEND"));
+        assert!(checked_url("data:text/html,hi").is_err());
     }
 }
