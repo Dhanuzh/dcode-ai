@@ -62,9 +62,7 @@ static LAUNCH: OnceLock<Launch> = OnceLock::new();
 /// return what the first one saw.
 pub fn capture_launch_env() {
     LAUNCH.get_or_init(|| {
-        let token = std::env::var("DSURF_TOKEN")
-            .ok()
-            .filter(|t| !t.is_empty());
+        let token = std::env::var("DSURF_TOKEN").ok().filter(|t| !t.is_empty());
         let follow_user = std::env::var("DSURF_FOLLOW_USER").is_ok_and(|v| v == "1");
         // SAFETY: called from `main` before other threads exist (and in
         // tests, nothing else reads these variables).
@@ -413,7 +411,10 @@ mod tests {
     #[test]
     fn only_web_urls_go_to_dsurf() {
         assert_eq!(checked_url("https://a.test/"), Ok("https://a.test/"));
-        assert_eq!(checked_url("http://localhost:3000"), Ok("http://localhost:3000"));
+        assert_eq!(
+            checked_url("http://localhost:3000"),
+            Ok("http://localhost:3000")
+        );
         assert_eq!(checked_url("about:blank"), Ok("about:blank"));
         let e = checked_url("file:///tmp/index.html").unwrap_err();
         assert!(e.contains("http.server") && e.contains("DCODE_AI_BROWSER_BACKEND"));
