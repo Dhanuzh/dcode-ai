@@ -9,7 +9,7 @@ members = [
 ]
 
 [workspace.package]
-version = "1.1.3"
+version = "1.2.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Dhanuzh/dcode-ai"
@@ -44,7 +44,11 @@ tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
 anyhow = "1"
-reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# TLS: rustls with the ring provider (as iroh), installed once by
+# `dcode_ai_core::http`; certificates from the OS store (platform verifier).
+reqwest = { version = "0.13", default-features = false, features = ["json", "query", "rustls-no-provider", "http2", "charset", "system-proxy"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+jiff = { version = "1", features = ["serde"] }
 
 # External crates
 

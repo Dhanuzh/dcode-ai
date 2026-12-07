@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 /// Experiment status in the research loop
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -49,7 +49,7 @@ pub struct ExperimentResult {
     /// Short description of what was tried
     pub description: String,
     /// When the experiment was run
-    pub timestamp: DateTime<Utc>,
+    pub timestamp: Timestamp,
     /// Peak VRAM in MB (if available)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub peak_vram_mb: Option<f64>,
@@ -86,7 +86,7 @@ impl ExperimentResult {
             total_seconds,
             status,
             description,
-            timestamp: Utc::now(),
+            timestamp: Timestamp::now(),
             peak_vram_mb: None,
             mfu_percent: None,
             total_tokens_m: None,
@@ -121,7 +121,7 @@ impl ExperimentResult {
     }
 
     /// Parse from a TSV row
-    pub fn from_tsv_row(row: &str, timestamp: DateTime<Utc>) -> Option<Self> {
+    pub fn from_tsv_row(row: &str, timestamp: Timestamp) -> Option<Self> {
         let parts: Vec<&str> = row.split('\t').collect();
         if parts.len() < 5 {
             return None;
@@ -238,7 +238,7 @@ impl ResultsLogger {
             if line.trim().is_empty() {
                 continue;
             }
-            if let Some(result) = ExperimentResult::from_tsv_row(&line, Utc::now()) {
+            if let Some(result) = ExperimentResult::from_tsv_row(&line, Timestamp::now()) {
                 results.push(result);
             }
         }
@@ -402,7 +402,7 @@ mod tests {
     #[test]
     fn test_result_from_tsv() {
         let row = "a1b2c3d\t0.997900\t44.0\tkeep\tbaseline";
-        let result = ExperimentResult::from_tsv_row(row, Utc::now()).unwrap();
+        let result = ExperimentResult::from_tsv_row(row, Timestamp::now()).unwrap();
 
         assert_eq!(result.commit, "a1b2c3d");
         assert!((result.metric_value - 0.997900).abs() < 0.000001);

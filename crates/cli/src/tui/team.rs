@@ -26,7 +26,7 @@ pub const THUMB_ROWS: u16 = 8;
 pub struct ChatLine {
     pub name: String,
     pub text: String,
-    pub at: chrono::DateTime<chrono::Local>,
+    pub at: jiff::ZonedDateTime,
     /// A picture sent with it, and its thumbnail (drawn once).
     pub image: Option<dcode_ai_common::event::ChatImage>,
     pub thumb: Vec<ratatui::text::Line<'static>>,
@@ -52,7 +52,7 @@ impl Team {
                 self.chat.push_back(ChatLine {
                     name: name.clone(),
                     text: text.clone(),
-                    at: chrono::Local::now(),
+                    at: jiff::ZonedDateTime::now(),
                     image: image.clone(),
                     thumb,
                 });

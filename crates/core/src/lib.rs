@@ -13,6 +13,7 @@ pub mod cost;
 pub mod dsurf_link;
 pub mod harness;
 pub mod hooks;
+pub mod http;
 pub mod image_shrink;
 pub mod mcp_oauth;
 pub mod nested_instructions;

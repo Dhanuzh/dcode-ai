@@ -273,8 +273,16 @@ pub struct CostTracker {
     pub cache_read_tokens: u64,
     /// Tokens written to the prompt cache (billed at the higher write tier).
     pub cache_creation_tokens: u64,
-    /// Active model name, used to pick the pricing tier.
+    /// Active model name, used to pick the pricing tier. With auto routing,
+    /// the strong model: what everything would cost without routing.
     pub model: String,
+    /// Auto routing: the model the current request went to. Tokens are
+    /// billed to it, and also priced at `model` to show what routing saved.
+    pub bill_to: Option<String>,
+    /// Auto routing: spent at the routed models' prices.
+    pub routed_usd: f64,
+    /// Auto routing: the same tokens at `model`'s prices.
+    pub unrouted_usd: f64,
 }
 
 impl CostTracker {
@@ -289,12 +297,26 @@ impl CostTracker {
     pub fn add(&mut self, input: u64, output: u64) {
         self.input_tokens += input;
         self.output_tokens += output;
+        self.bill(input, output, 0, 0);
     }
 
     /// Record prompt-cache token usage for a turn.
     pub fn add_cache(&mut self, read: u64, creation: u64) {
         self.cache_read_tokens += read;
         self.cache_creation_tokens += creation;
+        self.bill(0, 0, read, creation);
+    }
+
+    fn bill(&mut self, input: u64, output: u64, read: u64, write: u64) {
+        if let Some(m) = &self.bill_to {
+            self.routed_usd += price(m, input, output, read, write);
+            self.unrouted_usd += price(&self.model, input, output, read, write);
+        }
+    }
+
+    /// Auto routing: what it saved against the strong model for everything.
+    pub fn saved_usd(&self) -> f64 {
+        (self.unrouted_usd - self.routed_usd).max(0.0)
     }
 
     /// Total input tokens processed, including cached prefix — for display so
@@ -307,20 +329,48 @@ impl CostTracker {
     /// tokens billed at their cheaper/expensive tiers. Falls back to Claude
     /// Sonnet rates for unknown models.
     pub fn estimated_cost_usd(&self) -> f64 {
-        let pricing = pricing_for(&self.model);
-        let per_input_tok = pricing.input_per_mtok / 1_000_000.0;
-        let input_cost = self.input_tokens as f64 * per_input_tok;
-        let cache_read_cost = self.cache_read_tokens as f64 * per_input_tok * CACHE_READ_MULTIPLIER;
-        let cache_write_cost =
-            self.cache_creation_tokens as f64 * per_input_tok * CACHE_WRITE_MULTIPLIER;
-        let output_cost = self.output_tokens as f64 * pricing.output_per_mtok / 1_000_000.0;
-        input_cost + cache_read_cost + cache_write_cost + output_cost
+        if self.bill_to.is_some() {
+            return self.routed_usd;
+        }
+        price(
+            &self.model,
+            self.input_tokens,
+            self.output_tokens,
+            self.cache_read_tokens,
+            self.cache_creation_tokens,
+        )
     }
+}
+
+/// `model`'s list price for these tokens.
+fn price(model: &str, input: u64, output: u64, read: u64, write: u64) -> f64 {
+    let pricing = pricing_for(model);
+    let per_input_tok = pricing.input_per_mtok / 1_000_000.0;
+    input as f64 * per_input_tok
+        + read as f64 * per_input_tok * CACHE_READ_MULTIPLIER
+        + write as f64 * per_input_tok * CACHE_WRITE_MULTIPLIER
+        + output as f64 * pricing.output_per_mtok / 1_000_000.0
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn auto_routing_bills_the_routed_model_and_counts_the_saving() {
+        let mut t = CostTracker::for_model("claude-opus-4".into());
+        t.bill_to = Some("claude-haiku-4".into());
+        t.add(1_000_000, 0);
+        let haiku = pricing_for("claude-haiku-4").input_per_mtok;
+        let opus = pricing_for("claude-opus-4").input_per_mtok;
+        assert!((t.estimated_cost_usd() - haiku).abs() < 1e-9);
+        assert!((t.saved_usd() - (opus - haiku)).abs() < 1e-9);
+        // Moved up to the strong model: billed at its price, nothing saved.
+        t.bill_to = Some("claude-opus-4".into());
+        t.add(1_000_000, 0);
+        assert!((t.estimated_cost_usd() - (haiku + opus)).abs() < 1e-9);
+        assert!((t.saved_usd() - (opus - haiku)).abs() < 1e-9);
+    }
 
     #[test]
     fn unknown_model_uses_sonnet_default() {

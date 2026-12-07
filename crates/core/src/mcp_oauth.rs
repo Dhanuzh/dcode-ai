@@ -544,7 +544,7 @@ async fn token_request(
         .as_str()
         .ok_or("token response has no access_token")?
         .to_string();
-    let now = chrono::Utc::now().timestamp();
+    let now = jiff::Timestamp::now().as_second();
     Ok(Tokens {
         access_token,
         refresh_token: value["refresh_token"].as_str().map(str::to_string),
@@ -844,7 +844,7 @@ mod tests {
             error: None,
         };
         let found = discover(
-            &reqwest::Client::new(),
+            &crate::http::client(),
             &format!("{base}/mcp"),
             Some(&challenge),
         )
@@ -883,7 +883,7 @@ mod tests {
             ],
         );
         let found = discover(
-            &reqwest::Client::new(),
+            &crate::http::client(),
             &format!("{base}/v2/mcp?tools=all"),
             None,
         )
@@ -916,7 +916,7 @@ mod tests {
             server,
             vec![("/.well-known/oauth-protected-resource/mcp".into(), resource)],
         );
-        let err = discover(&reqwest::Client::new(), &format!("{base}/mcp"), None)
+        let err = discover(&crate::http::client(), &format!("{base}/mcp"), None)
             .await
             .unwrap_err();
         assert!(err.contains("other.example"), "{err}");
@@ -929,7 +929,7 @@ mod tests {
     #[tokio::test]
     #[ignore = "network: talks to mcp.atlassian.com"]
     async fn live_atlassian_discovery() {
-        let http = reqwest::Client::new();
+        let http = crate::http::client();
         let resp = http
             .post(ATLASSIAN_MCP)
             .header("content-type", "application/json")
@@ -957,7 +957,7 @@ mod tests {
     async fn discover_reports_every_location_it_tried() {
         let (server, base) = mock_server();
         let _seen = serve(server, Vec::new());
-        let err = discover(&reqwest::Client::new(), &format!("{base}/mcp"), None)
+        let err = discover(&crate::http::client(), &format!("{base}/mcp"), None)
             .await
             .unwrap_err();
         assert!(
@@ -1035,7 +1035,7 @@ mod tests {
         assert!(url.contains("code_challenge_method=S256") && url.contains("state=st8"));
         assert!(url.contains("scope=read"), "{url}");
 
-        let http = reqwest::Client::new();
+        let http = crate::http::client();
         let t = exchange_code(&http, &discovery, &client, "the-code", &pkce)
             .await
             .unwrap();

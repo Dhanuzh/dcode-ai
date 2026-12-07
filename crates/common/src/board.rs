@@ -7,7 +7,7 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -117,7 +117,7 @@ impl Priority {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Note {
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub by: String,
     pub text: String,
 }
@@ -158,8 +158,8 @@ pub struct Card {
     /// it yet.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub push_fields: bool,
-    pub created: DateTime<Utc>,
-    pub updated: DateTime<Utc>,
+    pub created: Timestamp,
+    pub updated: Timestamp,
 }
 
 /// Which list a card is on: your own tasks, or the team's Jira tickets.
@@ -388,7 +388,7 @@ pub struct JiraLink {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assignee: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_sync: Option<DateTime<Utc>>,
+    pub last_sync: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
     /// Values for fields the project requires on a new ticket, by field
@@ -654,7 +654,7 @@ impl Board {
         priority: Priority,
         assignee: Option<String>,
     ) {
-        let now = Utc::now();
+        let now = Timestamp::now();
         self.cards.push(Card {
             key: remote.key.clone(),
             title: title.chars().take(200).collect(),
@@ -733,7 +733,7 @@ impl Board {
     pub fn add(&mut self, new: NewCard, by: &str) -> String {
         let key = format!("{}-{}", self.prefix, self.next);
         self.next += 1;
-        let now = Utc::now();
+        let now = Timestamp::now();
         let blocked_by = new
             .blocked_by
             .iter()
@@ -1010,7 +1010,7 @@ impl Board {
         for n in c.notes.iter().rev().take(10).rev() {
             out.push_str(&format!(
                 "\n- {} {}: {}",
-                n.at.format("%Y-%m-%d %H:%M"),
+                n.at.strftime("%Y-%m-%d %H:%M"),
                 n.by,
                 n.text
             ));
@@ -1021,7 +1021,7 @@ impl Board {
 
 impl Card {
     pub fn note(&mut self, by: &str, text: &str) {
-        let now = Utc::now();
+        let now = Timestamp::now();
         self.notes.push(Note {
             at: now,
             by: by.to_string(),
@@ -1045,7 +1045,7 @@ impl Card {
     /// Its title or description changed: the ticket gets them next sync
     /// (a card still to be made goes with them anyway).
     pub fn edited(&mut self) {
-        self.updated = Utc::now();
+        self.updated = Timestamp::now();
         if self.remote.is_some() && self.push != Some(Push::Create) {
             self.push_fields = true;
         }

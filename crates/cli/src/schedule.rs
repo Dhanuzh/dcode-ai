@@ -9,7 +9,8 @@
 
 use std::path::{Path, PathBuf};
 
-use chrono::{DateTime, Datelike, Duration, Local, NaiveTime, TimeZone, Timelike, Weekday};
+use jiff::civil::{Date, Time as NaiveTime, Weekday};
+use jiff::{SignedDuration as Duration, Timestamp, ZonedDateTime};
 use serde::{Deserialize, Serialize};
 
 /// When a schedule runs.
@@ -83,9 +84,11 @@ impl Cron {
         })
     }
 
-    fn day_matches(&self, t: &DateTime<Local>) -> bool {
-        let dom = self.days.contains(&t.day());
-        let dow = self.weekdays.contains(&t.weekday().num_days_from_sunday());
+    fn day_matches(&self, t: &ZonedDateTime) -> bool {
+        let dom = self.days.contains(&(t.day() as u32));
+        let dow = self
+            .weekdays
+            .contains(&(t.weekday().to_sunday_zero_offset() as u32));
         if self.either_day {
             dom || dow
         } else {
@@ -94,27 +97,35 @@ impl Cron {
     }
 
     /// The first matching minute after `from`.
-    fn next_after(&self, from: DateTime<Local>) -> Option<DateTime<Local>> {
-        let mut t = (from + Duration::minutes(1))
-            .with_second(0)?
-            .with_nanosecond(0)?;
+    fn next_after(&self, from: &ZonedDateTime) -> Option<ZonedDateTime> {
+        let mut t = from
+            .checked_add(Duration::from_mins(1))
+            .ok()?
+            .with()
+            .second(0)
+            .subsec_nanosecond(0)
+            .build()
+            .ok()?;
         // A year of minutes at most (cron expressions that never match stop).
         for _ in 0..(366 * 24 * 60) {
-            if self.months.contains(&t.month())
-                && self.day_matches(&t)
-                && self.hours.contains(&t.hour())
-                && self.minutes.contains(&t.minute())
+            let month = self.months.contains(&(t.month() as u32));
+            let hour = self.hours.contains(&(t.hour() as u32));
+            if month && self.day_matches(&t) && hour && self.minutes.contains(&(t.minute() as u32))
             {
                 return Some(t);
             }
             // Jump whole hours or days when they can't match.
-            t = if !self.months.contains(&t.month()) || !self.day_matches(&t) {
-                let next_day = t.date_naive().succ_opt()?.and_hms_opt(0, 0, 0)?;
-                Local.from_local_datetime(&next_day).earliest()?
-            } else if !self.hours.contains(&t.hour()) {
-                (t + Duration::hours(1)).with_minute(0)?
+            t = if !month || !self.day_matches(&t) {
+                t.tomorrow().ok()?.start_of_day().ok()?
+            } else if !hour {
+                t.checked_add(Duration::from_hours(1))
+                    .ok()?
+                    .with()
+                    .minute(0)
+                    .build()
+                    .ok()?
             } else {
-                t + Duration::minutes(1)
+                t.checked_add(Duration::from_mins(1)).ok()?
             };
         }
         None
@@ -139,18 +150,21 @@ fn parse_time(s: &str) -> Option<NaiveTime> {
         (_, true) if h == 12 => 0,
         _ => h,
     };
-    NaiveTime::from_hms_opt(h, m, 0)
+    if h > 23 || m > 59 {
+        return None;
+    }
+    NaiveTime::new(h as i8, m as i8, 0, 0).ok()
 }
 
 fn parse_weekday(s: &str) -> Option<Weekday> {
     Some(match s.to_ascii_lowercase().get(..3)? {
-        "mon" => Weekday::Mon,
-        "tue" => Weekday::Tue,
-        "wed" => Weekday::Wed,
-        "thu" => Weekday::Thu,
-        "fri" => Weekday::Fri,
-        "sat" => Weekday::Sat,
-        "sun" => Weekday::Sun,
+        "mon" => Weekday::Monday,
+        "tue" => Weekday::Tuesday,
+        "wed" => Weekday::Wednesday,
+        "thu" => Weekday::Thursday,
+        "fri" => Weekday::Friday,
+        "sat" => Weekday::Saturday,
+        "sun" => Weekday::Sunday,
         _ => return None,
     })
 }
@@ -168,12 +182,12 @@ impl When {
                 let (num, unit) = n.split_at(n.find(|c: char| !c.is_ascii_digit())?);
                 let v: i64 = num.parse().ok().filter(|v| *v > 0)?;
                 let d = match unit {
-                    "m" | "min" | "mins" => Duration::minutes(v),
-                    "h" | "hr" | "hour" | "hours" => Duration::hours(v),
-                    "d" | "day" | "days" => Duration::days(v),
+                    "m" | "min" | "mins" => Duration::from_mins(v),
+                    "h" | "hr" | "hour" | "hours" => Duration::from_hours(v),
+                    "d" | "day" | "days" => Duration::from_hours(24 * v),
                     _ => return None,
                 };
-                (d >= Duration::minutes(5)).then_some(When::Every(d))
+                (d >= Duration::from_mins(5)).then_some(When::Every(d))
             }
             ["daily", t] | ["every", "day", t] => Some(When::Daily(parse_time(t)?)),
             ["weekdays", t] => Some(When::Weekdays(parse_time(t)?)),
@@ -183,28 +197,32 @@ impl When {
     }
 
     /// The next run after `from`.
-    pub fn next_after(&self, from: DateTime<Local>) -> Option<DateTime<Local>> {
-        let at = |date: chrono::NaiveDate, t: NaiveTime| {
-            Local.from_local_datetime(&date.and_time(t)).earliest()
+    pub fn next_after(&self, from: &ZonedDateTime) -> Option<ZonedDateTime> {
+        let at = |date: Date, t: NaiveTime| {
+            date.to_datetime(t)
+                .to_zoned_datetime(from.time_zone().clone())
+                .ok()
         };
         match self {
-            When::Every(d) => Some(from + *d),
+            When::Every(d) => from.checked_add(*d).ok(),
             When::Cron(c) => c.next_after(from),
             When::Daily(t) | When::Weekdays(t) | When::Weekly(_, t) => {
-                let mut date = from.date_naive();
+                let mut date = from.date();
                 for _ in 0..8 {
                     let ok = match self {
-                        When::Weekdays(_) => !matches!(date.weekday(), Weekday::Sat | Weekday::Sun),
+                        When::Weekdays(_) => {
+                            !matches!(date.weekday(), Weekday::Saturday | Weekday::Sunday)
+                        }
                         When::Weekly(w, _) => date.weekday() == *w,
                         _ => true,
                     };
                     if ok
                         && let Some(dt) = at(date, *t)
-                        && dt > from
+                        && dt > *from
                     {
                         return Some(dt);
                     }
-                    date = date.succ_opt()?;
+                    date = date.tomorrow().ok()?;
                 }
                 None
             }
@@ -225,13 +243,22 @@ pub struct Schedule {
     pub mode: String,
     #[serde(default)]
     pub paused: bool,
+    /// Instants. Older files wrote local times with an offset
+    /// (`2026-11-17T07:00:00+05:30`); they still read as the same instant.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub next_run: Option<DateTime<Local>>,
+    pub next_run: Option<Timestamp>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_run: Option<DateTime<Local>>,
+    pub last_run: Option<Timestamp>,
     /// The last run's session, for `/resume`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_session: Option<String>,
+}
+
+/// `Mon 17 Nov 07:00`, in local time.
+pub fn local_time(t: Timestamp) -> String {
+    t.to_zoned_datetime(jiff::tz::TimeZone::system())
+        .strftime("%a %d %b %H:%M")
+        .to_string()
 }
 
 fn plan() -> String {
@@ -273,7 +300,7 @@ impl Schedules {
         when: &str,
         prompt: &str,
         mode: &str,
-        now: DateTime<Local>,
+        now: &ZonedDateTime,
     ) -> Result<u32, String> {
         let w = When::parse(when).ok_or_else(|| {
             format!("can't read “{when}” — daily 09:00 · weekdays 9am · mon 18:30 · every 2h · or cron like 0 9 * * 1-5")
@@ -285,7 +312,7 @@ impl Schedules {
             prompt: prompt.trim().to_string(),
             mode: mode.to_string(),
             paused: false,
-            next_run: w.next_after(now),
+            next_run: w.next_after(now).map(|t| t.timestamp()),
             last_run: None,
             last_session: None,
         });
@@ -294,7 +321,8 @@ impl Schedules {
 
     /// The schedules due at `now` (not paused, next run reached). A run
     /// missed while dcode-ai was closed counts once, not once per miss.
-    pub fn due(&self, now: DateTime<Local>) -> Vec<u32> {
+    pub fn due(&self, now: &ZonedDateTime) -> Vec<u32> {
+        let now = now.timestamp();
         self.items
             .iter()
             .filter(|s| !s.paused && s.next_run.is_some_and(|n| n <= now))
@@ -303,11 +331,13 @@ impl Schedules {
     }
 
     /// Record that `id` started now; its next run is the next one after now.
-    pub fn started(&mut self, id: u32, session: &str, now: DateTime<Local>) {
+    pub fn started(&mut self, id: u32, session: &str, now: &ZonedDateTime) {
         if let Some(s) = self.items.iter_mut().find(|s| s.id == id) {
-            s.last_run = Some(now);
+            s.last_run = Some(now.timestamp());
             s.last_session = Some(session.to_string());
-            s.next_run = When::parse(&s.when).and_then(|w| w.next_after(now));
+            s.next_run = When::parse(&s.when)
+                .and_then(|w| w.next_after(now))
+                .map(|t| t.timestamp());
         }
     }
 }
@@ -320,7 +350,7 @@ pub fn launch(
     ws: &Path,
     s: &Schedule,
 ) -> std::io::Result<(String, std::process::Child, Option<String>)> {
-    let session_id = format!("session-{}", chrono::Utc::now().timestamp_millis());
+    let session_id = format!("session-{}", jiff::Timestamp::now().as_millisecond());
     let sessions = ws.join(".dcode-ai").join("sessions");
     std::fs::create_dir_all(&sessions)?;
     let log = std::fs::File::create(sessions.join(format!("{session_id}.spawn.log")))?;
@@ -365,10 +395,10 @@ pub fn launch(
 mod tests {
     use super::*;
 
-    fn local(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Local> {
-        Local
-            .with_ymd_and_hms(y, m, d, h, min, 0)
-            .earliest()
+    fn local(y: i16, m: i8, d: i8, h: i8, min: i8) -> ZonedDateTime {
+        jiff::civil::date(y, m, d)
+            .at(h, min, 0, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
             .unwrap()
     }
 
@@ -378,24 +408,24 @@ mod tests {
         let fri_10 = local(2026, 11, 13, 10, 0);
         let w = When::parse("weekdays 09:00").unwrap();
         assert_eq!(
-            w.next_after(fri_10),
+            w.next_after(&fri_10),
             Some(local(2026, 11, 16, 9, 0)),
             "over the weekend to Monday"
         );
         assert_eq!(
-            When::parse("daily 9am").unwrap().next_after(fri_10),
+            When::parse("daily 9am").unwrap().next_after(&fri_10),
             Some(local(2026, 11, 14, 9, 0))
         );
         assert_eq!(
-            When::parse("daily 6:30pm").unwrap().next_after(fri_10),
+            When::parse("daily 6:30pm").unwrap().next_after(&fri_10),
             Some(local(2026, 11, 13, 18, 30))
         );
         assert_eq!(
-            When::parse("mon 18:30").unwrap().next_after(fri_10),
+            When::parse("mon 18:30").unwrap().next_after(&fri_10),
             Some(local(2026, 11, 16, 18, 30))
         );
         assert_eq!(
-            When::parse("every 2h").unwrap().next_after(fri_10),
+            When::parse("every 2h").unwrap().next_after(&fri_10),
             Some(local(2026, 11, 13, 12, 0))
         );
         assert!(When::parse("every 1m").is_none(), "too often");
@@ -406,15 +436,15 @@ mod tests {
     fn cron_expressions() {
         let fri_10 = local(2026, 11, 13, 10, 0);
         let c = When::parse("0 9 * * 1-5").unwrap();
-        assert_eq!(c.next_after(fri_10), Some(local(2026, 11, 16, 9, 0)));
+        assert_eq!(c.next_after(&fri_10), Some(local(2026, 11, 16, 9, 0)));
         let every15 = When::parse("*/15 * * * *").unwrap();
         assert_eq!(
-            every15.next_after(fri_10),
+            every15.next_after(&fri_10),
             Some(local(2026, 11, 13, 10, 15))
         );
         let first_of_month = When::parse("30 8 1 * *").unwrap();
         assert_eq!(
-            first_of_month.next_after(fri_10),
+            first_of_month.next_after(&fri_10),
             Some(local(2026, 12, 1, 8, 30))
         );
         assert!(Cron::parse("61 * * * *").is_none());
@@ -429,25 +459,46 @@ mod tests {
                 "daily 07:00",
                 "summarize",
                 "plan",
-                local(2026, 11, 12, 8, 0),
+                &local(2026, 11, 12, 8, 0),
             )
             .unwrap();
         // Closed for days: due once.
-        assert_eq!(s.due(mon_8), vec![id]);
-        s.started(id, "session-1", mon_8);
-        assert!(s.due(mon_8).is_empty());
-        assert_eq!(s.items[0].next_run, Some(local(2026, 11, 17, 7, 0)));
+        assert_eq!(s.due(&mon_8), vec![id]);
+        s.started(id, "session-1", &mon_8);
+        assert!(s.due(&mon_8).is_empty());
+        assert_eq!(
+            s.items[0].next_run,
+            Some(local(2026, 11, 17, 7, 0).timestamp())
+        );
         s.items[0].paused = true;
-        assert!(s.due(local(2026, 11, 18, 8, 0)).is_empty());
+        assert!(s.due(&local(2026, 11, 18, 8, 0)).is_empty());
     }
 
     #[test]
     fn store_round_trip() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Schedules::default();
-        s.add("weekdays 09:00", "jira today", "plan", Local::now())
-            .unwrap();
+        s.add(
+            "weekdays 09:00",
+            "jira today",
+            "plan",
+            &ZonedDateTime::now(),
+        )
+        .unwrap();
         s.save(dir.path()).unwrap();
         assert_eq!(Schedules::load(dir.path()), s);
+    }
+
+    #[test]
+    fn reads_times_written_before_jiff() {
+        // chrono wrote local times with their offset.
+        let old = r#"{"items":[{"id":1,"when":"daily 07:00","prompt":"p",
+            "next_run":"2026-11-17T07:00:00+05:30","last_run":"2026-11-16T07:00:03.120+05:30"}]}"#;
+        let s: Schedules = serde_json::from_str(old).unwrap();
+        assert_eq!(
+            s.items[0].next_run,
+            Some("2026-11-17T01:30:00Z".parse().unwrap())
+        );
+        assert!(s.items[0].last_run.is_some());
     }
 }

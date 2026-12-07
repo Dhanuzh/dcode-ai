@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A moment in the session (from the log on resume, so times stay real).
-pub type At = chrono::DateTime<chrono::Local>;
+pub type At = jiff::Timestamp;
 
 use dcode_ai_common::event::AgentEvent;
 use serde_json::Value;
@@ -159,7 +159,7 @@ pub fn ago(at: Option<At>) -> String {
     let Some(at) = at else {
         return String::new();
     };
-    let s = (chrono::Local::now() - at).num_seconds().max(0);
+    let s = (jiff::Timestamp::now() - at).as_secs().max(0);
     match s {
         0..=4 => "now".into(),
         5..=59 => format!("{s}s"),
@@ -173,7 +173,7 @@ pub fn ago(at: Option<At>) -> String {
 pub fn fresh(touch: &FileTouch) -> bool {
     touch
         .last_at
-        .is_some_and(|t| (chrono::Local::now() - t).num_seconds() < 4)
+        .is_some_and(|t| (jiff::Timestamp::now() - t).as_secs() < 4)
 }
 
 /// One step of the session, for `/timeline`.
@@ -184,7 +184,7 @@ pub struct Step {
     pub label: String,
     /// More: full message, tool input, output excerpt.
     pub detail: String,
-    pub at: chrono::DateTime<chrono::Local>,
+    pub at: jiff::Timestamp,
     /// For your messages: how many of your messages come after it (what
     /// rewind needs).
     pub user_index: Option<usize>,
@@ -349,32 +349,32 @@ mod tests {
         m.touch(
             "read_file",
             &json!({"path": "src/a.rs"}),
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         m.touch(
             "edit_file",
             &json!({"path": "src/a.rs"}),
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         m.touch(
             "read_file",
             &json!({"path": "./README.md"}),
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         m.touch(
             "execute_bash",
             &json!({"command": "ls"}),
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         m.touch(
             "list_directory",
             &json!({"path": "src"}),
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         m.touch(
             "list_directory",
             &json!({"path": "docs"}),
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         assert_eq!(m.files["src/a.rs"].reads, 1);
         assert_eq!(m.files["src/a.rs"].edits, 1);
@@ -401,7 +401,7 @@ mod tests {
                 role: "user".into(),
                 content: "fix the bug".into(),
             },
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         t.apply(
             &AgentEvent::ToolCallStarted {
@@ -409,7 +409,7 @@ mod tests {
                 tool: "edit_file".into(),
                 input: json!({"path": "src/a.rs"}),
             },
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         t.apply(
             &AgentEvent::ToolCallCompleted {
@@ -421,14 +421,14 @@ mod tests {
                     error: None,
                 },
             },
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         t.apply(
             &AgentEvent::MessageReceived {
                 role: "user".into(),
                 content: "thanks".into(),
             },
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         assert_eq!(t.steps.len(), 3);
         assert_eq!(t.steps[1].label, "edit_file src/a.rs");

@@ -1,7 +1,7 @@
 use assert_cmd::Command;
-use chrono::{Duration, Utc};
 use dcode_ai_common::message::Message;
 use dcode_ai_common::session::{SessionMeta, SessionState, SessionStatus};
+use jiff::{SignedDuration, Timestamp};
 use serde_json::Value;
 use std::fs;
 use std::io::{Read, Write};
@@ -26,7 +26,7 @@ fn write_local_config_contents(workspace: &Path, contents: &str) {
 fn write_session(
     workspace: &Path,
     id: &str,
-    updated_at: chrono::DateTime<Utc>,
+    updated_at: jiff::Timestamp,
     model: &str,
     status: SessionStatus,
 ) {
@@ -37,7 +37,7 @@ fn write_session(
         meta: SessionMeta {
             id: id.to_string(),
             session_name: None,
-            created_at: updated_at - Duration::minutes(1),
+            created_at: updated_at - SignedDuration::from_mins(1),
             updated_at,
             workspace: workspace.to_path_buf(),
             model: model.to_string(),
@@ -204,12 +204,12 @@ fn worktrees_prune_json_reports_remaining_worktrees() {
 #[test]
 fn sessions_lists_newest_saved_sessions_first_with_status() {
     let temp = tempdir().expect("tempdir");
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     write_session(
         temp.path(),
         "session-older",
-        now - Duration::minutes(5),
+        now - SignedDuration::from_mins(5),
         "MiniMax-M2.5",
         SessionStatus::Completed,
     );
@@ -242,17 +242,67 @@ fn sessions_lists_newest_saved_sessions_first_with_status() {
     assert!(text.contains("5m ago"), "{text}");
 }
 
+/// `--search` finds a session by what was said in it, with the text around
+/// the match (human and `--json`).
+#[test]
+fn sessions_search_looks_inside_conversations() {
+    let temp = tempdir().expect("tempdir");
+    let now = Timestamp::now();
+    for id in ["session-login", "session-other"] {
+        write_session(temp.path(), id, now, "m", SessionStatus::Completed);
+    }
+    // What session-login said.
+    let path = temp.path().join(".dcode-ai/sessions/session-login.json");
+    let mut v: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    v["messages"] = serde_json::to_value(vec![
+        Message::user("the token keeps expiring"),
+        Message::assistant("Fixed the OAuth refresh in auth.rs."),
+    ])
+    .unwrap();
+    fs::write(&path, v.to_string()).unwrap();
+
+    let run = |args: &[&str]| {
+        let out = Command::cargo_bin("dcode-ai")
+            .expect("binary")
+            .current_dir(temp.path())
+            .env("HOME", temp.path())
+            .args(args)
+            .assert()
+            .success()
+            .get_output()
+            .stdout
+            .clone();
+        String::from_utf8(out).expect("utf8")
+    };
+    let text = run(&["sessions", "--search", "refresh oauth"]);
+    assert!(text.contains("OAuth refresh"), "{text}");
+    assert!(
+        !text.contains("session-other") && !text.contains("other"),
+        "{text}"
+    );
+    let json: serde_json::Value =
+        serde_json::from_str(&run(&["sessions", "--json", "--search", "oauth"])).unwrap();
+    assert_eq!(json["sessions"].as_array().unwrap().len(), 1);
+    assert!(
+        json["matches"]["session-login"]
+            .as_str()
+            .unwrap()
+            .contains("OAuth")
+    );
+}
+
 /// Same selection rule as `dcode-ai --resume` (latest `updated_at`).
 #[tokio::test]
 async fn resume_targets_session_with_latest_updated_at() {
     let temp = tempdir().expect("tempdir");
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     write_local_config(temp.path());
     write_session(
         temp.path(),
         "session-older",
-        now - Duration::minutes(5),
+        now - SignedDuration::from_mins(5),
         "MiniMax-M2.5",
         SessionStatus::Completed,
     );
@@ -268,7 +318,7 @@ async fn resume_targets_session_with_latest_updated_at() {
         temp.path().join(".dcode-ai").join("sessions"),
     );
     let ids = store.list().await.expect("list");
-    let mut latest: Option<(String, chrono::DateTime<Utc>)> = None;
+    let mut latest: Option<(String, jiff::Timestamp)> = None;
     for id in ids {
         let Ok(session) = store.load(&id).await else {
             continue;
@@ -287,12 +337,12 @@ async fn resume_targets_session_with_latest_updated_at() {
 #[test]
 fn sessions_json_emits_sorted_machine_snapshots() {
     let temp = tempdir().expect("tempdir");
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     write_session(
         temp.path(),
         "session-older",
-        now - Duration::minutes(5),
+        now - SignedDuration::from_mins(5),
         "MiniMax-M2.5",
         SessionStatus::Completed,
     );
@@ -332,7 +382,7 @@ fn sessions_json_emits_sorted_machine_snapshots() {
 #[test]
 fn status_outputs_session_snapshot_json() {
     let temp = tempdir().expect("tempdir");
-    let now = Utc::now();
+    let now = Timestamp::now();
     write_session(
         temp.path(),
         "session-status",
@@ -392,7 +442,7 @@ fn status_json_missing_session_emits_stable_error_shape() {
 #[test]
 fn cancel_json_updates_session_snapshot() {
     let temp = tempdir().expect("tempdir");
-    let now = Utc::now();
+    let now = Timestamp::now();
     write_session(
         temp.path(),
         "session-cancel",
@@ -444,7 +494,7 @@ fn cancel_json_missing_session_emits_stable_error_shape() {
 #[test]
 fn attach_falls_back_to_enveloped_event_log() {
     let temp = tempdir().expect("tempdir");
-    let now = Utc::now();
+    let now = Timestamp::now();
     write_session(
         temp.path(),
         "session-log",

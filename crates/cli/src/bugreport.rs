@@ -57,7 +57,7 @@ fn write_crash(text: &str) -> std::io::Result<PathBuf> {
     std::fs::create_dir_all(&dir)?;
     let p = dir.join(format!(
         "crash-{}.txt",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
+        jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")
     ));
     std::fs::write(
         &p,
@@ -142,7 +142,7 @@ pub fn write_report(i: &Inputs) -> Result<PathBuf, String> {
             .unwrap_or_default(),
         i.model,
         i.session_id,
-        chrono::Local::now().to_rfc3339(),
+        jiff::ZonedDateTime::now(),
     ));
     r.push_str("## What happened\n\n(describe what you did and what went wrong)\n\n");
     r.push_str("## Newest crash\n\n```\n");
@@ -174,7 +174,7 @@ pub fn write_report(i: &Inputs) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let p = dir.join(format!(
         "bugreport-{}.md",
-        chrono::Local::now().format("%Y%m%d-%H%M%S")
+        jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")
     ));
     std::fs::write(&p, r).map_err(|e| e.to_string())?;
     Ok(p)

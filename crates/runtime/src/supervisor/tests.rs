@@ -1,5 +1,5 @@
 use super::*;
-use chrono::{Duration, Utc};
+use jiff::{SignedDuration, Timestamp};
 
 #[test]
 fn keep_warm_goes_out_just_before_the_cache_expires() {
@@ -32,7 +32,7 @@ fn person_names_are_cleaned() {
 fn memory_section_lists_user_then_project_and_adds_auto_guidance() {
     let note = |kind: &str, content: &str| crate::memory_store::MemoryNote {
         id: content.into(),
-        created_at: Utc::now(),
+        created_at: Timestamp::now(),
         kind: kind.into(),
         title: None,
         content: content.into(),
@@ -59,7 +59,7 @@ use std::fs;
 fn write_session_for_test(
     workspace: &std::path::Path,
     id: &str,
-    updated_at: chrono::DateTime<Utc>,
+    updated_at: jiff::Timestamp,
     model: &str,
     status: SessionStatus,
 ) {
@@ -70,7 +70,7 @@ fn write_session_for_test(
         meta: SessionMeta {
             id: id.to_string(),
             session_name: None,
-            created_at: updated_at - Duration::minutes(1),
+            created_at: updated_at - SignedDuration::from_mins(1),
             updated_at,
             workspace: workspace.to_path_buf(),
             model: model.to_string(),
@@ -103,20 +103,20 @@ fn write_session_for_test(
 async fn get_last_session_id_falls_back_to_most_recent() {
     let temp = tempfile::tempdir().expect("tempdir");
     let workspace = temp.path();
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     // Write sessions WITHOUT .last_session file
     write_session_for_test(
         workspace,
         "session-oldest",
-        now - Duration::minutes(10),
+        now - SignedDuration::from_mins(10),
         "claude-3-7-sonnet-latest",
         SessionStatus::Completed,
     );
     write_session_for_test(
         workspace,
         "session-middle",
-        now - Duration::minutes(5),
+        now - SignedDuration::from_mins(5),
         "claude-3-7-sonnet-latest",
         SessionStatus::Completed,
     );
@@ -363,7 +363,7 @@ async fn cleanup_empty_sessions_removes_only_empty_non_running_sessions() {
     let sessions_dir = workspace.join(".dcode-ai").join("sessions");
     std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
     let store = SessionStore::new(&sessions_dir);
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     let empty_completed = SessionState {
         meta: SessionMeta {
@@ -477,13 +477,13 @@ async fn resume_preserves_existing_session_messages_instead_of_overwriting() {
     std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
 
     let session_id = "resume-target";
-    let now = Utc::now();
+    let now = Timestamp::now();
     let session = SessionState {
         meta: SessionMeta {
             id: session_id.to_string(),
             session_name: Some("resume target".into()),
-            created_at: now - Duration::minutes(5),
-            updated_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(5),
+            updated_at: now - SignedDuration::from_mins(1),
             workspace: workspace.clone(),
             model: "gpt-5.2".to_string(),
             provider: None,
@@ -561,13 +561,13 @@ async fn resume_recovers_context_from_event_log_when_snapshot_has_no_turns() {
     std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
 
     let session_id = "resume-recover";
-    let now = Utc::now();
+    let now = Timestamp::now();
     let session = SessionState {
         meta: SessionMeta {
             id: session_id.to_string(),
             session_name: Some("resume recover".into()),
-            created_at: now - Duration::minutes(5),
-            updated_at: now - Duration::minutes(1),
+            created_at: now - SignedDuration::from_mins(5),
+            updated_at: now - SignedDuration::from_mins(1),
             workspace: workspace.clone(),
             model: "gpt-5.2".to_string(),
             provider: None,
@@ -883,41 +883,41 @@ async fn prune_sessions_dry_run_returns_candidates() {
     let sessions_dir = workspace.join(".dcode-ai").join("sessions");
     std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
     let store = SessionStore::new(&sessions_dir);
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     // Write sessions: 2 recent (keep), 2 old (delete)
     write_session_for_test(
         workspace,
         "session-recent-1",
-        now - Duration::hours(1),
+        now - SignedDuration::from_hours(1),
         "test",
         SessionStatus::Completed,
     );
     write_session_for_test(
         workspace,
         "session-recent-2",
-        now - Duration::hours(2),
+        now - SignedDuration::from_hours(2),
         "test",
         SessionStatus::Completed,
     );
     write_session_for_test(
         workspace,
         "session-old-1",
-        now - Duration::days(30),
+        now - SignedDuration::from_hours(24 * (30)),
         "test",
         SessionStatus::Completed,
     );
     write_session_for_test(
         workspace,
         "session-old-2",
-        now - Duration::days(60),
+        now - SignedDuration::from_hours(24 * (60)),
         "test",
         SessionStatus::Completed,
     );
 
     let cfg = PruneConfig {
         keep_last: 2,
-        older_than: Duration::days(7),
+        older_than: SignedDuration::from_hours(24 * (7)),
         dry_run: true,
         ..Default::default()
     };
@@ -953,19 +953,19 @@ async fn prune_sessions_actually_deletes() {
     let sessions_dir = workspace.join(".dcode-ai").join("sessions");
     std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
     let store = SessionStore::new(&sessions_dir);
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     write_session_for_test(
         workspace,
         "session-old",
-        now - Duration::days(30),
+        now - SignedDuration::from_hours(24 * (30)),
         "test",
         SessionStatus::Completed,
     );
     write_session_for_test(
         workspace,
         "session-recent",
-        now - Duration::hours(1),
+        now - SignedDuration::from_hours(1),
         "test",
         SessionStatus::Completed,
     );
@@ -975,7 +975,7 @@ async fn prune_sessions_actually_deletes() {
         workspace,
         &PruneConfig {
             keep_last: 1,
-            older_than: Duration::hours(1),
+            older_than: SignedDuration::from_hours(1),
             dry_run: false,
             ..Default::default()
         },
@@ -998,19 +998,19 @@ async fn prune_sessions_skips_running_sessions() {
     let sessions_dir = workspace.join(".dcode-ai").join("sessions");
     std::fs::create_dir_all(&sessions_dir).expect("create sessions dir");
     let store = SessionStore::new(&sessions_dir);
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     write_session_for_test(
         workspace,
         "session-running",
-        now - Duration::days(30),
+        now - SignedDuration::from_hours(24 * (30)),
         "test",
         SessionStatus::Running,
     );
     write_session_for_test(
         workspace,
         "session-old",
-        now - Duration::days(30),
+        now - SignedDuration::from_hours(24 * (30)),
         "test",
         SessionStatus::Completed,
     );
@@ -1020,7 +1020,7 @@ async fn prune_sessions_skips_running_sessions() {
         workspace,
         &PruneConfig {
             keep_last: 0,
-            older_than: Duration::hours(1),
+            older_than: SignedDuration::from_hours(1),
             dry_run: true,
             ..Default::default()
         },

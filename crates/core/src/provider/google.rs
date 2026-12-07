@@ -154,7 +154,7 @@ fn explain(status: reqwest::StatusCode, body: &str, model: &str, project: &str) 
 
 impl GoogleProvider {
     pub fn from_config(config: &DcodeAiConfig) -> Result<Self, ProviderError> {
-        let client = reqwest::Client::builder()
+        let client = crate::http::builder()
             .connect_timeout(Duration::from_secs(10))
             .timeout(Duration::from_secs(60 * 30))
             .build()

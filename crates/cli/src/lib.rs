@@ -18,6 +18,11 @@ pub mod invite;
 pub mod ipc_pending;
 pub mod jira_sync;
 pub mod oauth_login;
+#[cfg(feature = "p2p")]
+pub mod p2p;
+/// Built without the `p2p` feature: the same functions, all saying so.
+#[cfg(not(feature = "p2p"))]
+#[path = "p2p_off.rs"]
 pub mod p2p;
 pub mod people;
 pub mod prompt;

@@ -94,7 +94,7 @@ fn frecency_score(src: &PaletteSources, key: &str) -> f64 {
     let Some((n, at)) = src.frecency.get(key) else {
         return 0.0;
     };
-    let days = ((chrono::Utc::now().timestamp() - at).max(0) as f64) / 86_400.0;
+    let days = ((jiff::Timestamp::now().as_second() - at).max(0) as f64) / 86_400.0;
     *n as f64 / (1.0 + days / 7.0)
 }
 
@@ -114,7 +114,7 @@ pub(crate) fn record_pick(key: &str) {
     let mut f = load_frecency();
     let e = f.entry(key.to_string()).or_insert((0, 0));
     e.0 = e.0.saturating_add(1);
-    e.1 = chrono::Utc::now().timestamp();
+    e.1 = jiff::Timestamp::now().as_second();
     // Keep it small: the 300 best.
     if f.len() > 300 {
         let mut v: Vec<(String, (u32, i64))> = f.into_iter().collect();

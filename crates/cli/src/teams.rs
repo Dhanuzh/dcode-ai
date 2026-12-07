@@ -235,7 +235,7 @@ pub fn card(asker: &str, q: &str, answer: &str) -> serde_json::Value {
 }
 
 async fn post_answer(url: &str, card: &serde_json::Value) -> Result<(), String> {
-    let r = reqwest::Client::new()
+    let r = dcode_ai_core::http::client()
         .post(url)
         .json(card)
         .timeout(Duration::from_secs(30))

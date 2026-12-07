@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::env;
@@ -12,8 +12,8 @@ pub struct SessionMeta {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     pub workspace: PathBuf,
     pub model: String,
     /// Provider the session ran on (`anthropic` / `copilot`); restored on
@@ -85,8 +85,8 @@ pub struct SessionSnapshot {
     pub id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_name: Option<String>,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     pub workspace: PathBuf,
     pub model: String,
     pub status: SessionStatus,
@@ -245,6 +245,27 @@ impl SessionSnapshot {
 mod tests {
     use super::OrchestrationContext;
     use std::env;
+
+    #[test]
+    fn timestamps_written_by_chrono_still_load() {
+        use jiff::Timestamp;
+        // What chrono's serde wrote: nanoseconds and `Z`, or an offset.
+        for (raw, want) in [
+            (
+                "2026-11-30T12:34:56.123456789Z",
+                "2026-11-30T12:34:56.123456789Z",
+            ),
+            ("2026-11-30T12:34:56Z", "2026-11-30T12:34:56Z"),
+            ("2026-11-30T18:04:56+05:30", "2026-11-30T12:34:56Z"),
+        ] {
+            let t: Timestamp = serde_json::from_str(&format!("\"{raw}\"")).unwrap();
+            assert_eq!(t.to_string(), want, "{raw}");
+            // And what we write reads back the same.
+            let again: Timestamp =
+                serde_json::from_str(&serde_json::to_string(&t).unwrap()).unwrap();
+            assert_eq!(again, t);
+        }
+    }
 
     #[test]
     fn orchestration_context_reads_env_contract() {

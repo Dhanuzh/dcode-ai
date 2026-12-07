@@ -364,7 +364,10 @@ pub async fn start(workspace: &Path, goal: &str, opts: Options) -> Result<Starte
         }
         None => None,
     };
-    let id = format!("rec-{}", chrono::Local::now().format("%Y%m%d-%H%M%S"));
+    let id = format!(
+        "rec-{}",
+        jiff::ZonedDateTime::now().strftime("%Y%m%d-%H%M%S")
+    );
     let dir = super::videos_dir(workspace).join(&id);
     std::fs::create_dir_all(dir.join("raw")).map_err(|e| e.to_string())?;
     if !opts.keep_viewport && opts.mode != Mode::Screen {

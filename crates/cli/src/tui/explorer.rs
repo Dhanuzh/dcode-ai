@@ -253,7 +253,7 @@ mod tests {
         files.touch(
             "edit_file",
             &serde_json::json!({"path": "src/ui/view.rs"}),
-            chrono::Local::now(),
+            jiff::Timestamp::now(),
         );
         let mut ex = Explorer::default();
         ex.refresh(root, &files);

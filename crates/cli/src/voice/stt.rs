@@ -144,7 +144,7 @@ pub async fn ensure_model(name: &str, progress: impl Fn(String)) -> Result<PathB
             continue;
         }
         progress(format!("downloading the speech model ({name}): {file}…"));
-        let bytes = reqwest::Client::new()
+        let bytes = dcode_ai_core::http::client()
             .get(url)
             .header("User-Agent", "dcode-ai")
             .send()

@@ -58,7 +58,7 @@ pub fn build_cli_index(workspace_root: &Path) -> anyhow::Result<CliIndexFile> {
         schema_version: SCHEMA_VERSION,
         workspace_root: canonical.to_string_lossy().into_owned(),
         workspace_id,
-        generated_at: chrono::Utc::now().to_rfc3339(),
+        generated_at: jiff::Timestamp::now().to_string(),
         cli_entrypoint: "crates/cli/src/main.rs".into(),
         global_flags,
         commands,

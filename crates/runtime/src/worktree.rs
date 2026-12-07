@@ -12,7 +12,7 @@ pub struct WorktreeInfo {
     pub branch_name: String,
     pub base_branch: String,
     pub session_id: String,
-    pub created_at: chrono::DateTime<chrono::Utc>,
+    pub created_at: jiff::Timestamp,
 }
 
 /// Pathspec for a sub-agent's own work: everything but dcode-ai's state
@@ -118,7 +118,7 @@ impl WorktreeManager {
             branch_name,
             base_branch,
             session_id: session_id.to_string(),
-            created_at: chrono::Utc::now(),
+            created_at: jiff::Timestamp::now(),
         })
     }
 
@@ -184,7 +184,7 @@ impl WorktreeManager {
                         branch_name,
                         base_branch,
                         session_id,
-                        created_at: chrono::Utc::now(),
+                        created_at: jiff::Timestamp::now(),
                     });
                 }
             }

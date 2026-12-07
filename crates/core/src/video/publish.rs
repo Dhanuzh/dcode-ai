@@ -69,7 +69,7 @@ pub fn approve(dir: &Path) -> Result<usize, String> {
     std::fs::write(
         dir.join("approved.json"),
         serde_json::to_string_pretty(&serde_json::json!({
-            "approved_at": chrono::Local::now().to_rfc3339(),
+            "approved_at": jiff::ZonedDateTime::now().strftime("%Y-%m-%dT%H:%M:%S%:z").to_string(),
             "files": map,
         }))
         .unwrap_or_default(),

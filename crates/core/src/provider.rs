@@ -9,6 +9,7 @@ pub mod openai_compat;
 pub mod retry;
 #[cfg(test)]
 pub mod test_support;
+mod text_tools;
 
 use std::path::Path;
 

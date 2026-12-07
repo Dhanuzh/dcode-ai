@@ -834,7 +834,7 @@ fn profile_dir(browser: &Path) -> Option<String> {
 }
 
 fn http() -> reqwest::Client {
-    reqwest::Client::builder()
+    crate::http::builder()
         .timeout(Duration::from_secs(5))
         .build()
         .unwrap_or_default()
@@ -2168,7 +2168,7 @@ async fn run_page_action(
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let name = format!(
                 "shot-{}.png",
-                chrono::Utc::now().format("%Y%m%d-%H%M%S%.3f")
+                jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S%.3f")
             );
             std::fs::write(dir.join(&name), bytes).map_err(|e| e.to_string())?;
             Ok(format!(

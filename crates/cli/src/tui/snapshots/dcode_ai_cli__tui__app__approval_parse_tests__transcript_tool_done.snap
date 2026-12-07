@@ -1,9 +1,0 @@
----
-source: crates/cli/src/tui/app.rs
-assertion_line: 1838
-expression: lines_to_text(&lines)
----
-
-● Bash
-  ⎿  hello world
-     exit code: 0

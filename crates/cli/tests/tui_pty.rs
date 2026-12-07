@@ -340,12 +340,16 @@ fn a_session_outlives_its_terminal() {
     tui.wait_for("remember me");
     // The terminal goes away; the session doesn't.
     drop(tui);
-    std::thread::sleep(Duration::from_millis(500));
-    let listed = bg(&["bg", "list"]);
-    assert!(
-        listed.contains(ws.file_name().unwrap().to_str().unwrap()),
-        "{listed}"
-    );
+    // The host re-lists the session once the terminal is gone; under load
+    // that takes longer than any fixed sleep, so wait for it.
+    let folder = ws.file_name().unwrap().to_str().unwrap().to_string();
+    let start = Instant::now();
+    let mut listed = bg(&["bg", "list"]);
+    while !listed.contains(&folder) && start.elapsed() < Duration::from_secs(15) {
+        std::thread::sleep(Duration::from_millis(200));
+        listed = bg(&["bg", "list"]);
+    }
+    assert!(listed.contains(&folder), "{listed}");
     // Back in the folder: offered, accepted, the same session with its draft.
     let mut tui = Tui::start_hosted(&home, &ws, &[], ROWS, true);
     tui.wait_for("attach? [Y/n]");

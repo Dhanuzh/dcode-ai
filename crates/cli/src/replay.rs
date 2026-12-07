@@ -101,11 +101,11 @@ pub fn build_cast(events: &[EventEnvelope], opts: &Options) -> String {
         speed: opts.speed.clamp(0.25, 20.0),
     };
     let width = opts.width.saturating_sub(4).max(20);
-    let mut last_ts: Option<chrono::DateTime<chrono::Utc>> = None;
+    let mut last_ts: Option<jiff::Timestamp> = None;
     for env in events {
         // Real time between moments, shortened.
         if let (Some(prev), Some(ts)) = (last_ts, env.ts) {
-            let gap = (ts - prev).num_milliseconds() as f64 / 1000.0;
+            let gap = (ts - prev).as_millis() as f64 / 1000.0;
             c.wait(gap.clamp(0.0, MAX_GAP));
         }
         if env.ts.is_some() {
@@ -283,7 +283,7 @@ mod tests {
         EventEnvelope {
             schema_version: 1,
             id: 0,
-            ts: Some(chrono::DateTime::from_timestamp(1_800_000_000 + secs, 0).unwrap()),
+            ts: Some(jiff::Timestamp::from_second(1_800_000_000 + secs).unwrap()),
             event,
         }
     }

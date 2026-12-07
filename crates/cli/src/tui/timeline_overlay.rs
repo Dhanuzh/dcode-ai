@@ -43,7 +43,10 @@ pub(crate) fn step_rows(steps: &[Step], selected: usize, width: usize) -> Vec<Li
                 Some(false) => " ✗",
                 None => "",
             };
-            let time = s.at.format("%H:%M").to_string();
+            let time =
+                s.at.to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%H:%M")
+                    .to_string();
             let room = width.saturating_sub(time.len() + 4 + mark.len());
             let mut label_style = Style::default().fg(kind_color(s.kind));
             if i == selected {
@@ -166,7 +169,8 @@ pub(crate) fn run_timeline_overlay(state: &Arc<Mutex<TuiSessionState>>) -> anyho
                                 StepKind::Agent => "sub-agent",
                                 StepKind::Error => "error",
                             },
-                            s.at.format("%H:%M:%S")
+                            s.at.to_zoned_datetime(jiff::tz::TimeZone::system())
+                                .strftime("%H:%M:%S")
                         ),
                         s.detail.clone(),
                     ),
@@ -300,7 +304,7 @@ mod tests {
             kind,
             label: label.into(),
             detail: String::new(),
-            at: chrono::Local::now(),
+            at: jiff::Timestamp::now(),
             user_index: None,
             ok: Some(true),
         }

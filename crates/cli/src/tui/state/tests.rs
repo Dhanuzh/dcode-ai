@@ -314,30 +314,6 @@ fn pins_modal_copy_requests_clipboard() {
     assert!(st.pins_modal_open); // copy doesn't close
 }
 
-#[test]
-fn provider_picker_accept_applies_selection() {
-    use dcode_ai_common::config::ProviderKind;
-    let mut st = test_state();
-    st.provider_picker_open = true;
-    st.provider_picker_index = 0;
-    let out = st.apply_provider_picker_key(ProviderPickerKey::Accept);
-    assert_eq!(
-        out,
-        Some(ProviderPickerOutcome::Apply(ProviderKind::ALL[0]))
-    );
-    assert!(!st.provider_picker_open);
-}
-
-#[test]
-fn provider_picker_down_wraps() {
-    let mut st = test_state();
-    st.provider_picker_open = true;
-    let n = dcode_ai_common::config::ProviderKind::ALL.len();
-    st.provider_picker_index = n - 1;
-    st.apply_provider_picker_key(ProviderPickerKey::Down);
-    assert_eq!(st.provider_picker_index, 0); // wraps
-}
-
 fn backtrack_test_state() -> TuiSessionState {
     let mut st = test_state();
     st.blocks = vec![
@@ -1184,4 +1160,94 @@ fn background_job_end_queues_a_notification() {
     st.replaying = true;
     st.apply_event(&ev(S::Failed, Some(1)));
     assert!(st.pending_job_notifications.is_empty());
+}
+
+#[test]
+fn find_enter_opens_transcript_at_the_selected_match() {
+    let mut st = test_state();
+    st.blocks = vec![
+        DisplayBlock::User("parse the config".into()),
+        DisplayBlock::Assistant("no hit here\nParser one\nparser two".into()),
+    ];
+    st.open_transcript_search();
+    st.transcript_search_query = "PARSE".into();
+    let m = st.transcript_matches();
+    let at: Vec<(usize, usize)> = m.iter().map(|m| (m.block, m.nth)).collect();
+    assert_eq!(at, vec![(0, 0), (1, 0), (1, 1)]);
+
+    st.transcript_search_index = 2;
+    st.jump_to_transcript_match();
+    assert!(!st.transcript_search_open);
+    assert!(st.transcript_overlay_open);
+    assert_eq!(st.transcript_jump, Some(1));
+    assert_eq!(st.transcript_jump_nth, 1);
+    assert_eq!(st.transcript_find.as_deref(), Some("parse"));
+
+    // Ctrl+F again resumes on the same match.
+    st.open_transcript_search();
+    assert_eq!(st.transcript_search_index, 2);
+}
+
+#[test]
+fn ctrl_s_in_find_searches_past_sessions_and_lands_on_the_match() {
+    let mut st = test_state();
+    // The picker opens with the query typed in, first match selected.
+    st.session_picker_preset = Some("oauth".into());
+    st.open_session_picker(
+        vec![
+            SessionPickerEntry {
+                id: "s1".into(),
+                label: "tidy up".into(),
+                meta: String::new(),
+                search_text: "tidy up s1".into(),
+                content: "nothing here".into(),
+                preview: String::new(),
+            },
+            SessionPickerEntry {
+                id: "s2".into(),
+                label: "login work".into(),
+                meta: String::new(),
+                search_text: "login work s2".into(),
+                content: "we fixed the OAuth refresh".into(),
+                preview: String::new(),
+            },
+        ],
+        "s1",
+    );
+    assert_eq!(st.session_picker_search, "oauth");
+    assert_eq!(st.session_picker_index, 0);
+    assert_eq!(
+        st.apply_session_picker_key(SessionPickerKey::Accept)
+            .as_deref(),
+        Some("s2")
+    );
+    // Found by what was said: after resuming, go to it.
+    assert_eq!(st.find_after_resume.as_deref(), Some("oauth"));
+    st.blocks = vec![
+        DisplayBlock::User("look at login".into()),
+        DisplayBlock::Assistant("We fixed the OAuth refresh.".into()),
+    ];
+    st.show_find_after_resume();
+    assert_eq!(st.transcript_jump, Some(1));
+    assert_eq!(st.transcript_find.as_deref(), Some("oauth"));
+    assert!(st.find_after_resume.is_none());
+}
+
+#[test]
+fn a_session_found_by_its_title_does_not_jump() {
+    let mut st = test_state();
+    st.open_session_picker(
+        vec![SessionPickerEntry {
+            id: "s2".into(),
+            label: "login work".into(),
+            meta: String::new(),
+            search_text: "login work s2".into(),
+            content: String::new(),
+            preview: String::new(),
+        }],
+        "x",
+    );
+    st.session_picker_search = "login".into();
+    st.apply_session_picker_key(SessionPickerKey::Accept);
+    assert!(st.find_after_resume.is_none());
 }

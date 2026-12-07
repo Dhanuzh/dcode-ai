@@ -340,7 +340,7 @@ pub(super) async fn download(
     if url.starts_with("file:") || !url.starts_with("http") {
         return Err(format!("unexpected download link: {url}"));
     }
-    let bytes = reqwest::Client::new()
+    let bytes = dcode_ai_core::http::client()
         .get(&url)
         .timeout(Duration::from_secs(300))
         .send()

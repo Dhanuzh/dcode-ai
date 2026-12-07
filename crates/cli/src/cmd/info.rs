@@ -136,7 +136,7 @@ pub(super) fn handle_skills_update(
                     SkillLockEntry {
                         source: entry.source.clone(),
                         commit: new_commit,
-                        installed_at: chrono::Utc::now().to_rfc3339(),
+                        installed_at: jiff::Timestamp::now().to_string(),
                     },
                 );
                 changed = true;
@@ -173,7 +173,7 @@ pub(super) async fn show_memory(
                 "{}  {}  {}",
                 note.id,
                 note.kind,
-                note.title.unwrap_or_else(|| note.created_at.to_rfc3339())
+                note.title.unwrap_or_else(|| note.created_at.to_string())
             );
             println!("  {}", note.content.replace('\n', " "));
         }
@@ -190,8 +190,8 @@ pub(super) async fn add_memory_note(
 ) -> anyhow::Result<()> {
     let store = workspace_memory_store(config, workspace_root);
     let note = MemoryNote {
-        id: format!("{}-{}", kind, chrono::Utc::now().timestamp_millis()),
-        created_at: chrono::Utc::now(),
+        id: format!("{}-{}", kind, jiff::Timestamp::now().as_millisecond()),
+        created_at: jiff::Timestamp::now(),
         kind: kind.to_string(),
         title: None,
         content: text.trim().to_string(),
@@ -406,7 +406,7 @@ pub(super) async fn show_doctor(
         let signins = dcode_ai_cli::signin::check(config, true).await;
         if !signins.is_empty() {
             println!("Sign-ins:");
-            let now = chrono::Utc::now();
+            let now = jiff::Timestamp::now();
             for s in &signins {
                 println!("  {}", dcode_ai_cli::signin::doctor_line(s, now));
                 if let Some(w) = dcode_ai_cli::signin::warning(s, now) {

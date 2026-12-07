@@ -252,7 +252,7 @@ enum Command {
         /// Filter sessions updated in the last N hours
         #[arg(long)]
         since_hours: Option<u32>,
-        /// Search sessions by content/pattern
+        /// Find sessions by words in their title or in what was said (any order)
         #[arg(long)]
         search: Option<String>,
         /// Limit number of sessions shown
@@ -766,7 +766,9 @@ fn ask_attach(running: &[dcode_ai_cli::host::HostInfo]) -> bool {
         } else {
             format!("{} sessions are", running.len())
         },
-        h.started.with_timezone(&chrono::Local).format("%a %H:%M")
+        h.started
+            .to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%a %H:%M")
     );
     let _ = std::io::stdout().flush();
     let mut line = String::new();
@@ -1496,7 +1498,9 @@ async fn try_main() -> anyhow::Result<()> {
                             "{}  {}  since {}{}",
                             h.id,
                             h.cwd.display(),
-                            h.started.with_timezone(&chrono::Local).format("%a %H:%M"),
+                            h.started
+                                .to_zoned_datetime(jiff::tz::TimeZone::system())
+                                .strftime("%a %H:%M"),
                             if h.args.is_empty() {
                                 String::new()
                             } else {
@@ -2077,6 +2081,10 @@ struct SpawnCommandOutput {
 struct SessionListOutput {
     sessions: Vec<SessionSnapshot>,
     unreadable: Vec<String>,
+    /// `--search`: session id → the text around the match, for sessions
+    /// found by what they said.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    matches: std::collections::BTreeMap<String, String>,
 }
 
 #[derive(serde::Serialize)]

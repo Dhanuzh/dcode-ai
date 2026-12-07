@@ -53,7 +53,7 @@ pub async fn install(progress: impl Fn(String)) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&work);
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     progress(format!("downloading ffmpeg ({what})…"));
-    let bytes = reqwest::Client::new()
+    let bytes = dcode_ai_core::http::client()
         .get(url)
         .header("User-Agent", "dcode-ai")
         .send()
@@ -192,7 +192,7 @@ pub fn installed_voices() -> Vec<String> {
 }
 
 async fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    Ok(reqwest::Client::new()
+    Ok(dcode_ai_core::http::client()
         .get(url)
         .header("User-Agent", "dcode-ai")
         .send()

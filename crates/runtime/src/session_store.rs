@@ -244,7 +244,7 @@ impl SessionStore {
     /// the deleted ids.
     pub async fn prune_older_than(
         &self,
-        cutoff: chrono::DateTime<chrono::Utc>,
+        cutoff: jiff::Timestamp,
     ) -> Result<Vec<String>, SessionStoreError> {
         let (snapshots, _) = self.load_all_snapshots().await?;
         let mut deleted = Vec::new();
@@ -298,8 +298,8 @@ mod tests {
             meta: SessionMeta {
                 id: id.to_string(),
                 session_name: None,
-                created_at: chrono::Utc::now(),
-                updated_at: chrono::Utc::now(),
+                created_at: jiff::Timestamp::now(),
+                updated_at: jiff::Timestamp::now(),
                 workspace: PathBuf::from("/tmp"),
                 model: "test-model".to_string(),
                 provider: None,
@@ -328,11 +328,11 @@ mod tests {
     async fn prune_deletes_only_old_finished_sessions() {
         let dir = tempfile::tempdir().expect("tempdir");
         let store = SessionStore::new(dir.path());
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let mut old = make_session_state("session-old");
-        old.meta.updated_at = now - chrono::Duration::days(40);
+        old.meta.updated_at = now - jiff::SignedDuration::from_hours(24 * (40));
         let mut live = make_session_state("session-live");
-        live.meta.updated_at = now - chrono::Duration::days(40);
+        live.meta.updated_at = now - jiff::SignedDuration::from_hours(24 * (40));
         live.meta.status = SessionStatus::Running;
         live.meta.pid = Some(std::process::id());
         let fresh = make_session_state("session-fresh");
@@ -344,7 +344,7 @@ mod tests {
         std::fs::write(attachments.join("a.png"), b"x").unwrap();
 
         let deleted = store
-            .prune_older_than(now - chrono::Duration::days(30))
+            .prune_older_than(now - jiff::SignedDuration::from_hours(24 * (30)))
             .await
             .unwrap();
         assert_eq!(deleted, vec!["session-old".to_string()]);

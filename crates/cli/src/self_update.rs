@@ -224,7 +224,7 @@ pub async fn update(
     force: bool,
     progress: &(dyn Fn(&str) + Send + Sync),
 ) -> anyhow::Result<Outcome> {
-    let client = reqwest::Client::builder()
+    let client = dcode_ai_core::http::builder()
         .user_agent(concat!("dcode-ai/", env!("CARGO_PKG_VERSION")))
         .timeout(std::time::Duration::from_secs(120))
         .build()?;

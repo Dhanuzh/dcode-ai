@@ -1051,7 +1051,7 @@ mod live_hidden {
             .unwrap();
         // Cover it: open another tab in front (over HTTP, so the tool
         // stays on the first one).
-        let _ = reqwest::Client::new()
+        let _ = crate::http::client()
             .put(format!("http://127.0.0.1:{port}/json/new?about:blank"))
             .send()
             .await;
@@ -1066,7 +1066,7 @@ mod live_hidden {
             .unwrap();
         eprintln!("visible at start: {}", started.visible);
         // Covered again while recording: the screencast goes quiet.
-        let _ = reqwest::Client::new()
+        let _ = crate::http::client()
             .put(format!("http://127.0.0.1:{port}/json/new?about:blank"))
             .send()
             .await;

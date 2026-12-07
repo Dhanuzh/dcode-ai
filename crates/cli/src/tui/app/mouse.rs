@@ -572,3 +572,16 @@ pub(super) fn handle_dashboard_mouse(
         _ => {}
     }
 }
+
+/// A click on a `Ctrl+F` result goes to it (dashboard).
+pub(super) fn click_find_result(m: crossterm::event::MouseEvent, g: &mut TuiSessionState) {
+    if !matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+        return;
+    }
+    if let Some((rows, first)) = g.find_hits
+        && rect_contains(rows, m.column, m.row)
+    {
+        g.transcript_search_index = first + (m.row - rows.y) as usize;
+        g.jump_to_transcript_match();
+    }
+}

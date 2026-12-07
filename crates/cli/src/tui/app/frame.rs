@@ -94,10 +94,12 @@ pub(super) fn draw_session_pane(
             area.height.saturating_sub(4).max(5),
         ),
         // `/resume` takes the composer's place.
-        None if g.session_picker_open => crate::tui::render::pickers::session_picker_height(
-            g,
-            area.height.saturating_sub(3).max(7),
-        ),
+        None if g.active_modal() == Some(Modal::SessionPicker) => {
+            crate::tui::render::pickers::session_picker_height(
+                g,
+                area.height.saturating_sub(3).max(7),
+            )
+        }
         None => input_h + 2,
     };
     // Rows available for live content = viewport − spacer − slash
@@ -106,6 +108,15 @@ pub(super) fn draw_session_pane(
         area.height
             .saturating_sub(1 + queue_h + slash_h + box_h + 1 + agents_h) as usize;
     let total = lines.len();
+    // A `Ctrl+F` pick in the dashboard: scroll the pane to the match (a
+    // third of the way down) instead of opening the full transcript.
+    if g.view_mode == crate::tui::state::ViewMode::Dashboard
+        && let Some(b) = g.transcript_jump.take()
+    {
+        let row = find_row(g, lines, inner_w, b);
+        g.scroll_lines = row.saturating_sub(avail_for_live / 3);
+        g.transcript_follow_tail = false;
+    }
     // Top-align when it fits; show the tail when at default scroll
     // state, or preserve user's manual scroll position.
     let start = if g.transcript_follow_tail {
@@ -131,6 +142,12 @@ pub(super) fn draw_session_pane(
     } else {
         lines[start..].to_vec()
     };
+    // The `Ctrl+F` query, highlighted where it shows (dashboard).
+    if dashboard && let Some(f) = g.transcript_find.as_deref() {
+        for l in &mut visible {
+            crate::tui::transcript_overlay::highlight(l, f);
+        }
+    }
     // Paint the in-progress drag highlight. `mouse_selection`'s
     // coordinates are absolute buffer rows (see mouse_select.rs);
     // shift them into this window's local row space before
@@ -221,9 +238,29 @@ pub(super) fn draw_session_pane(
         }
     }
 
+    g.find_hits = None;
     if let Some(pb) = prompt {
+        // The `Ctrl+F` results, for clicks (when the whole box fits).
+        if dashboard
+            && g.active_modal() == Some(Modal::Find)
+            && pb.lines.len() < inp_r.height as usize
+        {
+            use crate::tui::render::prompt_box::{FIND_FIRST_RESULT_LINE, find_window};
+            let n = g.transcript_matches().len();
+            let (first, count) = find_window(g.transcript_search_index.min(n.saturating_sub(1)), n);
+            if count > 0 {
+                // One row for the top rule.
+                let rows = Rect::new(
+                    inp_r.x,
+                    inp_r.y + 1 + FIND_FIRST_RESULT_LINE,
+                    inp_r.width,
+                    count as u16,
+                );
+                g.find_hits = Some((rows, first));
+            }
+        }
         crate::tui::render::prompt_box::render_prompt_box(frame, inp_r, pb);
-    } else if g.session_picker_open {
+    } else if g.active_modal() == Some(Modal::SessionPicker) {
         crate::tui::render::pickers::render_session_picker(frame, inp_r, g);
     } else {
         draw_composer(frame, inp_r, g, input_h);
@@ -235,20 +272,37 @@ pub(super) fn draw_session_pane(
         frame.render_widget(Paragraph::new(Text::from(agents)), chunks[6]);
     }
 
-    // ── Centered popups ──
-    if let Some(panel) = &g.mcp_panel {
-        panel.render(frame, area, &g.mcp_server_statuses);
-    } else if let Some(browser) = &g.plugin_browser {
-        browser.render(frame, area);
-    } else if let Some(prompt) = &g.sudo_prompt {
+    // ── Centered popups ── only the one that owns the keys.
+    let modal = g.active_modal();
+    if let Some(prompt) = g
+        .sudo_prompt
+        .as_ref()
+        .filter(|_| modal == Some(Modal::Sudo))
+    {
         prompt.render(frame, area);
-    } else if let Some(picker) = &g.setup_picker {
+    } else if let Some(picker) = g
+        .setup_picker
+        .as_ref()
+        .filter(|_| modal == Some(Modal::Setup))
+    {
         picker.render(frame, area);
-    } else if g.connect_modal_open {
+    } else if let Some(panel) = g
+        .mcp_panel
+        .as_ref()
+        .filter(|_| modal == Some(Modal::McpPanel))
+    {
+        panel.render(frame, area, &g.mcp_server_statuses);
+    } else if let Some(browser) = g
+        .plugin_browser
+        .as_ref()
+        .filter(|_| modal == Some(Modal::PluginBrowser))
+    {
+        browser.render(frame, area);
+    } else if modal == Some(Modal::Connect) {
         render_connect_modal(frame, area, g);
-    } else if g.command_palette_open {
+    } else if modal == Some(Modal::CommandPalette) {
         render_command_palette(frame, area, g);
-    } else if g.model_picker_open {
+    } else if modal == Some(Modal::ModelPicker) {
         let (model_labels, visual_idx) = model_picker_labels_and_index(g);
         render_list_picker(
             frame,
@@ -258,7 +312,7 @@ pub(super) fn draw_session_pane(
             visual_idx,
             &g.model_picker_search,
         );
-    } else if g.agent_picker_open {
+    } else if modal == Some(Modal::AgentPicker) {
         render_list_picker(
             frame,
             area,
@@ -267,7 +321,7 @@ pub(super) fn draw_session_pane(
             g.agent_picker_index,
             "",
         );
-    } else if g.project_picker_open {
+    } else if modal == Some(Modal::ProjectPicker) {
         render_list_picker(
             frame,
             area,
@@ -276,10 +330,14 @@ pub(super) fn draw_session_pane(
             g.project_picker_index,
             "",
         );
-    } else if g.info_modal_open {
+    } else if modal == Some(Modal::Info) {
         render_info_modal(frame, area, g);
     }
-    if let Some(ed) = &g.video_timeline {
+    if let Some(ed) = g
+        .video_timeline
+        .as_ref()
+        .filter(|_| modal == Some(Modal::VideoTimeline))
+    {
         crate::tui::video_timeline::render(frame, area, ed);
     }
 
@@ -343,4 +401,30 @@ fn draw_composer(frame: &mut ratatui::Frame<'_>, inp_r: Rect, g: &TuiSessionStat
     // which wraps to the correct line automatically — so we don't set
     // a hardware cursor (it can't track word-wrap and would leave a
     // stray block at the wrong spot on long/wrapped input).
+}
+
+/// The transcript row of the `Ctrl+F` match picked in block `b`: its
+/// `transcript_jump_nth` match row inside the block, else the block's top.
+fn find_row(
+    g: &mut TuiSessionState,
+    lines: &[ratatui::text::Line<'static>],
+    inner_w: u16,
+    b: usize,
+) -> usize {
+    // The width the transcript cache rendered at.
+    let w = (inner_w as i32 - g.transcript_zoom_offset).max(20) as u16;
+    let b = b.min(g.blocks.len());
+    let from = crate::tui::transcript::render_blocks_range(g, 0, b, w).len();
+    let to =
+        crate::tui::transcript::render_blocks_range(g, 0, (b + 1).min(g.blocks.len()), w).len();
+    let nth = std::mem::take(&mut g.transcript_jump_nth);
+    let rows: Vec<usize> = g
+        .transcript_find
+        .as_deref()
+        .map(|f| crate::tui::transcript_overlay::match_rows(lines, f))
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| (from..to).contains(r))
+        .collect();
+    rows.get(nth).or(rows.first()).copied().unwrap_or(from)
 }

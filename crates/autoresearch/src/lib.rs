@@ -218,7 +218,7 @@ mod tests {
             total_seconds: 310.0,
             status: ExperimentStatus::Keep,
             description: "improved".to_string(),
-            timestamp: chrono::Utc::now(),
+            timestamp: jiff::Timestamp::now(),
             peak_vram_mb: None,
             mfu_percent: None,
             total_tokens_m: None,

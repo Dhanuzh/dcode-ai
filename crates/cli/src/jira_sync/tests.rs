@@ -522,9 +522,9 @@ async fn creates_moves_and_edits_through_atlassians_v2_server() {
     );
     let f = &create["additional_fields"];
     assert_eq!(f["customfield_10106"], json!({"id": "10140"}), "{f}");
-    let today = chrono::Local::now()
-        .date_naive()
-        .format("%Y-%m-%d")
+    let today = jiff::ZonedDateTime::now()
+        .date()
+        .strftime("%Y-%m-%d")
         .to_string();
     assert_eq!(f["customfield_10122"], json!(today));
     assert!(f["customfield_10123"].as_str().unwrap() > today.as_str());
@@ -1507,13 +1507,13 @@ async fn today_sums_up_the_board() {
     let jira = Workflow::new();
     linked(&ws, Some("me"));
     sync(&jira, &ws).await.unwrap();
-    let today = chrono::Local::now().date_naive();
+    let today = jiff::ZonedDateTime::now().date();
     Board::update(&ws, |b| {
         let c = b.card_mut("BSI-1").unwrap();
         c.assignee = Some("Dhanush Durai".into());
         let r = c.remote.as_mut().unwrap();
         r.activity = "Supriya commented".into();
-        r.due_date = (today - chrono::Duration::days(2)).to_string();
+        r.due_date = (today - jiff::SignedDuration::from_hours(24 * (2))).to_string();
     })
     .unwrap();
     let lines = today_lines(&Board::load(&ws), today);

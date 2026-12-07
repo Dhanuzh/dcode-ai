@@ -58,10 +58,10 @@ fn usage() -> Vec<(String, u64, f64, String)> {
         .lines()
         .filter_map(|l| {
             let v: serde_json::Value = serde_json::from_str(l).ok()?;
-            let at = chrono::DateTime::parse_from_rfc3339(v["at"].as_str()?).ok()?;
+            let at = v["at"].as_str()?.parse::<jiff::Timestamp>().ok()?;
             Some((
-                at.with_timezone(&chrono::Local)
-                    .format("%Y-%m-%d")
+                at.to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%Y-%m-%d")
                     .to_string(),
                 v["tokens"].as_u64().unwrap_or(0),
                 v["cost_usd"].as_f64().unwrap_or(0.0),
@@ -72,23 +72,23 @@ fn usage() -> Vec<(String, u64, f64, String)> {
 }
 
 /// Days in a row ending today (or yesterday, when today has nothing yet).
-pub fn streak(days: &BTreeSet<String>, today: chrono::NaiveDate) -> usize {
-    let has = |d: chrono::NaiveDate| days.contains(&d.format("%Y-%m-%d").to_string());
+pub fn streak(days: &BTreeSet<String>, today: jiff::civil::Date) -> usize {
+    let has = |d: jiff::civil::Date| days.contains(&d.strftime("%Y-%m-%d").to_string());
     let mut d = if has(today) {
         today
     } else {
-        today - chrono::Duration::days(1)
+        today.yesterday().expect("a day before today")
     };
     let mut n = 0;
     while has(d) {
         n += 1;
-        d -= chrono::Duration::days(1);
+        d = d.yesterday().expect("a day before this one");
     }
     n
 }
 
 pub fn today(ws: &Path) -> Day {
-    let date = chrono::Local::now().format("%Y-%m-%d").to_string();
+    let date = jiff::ZonedDateTime::now().strftime("%Y-%m-%d").to_string();
     let entries: Vec<_> = usage().into_iter().filter(|e| e.0 == date).collect();
     let sessions: BTreeSet<&String> = entries.iter().map(|e| &e.3).collect();
     let author = me(ws);
@@ -149,7 +149,7 @@ pub fn totals(ws: &Path) -> Totals {
         s.starts_with("fix") || s.contains(" fix") || s.contains("bug") || s.contains("fixed")
     };
     Totals {
-        streak: streak(&days, chrono::Local::now().date_naive()),
+        streak: streak(&days, jiff::ZonedDateTime::now().date()),
         commits: subjects.lines().filter(|l| !l.is_empty()).count(),
         fixes: subjects.lines().filter(|l| fix(l)).count(),
         days: days.len(),
@@ -295,13 +295,17 @@ pub fn write_card(ws: &Path, d: &Day, t: &Totals) -> Result<Vec<PathBuf>, String
         .collect();
     let img = dcode_ai_core::video::render::recap_card(
         &format!("Today in {project}"),
-        &chrono::Local::now().format("%A, %e %B %Y").to_string(),
+        &jiff::ZonedDateTime::now()
+            .strftime("%A, %e %B %Y")
+            .to_string(),
         &stats,
         &badges,
     );
     let dir = ws.join(".dcode-ai/recaps");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stem = chrono::Local::now().format("recap-%Y-%m-%d").to_string();
+    let stem = jiff::ZonedDateTime::now()
+        .strftime("recap-%Y-%m-%d")
+        .to_string();
     let png = dir.join(format!("{stem}.png"));
     img.save(&png).map_err(|e| e.to_string())?;
     let mut out = vec![png.clone()];
@@ -341,7 +345,7 @@ mod tests {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        let d = |s: &str| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap();
+        let d = |s: &str| s.parse::<jiff::civil::Date>().unwrap();
         assert_eq!(streak(&days, d("2026-11-17")), 3);
         // Nothing yet today: yesterday's streak still counts.
         assert_eq!(streak(&days, d("2026-11-18")), 3);

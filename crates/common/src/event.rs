@@ -1,4 +1,4 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -55,7 +55,7 @@ pub struct EventEnvelope {
     #[serde(default)]
     pub id: u64,
     #[serde(default)]
-    pub ts: Option<DateTime<Utc>>,
+    pub ts: Option<Timestamp>,
     pub event: AgentEvent,
 }
 
@@ -88,7 +88,7 @@ impl EventEnvelope {
         Self {
             schema_version: EVENT_ENVELOPE_SCHEMA_VERSION,
             id,
-            ts: Some(Utc::now()),
+            ts: Some(Timestamp::now()),
             event,
         }
     }

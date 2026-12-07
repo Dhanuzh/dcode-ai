@@ -183,7 +183,10 @@ impl Repl {
                             "paused".to_string()
                         } else {
                             item.next_run
-                                .map(|t| format!("next {}", t.format("%a %H:%M")))
+                                .map(|t| {
+                                    let t = t.to_zoned_datetime(jiff::tz::TimeZone::system());
+                                    format!("next {}", t.strftime("%a %H:%M"))
+                                })
                                 .unwrap_or_else(|| "waiting".into())
                         };
                         let prompt: String = item.prompt.chars().take(50).collect();
@@ -653,7 +656,7 @@ impl Repl {
                             .runtime
                             .workspace_root()
                             .join(&self.runtime.config().session.history_dir);
-                        let now = chrono::Utc::now();
+                        let now = jiff::Timestamp::now();
                         let mut rows = Vec::new();
                         let (snapshots, _) = store.load_snapshots(ids.clone()).await;
                         // Forks and sub-agent sessions are listed under their
@@ -834,7 +837,7 @@ impl Repl {
                     "dcode-ai session {} · {} · {}",
                     snapshot.id,
                     snapshot.model,
-                    snapshot.updated_at.format("%Y-%m-%d")
+                    snapshot.updated_at.strftime("%Y-%m-%d")
                 );
                 let md = crate::share::markdown(&title, &meta, self.runtime.messages());
                 let arg = rest.trim();
@@ -1116,16 +1119,7 @@ fn spawn_session_text_loader(
         let texts = tokio::task::spawn_blocking(move || {
             ids.into_iter()
                 .filter_map(|id| {
-                    let raw =
-                        std::fs::read_to_string(sessions_dir.join(format!("{id}.json"))).ok()?;
-                    let state: dcode_ai_common::session::SessionState =
-                        serde_json::from_str(&raw).ok()?;
-                    let mut text = session_search_text(&state.messages);
-                    let files = session_files_touched(&state.messages);
-                    if !files.is_empty() {
-                        // Search finds "the session that changed auth.rs".
-                        text.push_str(&format!("\nfiles: {}\n", files.join(" ")));
-                    }
+                    let text = crate::repl_helpers::session_content_text(&sessions_dir, &id)?;
                     Some((id, text))
                 })
                 .collect::<Vec<_>>()
@@ -1143,88 +1137,8 @@ fn spawn_session_text_loader(
     });
 }
 
-/// The words of a conversation worth searching: user and assistant text,
-/// capped so a huge session stays cheap to match.
-fn session_search_text(messages: &[dcode_ai_common::message::Message]) -> String {
-    use dcode_ai_common::message::Role;
-    const CAP: usize = 200_000;
-    let mut out = String::new();
-    for m in messages {
-        if !matches!(m.role, Role::User | Role::Assistant) {
-            continue;
-        }
-        let text = m.content.to_summary_text();
-        if text.trim().is_empty() {
-            continue;
-        }
-        out.push_str(text.trim());
-        out.push('\n');
-        if out.len() > CAP {
-            break;
-        }
-    }
-    out
-}
-
-/// The files a session's tools wrote, edited, moved or deleted — from the
-/// tool calls in its saved messages — in first-touched order.
-fn session_files_touched(messages: &[dcode_ai_common::message::Message]) -> Vec<String> {
-    const WRITERS: [&str; 10] = [
-        "write_file",
-        "edit_file",
-        "apply_patch",
-        "replace_match",
-        "notebook_edit",
-        "create_directory",
-        "delete_path",
-        "move_path",
-        "rename_path",
-        "copy_path",
-    ];
-    let mut out: Vec<String> = Vec::new();
-    let mut add = |p: &str| {
-        let p = p.trim().trim_start_matches("./");
-        if !p.is_empty() && !out.iter().any(|x| x == p) && out.len() < 200 {
-            out.push(p.to_string());
-        }
-    };
-    for m in messages {
-        for call in m.tool_calls.iter().flatten() {
-            if !WRITERS.contains(&call.name.as_str()) {
-                continue;
-            }
-            let args = &call.arguments;
-            for k in ["path", "to", "destination", "new_path"] {
-                if let Some(p) = args.get(k).and_then(|v| v.as_str()) {
-                    add(p);
-                }
-            }
-            // A patch names its files in its headers.
-            if let Some(patch) = args
-                .get("patch")
-                .or_else(|| args.get("input"))
-                .and_then(|v| v.as_str())
-            {
-                for line in patch.lines() {
-                    for head in [
-                        "*** Add File: ",
-                        "*** Update File: ",
-                        "*** Delete File: ",
-                        "+++ b/",
-                    ] {
-                        if let Some(p) = line.strip_prefix(head) {
-                            add(p);
-                        }
-                    }
-                }
-            }
-        }
-    }
-    out
-}
-
 /// A picker row with the time its session was last updated.
-type DatedEntry = (Option<chrono::DateTime<chrono::Utc>>, SessionPickerEntry);
+type DatedEntry = (Option<jiff::Timestamp>, SessionPickerEntry);
 
 /// Child sessions (forks, sub-agents) as indented picker rows, newest first.
 fn nest_children(mut kids: Vec<DatedEntry>) -> Vec<SessionPickerEntry> {
@@ -1254,7 +1168,6 @@ fn is_app_generated_prompt(text: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use dcode_ai_common::message::{Message, MessageToolCall};
 
     #[test]
@@ -1283,7 +1196,7 @@ mod tests {
             },
         ]);
         assert_eq!(
-            session_files_touched(&[m]),
+            crate::repl_helpers::session_files_touched(&[m]),
             vec!["crates/cli/src/auth.rs", "src/a.rs", "src/b.rs"]
         );
     }

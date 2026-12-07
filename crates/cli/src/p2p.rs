@@ -10,8 +10,9 @@
 
 use std::time::Duration;
 
-use iroh::endpoint::{Connection, presets};
-use iroh::{Endpoint, EndpointId};
+pub use iroh::endpoint::Connection;
+use iroh::endpoint::presets;
+pub use iroh::{Endpoint, EndpointId};
 
 use crate::invite::{LinkRead, LinkWrite};
 

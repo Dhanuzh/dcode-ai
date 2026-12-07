@@ -343,7 +343,7 @@ pub(crate) fn git_branch_changes(ws: &std::path::Path) -> Option<(String, Vec<St
 /// Truncates to ~16 KiB to keep context sizes manageable.
 pub(crate) async fn fetch_url_as_text(url: &str) -> anyhow::Result<String> {
     use reqwest::header;
-    let client = reqwest::Client::builder()
+    let client = dcode_ai_core::http::builder()
         .timeout(std::time::Duration::from_secs(15))
         .user_agent("dcode-ai/1.0 (URL context fetcher)")
         .build()?;
@@ -566,11 +566,8 @@ pub(crate) fn session_first_prompt(
 }
 
 /// `3h ago`, `2d ago`, `just now`.
-pub(crate) fn time_ago(
-    then: chrono::DateTime<chrono::Utc>,
-    now: chrono::DateTime<chrono::Utc>,
-) -> String {
-    let secs = (now - then).num_seconds().max(0);
+pub(crate) fn time_ago(then: jiff::Timestamp, now: jiff::Timestamp) -> String {
+    let secs = (now - then).as_secs().max(0);
     match secs {
         0..=59 => "just now".into(),
         60..=3_599 => format!("{}m ago", secs / 60),
@@ -713,8 +710,11 @@ mod session_label_tests {
         );
         assert_eq!(last_link("no links here"), None);
 
-        let now = chrono::Utc::now();
-        assert_eq!(time_ago(now - chrono::Duration::hours(3), now), "3h ago");
+        let now = jiff::Timestamp::now();
+        assert_eq!(
+            time_ago(now - jiff::SignedDuration::from_hours(3), now),
+            "3h ago"
+        );
         assert_eq!(time_ago(now, now), "just now");
         assert_eq!(
             session_picker_meta("3h ago", "opus", Some("main"), 12_400),
@@ -898,4 +898,98 @@ mod release_notes_tests {
             "{newest}"
         );
     }
+}
+
+/// What a saved session said (its prompts and replies) and the files it
+/// changed, for searching it (`/resume`, `dcode-ai sessions --search`).
+pub(crate) fn session_content_text(sessions_dir: &std::path::Path, id: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(sessions_dir.join(format!("{id}.json"))).ok()?;
+    let state: dcode_ai_common::session::SessionState = serde_json::from_str(&raw).ok()?;
+    let mut text = session_search_text(&state.messages);
+    let files = session_files_touched(&state.messages);
+    if !files.is_empty() {
+        // Search finds "the session that changed auth.rs".
+        text.push_str(&format!("\nfiles: {}\n", files.join(" ")));
+    }
+    Some(text)
+}
+
+/// The words of a conversation worth searching: user and assistant text,
+/// capped so a huge session stays cheap to match.
+pub(crate) fn session_search_text(messages: &[dcode_ai_common::message::Message]) -> String {
+    use dcode_ai_common::message::Role;
+    const CAP: usize = 200_000;
+    let mut out = String::new();
+    for m in messages {
+        if !matches!(m.role, Role::User | Role::Assistant) {
+            continue;
+        }
+        let text = m.content.to_summary_text();
+        if text.trim().is_empty() {
+            continue;
+        }
+        out.push_str(text.trim());
+        out.push('\n');
+        if out.len() > CAP {
+            break;
+        }
+    }
+    out
+}
+
+/// The files a session's tools wrote, edited, moved or deleted — from the
+/// tool calls in its saved messages — in first-touched order.
+pub(crate) fn session_files_touched(messages: &[dcode_ai_common::message::Message]) -> Vec<String> {
+    const WRITERS: [&str; 10] = [
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "replace_match",
+        "notebook_edit",
+        "create_directory",
+        "delete_path",
+        "move_path",
+        "rename_path",
+        "copy_path",
+    ];
+    let mut out: Vec<String> = Vec::new();
+    let mut add = |p: &str| {
+        let p = p.trim().trim_start_matches("./");
+        if !p.is_empty() && !out.iter().any(|x| x == p) && out.len() < 200 {
+            out.push(p.to_string());
+        }
+    };
+    for m in messages {
+        for call in m.tool_calls.iter().flatten() {
+            if !WRITERS.contains(&call.name.as_str()) {
+                continue;
+            }
+            let args = &call.arguments;
+            for k in ["path", "to", "destination", "new_path"] {
+                if let Some(p) = args.get(k).and_then(|v| v.as_str()) {
+                    add(p);
+                }
+            }
+            // A patch names its files in its headers.
+            if let Some(patch) = args
+                .get("patch")
+                .or_else(|| args.get("input"))
+                .and_then(|v| v.as_str())
+            {
+                for line in patch.lines() {
+                    for head in [
+                        "*** Add File: ",
+                        "*** Update File: ",
+                        "*** Delete File: ",
+                        "+++ b/",
+                    ] {
+                        if let Some(p) = line.strip_prefix(head) {
+                            add(p);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    out
 }

@@ -487,14 +487,16 @@ impl Repl {
                     .unwrap_or_default();
                 let mut lines = dcode_ai_runtime::usage_log::cost_lines(
                     &history,
-                    chrono::Local::now().date_naive(),
+                    jiff::ZonedDateTime::now().date(),
                     days,
                 );
                 let h = &self.runtime.config().harness;
                 if h.code_mode
                     && h.code_mode_auto
-                    && let Some(why) =
-                        dcode_ai_runtime::usage_log::code_mode_verdict(&history, chrono::Utc::now())
+                    && let Some(why) = dcode_ai_runtime::usage_log::code_mode_verdict(
+                        &history,
+                        jiff::Timestamp::now(),
+                    )
                 {
                     lines.push(String::new());
                     lines.push(why);
@@ -667,7 +669,7 @@ impl Repl {
                     .unwrap_or_default();
                 lines.extend(dcode_ai_runtime::usage_log::summary_lines(
                     &history,
-                    chrono::Local::now().date_naive(),
+                    jiff::ZonedDateTime::now().date(),
                     14,
                 ));
                 if let ReplOutput::Tui(st) = &out {

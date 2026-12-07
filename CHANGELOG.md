@@ -1,5 +1,53 @@
 # Changelog
 
+## 1.2.0 — 2026-12-07
+
+### Changed
+- **HTTPS is rustls everywhere; OpenSSL is gone.** reqwest 0.13 with rustls
+  (ring). Certificates still come from the system store, so corporate CAs
+  keep working; a machine with no CA store installed needs one.
+- **Dates use jiff instead of chrono.** Session files, event logs, the
+  board, usage and schedules written by older versions still load.
+- **Peer-to-peer invites are a Cargo feature** (`p2p`, on by default).
+  `cargo build --no-default-features` leaves out iroh and speech: 43.6 MB
+  instead of 55.1 MB. Invites still work over the LAN, Tailscale and the
+  relay.
+- **A permission request comes first**: it is drawn and answered before
+  any open picker. One order now decides which popup is shown and which
+  takes the keys.
+
+### New
+- **Find goes to the match.** `Ctrl+F` then Enter jumps to the selected
+  match — in place in the dashboard (a click on a result does the same),
+  in the full transcript inline. `/` searches inside the full transcript;
+  `n` / `N` move between matches.
+- **Search past sessions.** `Ctrl+S` in the find box opens `/resume`
+  searched for the same words; resuming a session found by what was said
+  lands on the match. `dcode-ai sessions --search "<words>"` now searches
+  the conversations too and prints the text around the match (`--json`:
+  `matches`).
+- **`/cost` shows what `model = "auto"` saved**: how many turns took the
+  cheaper model and the saving against the strong model for everything.
+- **Local models without tool support work.** `[provider.local]
+  tool_calls = "auto"` (default): when the server says the model can't use
+  tools, dcode-ai describes them in the prompt and reads `<tool_call>`
+  text instead (`"native"` / `"text"` to choose).
+- **Pins**: `Ctrl+X K` lists the replies pinned with `Ctrl+K`; Enter puts
+  one back in the prompt, `F6` copies.
+
+### Fixed
+- **Popups that opened invisibly and closed on the next key now work:**
+  `Ctrl+R` prompt history, the sub-agents list, `/branch`, the permission
+  picker and the Claude sign-in code box (the code is masked).
+- **Auto routing cost** was priced as the strong model for every token, and
+  usage was logged under `auto`; it is now priced and logged per model.
+- **Esc on a permission request** denies it, as the box says, instead of
+  cancelling the whole turn.
+- The permission picker could not choose **Auto**.
+- The info popup ignored Enter; an empty project picker ignored Enter.
+- Removed the provider picker nothing could open (`/provider` opens the
+  connect popup).
+
 ## 1.1.3 — 2026-12-02
 
 ### Security

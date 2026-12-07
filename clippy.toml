@@ -1,0 +1,9 @@
+# reqwest has no built-in TLS provider here: make clients through
+# `dcode_ai_core::http`, which installs one first.
+disallowed-methods = [
+    { path = "reqwest::Client::new", reason = "use dcode_ai_core::http::client()" },
+    { path = "reqwest::Client::builder", reason = "use dcode_ai_core::http::builder()" },
+    { path = "reqwest::blocking::Client::new", reason = "use dcode_ai_core::http::blocking_client()" },
+    { path = "reqwest::blocking::Client::builder", reason = "use dcode_ai_core::http::blocking_builder()" },
+    { path = "reqwest::ClientBuilder::new", reason = "use dcode_ai_core::http::builder()" },
+]

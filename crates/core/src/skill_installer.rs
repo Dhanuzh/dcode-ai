@@ -320,7 +320,7 @@ pub fn install_skills(
     let target_dir = skills_dir(global, workspace_root);
     let lock_path = lock_file_path(global, workspace_root);
     let mut lock = SkillLock::load(&lock_path)?;
-    let now = chrono::Utc::now().to_rfc3339();
+    let now = jiff::Timestamp::now().to_string();
 
     let source_label = match source {
         SkillSource::GitHub { clone_url } => format!(

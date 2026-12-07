@@ -492,7 +492,7 @@ where
     }
 
     let client_id = copilot_client_id();
-    let client = reqwest::Client::new();
+    let client = dcode_ai_core::http::client();
     let start = client
         .post(COPILOT_DEVICE_CODE_URL)
         .header("Accept", "application/json")

@@ -8,7 +8,7 @@ pub(super) async fn spawn_run(
     permission_mode: CliPermissionMode,
     json: bool,
 ) -> anyhow::Result<()> {
-    let session_id = format!("session-{}", chrono::Utc::now().timestamp_millis());
+    let session_id = format!("session-{}", jiff::Timestamp::now().as_millisecond());
     let sessions_dir = workspace_root.join(".dcode-ai/sessions");
     std::fs::create_dir_all(&sessions_dir)?;
     let spawn_log = sessions_dir.join(format!("{session_id}.spawn.log"));
@@ -91,25 +91,46 @@ pub(super) async fn list_sessions(
 
     // Apply time filter
     if let Some(hours) = since_hours {
-        let cutoff = chrono::Utc::now() - chrono::Duration::hours(hours as i64);
+        let cutoff = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(hours as i64);
         sessions.retain(|s| s.updated_at > cutoff);
     }
 
-    // Apply search filter
+    // Search: the words (any order) in the id, title, summary or model, or
+    // in what was said — the `/resume` picker's search.
+    let mut matches = std::collections::BTreeMap::new();
     if let Some(pattern) = search {
-        let pattern_lower = pattern.to_lowercase();
-        sessions.retain(|s| {
-            s.id.to_lowercase().contains(&pattern_lower)
-                || s.session_name
-                    .as_ref()
-                    .map(|name| name.to_lowercase().contains(&pattern_lower))
-                    .unwrap_or(false)
-                || s.session_summary
-                    .as_ref()
-                    .map(|sum| sum.to_lowercase().contains(&pattern_lower))
-                    .unwrap_or(false)
-                || s.model.to_lowercase().contains(&pattern_lower)
-        });
+        let dir = workspace_root.join(&config.session.history_dir);
+        let found = tokio::task::spawn_blocking(move || {
+            sessions
+                .into_iter()
+                .filter_map(|s| {
+                    let entry = crate::tui::state::SessionPickerEntry {
+                        id: s.id.clone(),
+                        label: String::new(),
+                        meta: String::new(),
+                        search_text: format!(
+                            "{} {} {} {}",
+                            s.id,
+                            s.session_name.as_deref().unwrap_or(""),
+                            s.session_summary.as_deref().unwrap_or(""),
+                            s.model
+                        ),
+                        content: crate::repl_helpers::session_content_text(&dir, &s.id)
+                            .unwrap_or_default(),
+                        preview: String::new(),
+                    };
+                    entry.search(&pattern).map(|snippet| (s, snippet))
+                })
+                .collect::<Vec<_>>()
+        })
+        .await?;
+        sessions = Vec::with_capacity(found.len());
+        for (s, snippet) in found {
+            if let Some(snippet) = snippet {
+                matches.insert(s.id.clone(), snippet);
+            }
+            sessions.push(s);
+        }
     }
 
     sessions.sort_by(|left, right| {
@@ -128,12 +149,17 @@ pub(super) async fn list_sessions(
             &SessionListOutput {
                 sessions,
                 unreadable,
+                matches,
             },
             false,
         )?;
     } else {
         for session in sessions {
             print_human_session(&session);
+            // Where the search words were found in the conversation.
+            if let Some(snippet) = matches.get(&session.id) {
+                println!("          {snippet}");
+            }
         }
         for id in unreadable {
             println!("{id}\tUnreadable");
@@ -151,7 +177,7 @@ pub(super) async fn prune_sessions(
     let store = dcode_ai_runtime::session_store::SessionStore::new(
         workspace_root.join(&config.session.history_dir),
     );
-    let cutoff = chrono::Utc::now() - chrono::Duration::days(i64::from(days));
+    let cutoff = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24 * (i64::from(days)));
     Ok(store
         .prune_older_than(cutoff)
         .await
@@ -610,7 +636,7 @@ pub(super) async fn cancel_session(
     }
 
     session.meta.status = SessionStatus::Cancelled;
-    session.meta.updated_at = chrono::Utc::now();
+    session.meta.updated_at = jiff::Timestamp::now();
     session.meta.pid = None;
     session.meta.socket_path = None;
     store.save(&session).await.map_err(anyhow::Error::msg)?;
@@ -673,7 +699,7 @@ pub(super) fn print_human_session(session: &SessionSnapshot) {
     };
     println!(
         "{short:<8}  {:>8}  {:<9}  {:<20}  {title}{children}",
-        repl_helpers::time_ago(session.updated_at, chrono::Utc::now()),
+        repl_helpers::time_ago(session.updated_at, jiff::Timestamp::now()),
         session.status_label(),
         crate::tui::render_helpers::truncate_chars(&session.model, 20),
     );

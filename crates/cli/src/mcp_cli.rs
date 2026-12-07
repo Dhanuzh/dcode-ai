@@ -161,7 +161,7 @@ pub async fn begin_login(config: &DcodeAiConfig, name: &str) -> anyhow::Result<O
     use dcode_ai_common::mcp_auth::{McpAuthStore, client_key};
     use dcode_ai_core::mcp_oauth;
     let (_server, url) = find_remote(config, name)?;
-    let http = reqwest::Client::builder()
+    let http = dcode_ai_core::http::builder()
         .timeout(std::time::Duration::from_secs(20))
         .build()?;
     // An unauthenticated request returns the 401 challenge that names the

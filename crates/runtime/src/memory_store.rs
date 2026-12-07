@@ -1,11 +1,11 @@
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MemoryNote {
     pub id: String,
-    pub created_at: DateTime<Utc>,
+    pub created_at: Timestamp,
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
@@ -151,8 +151,7 @@ mod tidy_tests {
     fn note(id: &str, minutes: i64, content: &str) -> MemoryNote {
         MemoryNote {
             id: id.into(),
-            created_at: chrono::DateTime::from_timestamp(1_800_000_000 + minutes * 60, 0)
-                .expect("time"),
+            created_at: jiff::Timestamp::from_second(1_800_000_000 + minutes * 60).expect("time"),
             kind: "note".into(),
             title: None,
             content: content.into(),

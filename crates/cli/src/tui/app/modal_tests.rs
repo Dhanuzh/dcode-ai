@@ -1,0 +1,303 @@
+//! Every popup that owns the keyboard (`Modal`) must answer Esc and Enter:
+//! Esc closes it, Enter does something (picks, submits, closes). A popup
+//! where one of them silently does nothing is the "key does nothing" bug
+//! (Ctrl+F Enter, v1.1.3).
+
+use super::*;
+use crate::tui::btw::BtwView;
+use crate::tui::state::{ApprovalRequest, Modal, RewindPending, SessionPickerEntry};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+
+fn state() -> TuiSessionState {
+    let mut g = TuiSessionState::new(
+        "session".into(),
+        "model".into(),
+        "@build".into(),
+        "Default".into(),
+        PathBuf::from("."),
+        false,
+    );
+    g.blocks = vec![
+        DisplayBlock::User("first question".into()),
+        DisplayBlock::Assistant("first answer".into()),
+        DisplayBlock::User("second question".into()),
+        DisplayBlock::Assistant("second answer".into()),
+    ];
+    g
+}
+
+/// What a key visibly changed: the popup on top, the prompt, the transcript.
+fn fingerprint(g: &TuiSessionState) -> String {
+    format!(
+        "{:?}|{}|{}|{:?}",
+        g.active_modal(),
+        g.input_buffer,
+        g.blocks.len(),
+        g.toast.as_ref().map(|t| t.message.clone()),
+    )
+}
+
+/// Press `code` in `g`; true when anything changed or a command was sent.
+fn press(g: &mut TuiSessionState, code: KeyCode) -> bool {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<TuiCmd>();
+    let (qtx, mut qrx) = tokio::sync::mpsc::unbounded_channel();
+    let (atx, mut arx) = tokio::sync::mpsc::unbounded_channel();
+    let mut cache = TranscriptRenderCache::default();
+    let mut scroll = crate::tui::scroll_buffer::ScrollBuffer::default();
+    let mut history: Vec<String> = Vec::new();
+    let mut history_index = None;
+    let mut draft = String::new();
+    let mut armed = None;
+    let before = fingerprint(g);
+    handle_key_event(
+        KeyEvent::new(code, KeyModifiers::NONE),
+        g,
+        None,
+        &[],
+        &[],
+        &mut cache,
+        &mut scroll,
+        3,
+        &mut history,
+        &mut history_index,
+        &mut draft,
+        &mut armed,
+        &tx,
+        Some(&qtx),
+        Some(&atx),
+        None,
+    );
+    fingerprint(g) != before
+        || rx.try_recv().is_ok()
+        || qrx.try_recv().is_ok()
+        || arx.try_recv().is_ok()
+}
+
+/// Open `m` on `g`. `None`: the popup can't be built without the
+/// filesystem, the network or a config, with the reason.
+fn open(g: &mut TuiSessionState, m: Modal) -> Result<(), &'static str> {
+    match m {
+        Modal::Sudo => {
+            g.sudo_prompt = Some(Box::new(crate::tui::sudo_prompt::SudoPrompt::new(
+                "password for sudo",
+                None,
+            )))
+        }
+        Modal::Setup => return Err("reads the providers config"),
+        Modal::McpPanel => return Err("reads .mcp.json from disk"),
+        Modal::PluginBrowser => return Err("reads the plugin marketplace"),
+        Modal::VideoTimeline => return Err("needs a recorded video"),
+        Modal::Approval => {
+            g.active_approval = Some(ApprovalRequest {
+                call_id: "c1".into(),
+                tool: "execute_bash".into(),
+                description: "run ls".into(),
+                input: r#"{"command":"ls"}"#.into(),
+            })
+        }
+        Modal::CommandPalette => g.command_palette_open = true,
+        Modal::Info => g.open_info_modal("Info", vec!["line".into()]),
+        Modal::ModelPicker => return Err("entries come from the provider"),
+        Modal::Connect => g.open_connect_modal(),
+        Modal::ProjectPicker => g.open_project_picker(),
+        Modal::Btw => {
+            g.btw = Some(BtwView {
+                question: "why?".into(),
+                answer: "because".into(),
+                done: true,
+                error: None,
+                scroll: 0,
+            })
+        }
+        Modal::Choice => g
+            .choice_prompts
+            .push_back(crate::tui::choice::ChoicePrompt {
+                title: "Apply?".into(),
+                body: vec![],
+                options: vec!["apply".into(), "cancel".into()],
+                index: 0,
+                esc_index: 1,
+                hint: None,
+                action: crate::tui::choice::ChoiceAction::DoctorFix { fixes: vec![] },
+            }),
+        Modal::Question => {
+            g.active_question = Some(
+                serde_json::from_value(serde_json::json!({
+                    "question_id": "q1",
+                    "call_id": "c1",
+                    "prompt": "Which one?",
+                    "options": [{"id": "a", "label": "A"}, {"id": "b", "label": "B"}],
+                    "suggested_answer": "a",
+                }))
+                .expect("question payload"),
+            );
+            g.open_question_modal();
+        }
+        Modal::ThemePicker => g.open_theme_picker(vec!["claude".into(), "dark".into()], 0),
+        Modal::AgentPicker => g.open_agent_picker(0),
+        Modal::Backtrack => {
+            assert!(g.open_backtrack(), "two prompts to rewind to");
+        }
+        Modal::PlanExit => g.plan_exit_index = Some(0),
+        Modal::Rewind => {
+            g.rewind_pending = Some(RewindPending {
+                user_index_from_end: 0,
+                block_idx: 2,
+                text: "second question".into(),
+                index: 0,
+                preview: Some(vec![]),
+            })
+        }
+        Modal::SessionPicker => g.open_session_picker(
+            vec![SessionPickerEntry {
+                id: "s2".into(),
+                label: "older session".into(),
+                meta: "1h ago".into(),
+                search_text: "older session".into(),
+                content: String::new(),
+                preview: String::new(),
+            }],
+            "session",
+        ),
+        Modal::Pins => {
+            g.pinned_notes = vec![crate::tui::state::PinnedNote {
+                title: "a".into(),
+                body: "pinned reply".into(),
+            }];
+            g.open_pins_modal();
+        }
+        Modal::Find => {
+            g.open_transcript_search();
+            g.transcript_search_query = "answer".into();
+        }
+        Modal::AnthropicOauth => {
+            g.open_anthropic_oauth_modal("https://example.invalid/auth".into(), "v".into());
+            g.anthropic_oauth_code_input = "code".into();
+        }
+        Modal::BranchPicker => g.open_branch_picker(vec!["main".into(), "dev".into()], "main"),
+        Modal::PermissionPicker => g.open_permission_picker(0),
+        Modal::SubAgents => {
+            g.subagents.push(crate::tui::state::SubagentRow {
+                id: "child-1".into(),
+                task: "look around".into(),
+                running: true,
+                ..Default::default()
+            });
+            g.open_subagent_modal();
+        }
+        Modal::HistorySearch => {
+            // As Ctrl+R opens it.
+            g.composer_history_search_open = true;
+            g.composer_history_search_items = vec!["fix the parser".into()];
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn every_popup_closes_on_esc_and_acts_on_enter() {
+    let mut failures = Vec::new();
+    for m in Modal::ALL {
+        let mut g = state();
+        if open(&mut g, m).is_err() {
+            continue;
+        }
+        assert_eq!(g.active_modal(), Some(m), "{m:?} did not open");
+        press(&mut g, KeyCode::Esc);
+        if g.modal_is_open(m) {
+            failures.push(format!("{m:?}: Esc left it open"));
+        }
+
+        let mut g = state();
+        open(&mut g, m).expect("opened above");
+        if m == Modal::Sudo {
+            // An empty password is not sent: type one first.
+            press(&mut g, KeyCode::Char('x'));
+        }
+        if !press(&mut g, KeyCode::Enter) {
+            failures.push(format!("{m:?}: Enter did nothing"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// Popups drawn somewhere other than the composer's place.
+fn drawn_elsewhere(m: Modal) -> bool {
+    matches!(
+        m,
+        // Centered popups (app/frame.rs) and the full-screen panels.
+        Modal::Sudo
+            | Modal::Setup
+            | Modal::McpPanel
+            | Modal::PluginBrowser
+            | Modal::VideoTimeline
+            | Modal::CommandPalette
+            | Modal::Info
+            | Modal::ModelPicker
+            | Modal::Connect
+            | Modal::ProjectPicker
+            | Modal::AgentPicker
+            // Replaces the composer (app/frame.rs).
+            | Modal::SessionPicker
+            // The background agents panel highlights the selected agent.
+            | Modal::SubAgents
+    )
+}
+
+#[test]
+fn every_popup_that_opens_is_drawn() {
+    // The bug of v1.1.3: seven popups opened, took no keys and showed
+    // nothing. Whatever is open now shows in the composer's place unless
+    // it is drawn elsewhere.
+    for m in Modal::ALL {
+        let mut g = state();
+        if open(&mut g, m).is_err() || drawn_elsewhere(m) {
+            continue;
+        }
+        assert!(
+            crate::tui::render::prompt_box::active_prompt_box(&g, 80).is_some(),
+            "{m:?} is open but nothing draws it"
+        );
+    }
+}
+
+#[test]
+fn a_key_does_not_close_the_popup_it_belongs_to() {
+    // Each popup survives an arrow key (they used to be force-closed by
+    // any key before their handler ran).
+    for m in Modal::ALL {
+        let mut g = state();
+        if open(&mut g, m).is_err() || matches!(m, Modal::SubAgents) {
+            // SubAgents: ↑ on the first agent goes back to the prompt.
+            continue;
+        }
+        press(&mut g, KeyCode::Down);
+        assert!(g.modal_is_open(m), "{m:?} closed on ↓");
+    }
+}
+
+#[test]
+fn approval_wins_over_an_open_picker_for_keys_and_screen() {
+    let mut g = state();
+    open(&mut g, Modal::ThemePicker).unwrap();
+    open(&mut g, Modal::Approval).unwrap();
+    assert_eq!(g.active_modal(), Some(Modal::Approval));
+    let pb = crate::tui::render::prompt_box::active_prompt_box(&g, 80).expect("a prompt box");
+    assert_ne!(pb.title, "Theme");
+    // `n` answers the approval; the theme picker is back on top.
+    press(&mut g, KeyCode::Char('n'));
+    assert!(g.active_approval.is_none());
+    assert_eq!(g.active_modal(), Some(Modal::ThemePicker));
+}
+
+#[test]
+fn the_drawn_prompt_box_is_the_popup_that_takes_keys() {
+    // Find and the theme picker both open: the theme picker is first in
+    // `Modal`'s order, so it is drawn and takes the keys.
+    let mut g = state();
+    open(&mut g, Modal::Find).unwrap();
+    open(&mut g, Modal::ThemePicker).unwrap();
+    assert_eq!(g.active_modal(), Some(Modal::ThemePicker));
+    let pb = crate::tui::render::prompt_box::active_prompt_box(&g, 80).expect("a prompt box");
+    assert_ne!(pb.title, "Find in conversation");
+}

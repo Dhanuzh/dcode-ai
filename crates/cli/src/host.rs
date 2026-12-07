@@ -70,7 +70,7 @@ pub struct HostInfo {
     pub id: String,
     pub pid: u32,
     pub cwd: PathBuf,
-    pub started: chrono::DateTime<chrono::Utc>,
+    pub started: jiff::Timestamp,
     #[serde(default)]
     pub args: Vec<String>,
 }
@@ -201,7 +201,7 @@ mod unix {
             id: id.to_string(),
             pid: std::process::id(),
             cwd: cwd.canonicalize().unwrap_or_else(|_| cwd.to_path_buf()),
-            started: chrono::Utc::now(),
+            started: jiff::Timestamp::now(),
             args: args.to_vec(),
         };
         std::fs::write(info_of(id), serde_json::to_string(&info)?)?;
@@ -592,7 +592,7 @@ mod unix {
     /// Starts a host for `args` in `cwd`, detached from this terminal.
     pub fn spawn(cwd: &Path, args: &[String]) -> anyhow::Result<String> {
         use std::os::unix::process::CommandExt;
-        let id = format!("h{}", chrono::Utc::now().timestamp_millis());
+        let id = format!("h{}", jiff::Timestamp::now().as_millisecond());
         let (c, r) = crossterm::terminal::size().unwrap_or((100, 30));
         let exe = std::env::current_exe()?;
         let mut cmd = std::process::Command::new(&exe);

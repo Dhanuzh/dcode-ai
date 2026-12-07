@@ -2,6 +2,10 @@
 
 use super::*;
 
+mod find;
+mod pickers;
+mod prompts;
+
 /// `Ctrl+\`. Terminals in legacy mode report it as `Ctrl+4` (ASCII FS).
 pub(super) fn is_view_toggle(key: &KeyEvent) -> bool {
     key.modifiers.contains(KeyModifiers::CONTROL)
@@ -97,7 +101,6 @@ pub(super) fn handle_key_event(
     let list_nav_active = g.model_picker_open
         || g.session_picker_open
         || g.connect_modal_open
-        || g.provider_picker_open
         || g.permission_picker_open
         || g.agent_picker_open
         || g.theme_picker_open
@@ -210,7 +213,8 @@ pub(super) fn handle_key_event(
         return KeyFlow::Continue;
     }
 
-    // Permission prompt: 1 yes · 2 always · 3 no, same as y / a / n.
+    // Permission prompt: 1 yes · 2 always · 3 no, same as y / a / n; Esc is
+    // "No, and tell dcode-ai what to do differently (esc)", as the box says.
     let key = if g.active_approval.is_some()
         && !g.approval_hunk_mode
         && key.modifiers == KeyModifiers::NONE
@@ -218,7 +222,9 @@ pub(super) fn handle_key_event(
         match key.code {
             KeyCode::Char('1') => KeyEvent::new(KeyCode::Char('y'), KeyModifiers::NONE),
             KeyCode::Char('2') => KeyEvent::new(KeyCode::Char('a'), KeyModifiers::NONE),
-            KeyCode::Char('3') => KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE),
+            KeyCode::Char('3') | KeyCode::Esc => {
+                KeyEvent::new(KeyCode::Char('n'), KeyModifiers::NONE)
+            }
             _ => key,
         }
     } else {
@@ -466,299 +472,35 @@ pub(super) fn handle_key_event(
         g.exit_hint = None;
     }
 
-    // Force-close modals that aren't rendered in the inline
-    // viewport, so their key handlers can't trap input. Modals
-    // we DO render (command palette, model/theme/agent/project/
-    // session pickers, info, question, approval) are left alone.
-    g.anthropic_oauth_modal_open = false;
-    g.provider_picker_open = false;
-    g.permission_picker_open = false;
-    g.branch_picker_open = false;
-    g.pins_modal_open = false;
-    g.subagent_modal_open = false;
-    g.composer_history_search_open = false;
+    // One popup owns the keys: the same one that is drawn (see `Modal`).
+    let modal = g.active_modal();
+    let is = |m: Modal| modal == Some(m);
 
-    if g.anthropic_oauth_modal_open {
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => {
-                g.close_anthropic_oauth_modal();
-                if g.onboarding_mode {
-                    g.open_connect_modal();
-                }
-            }
-            (KeyCode::Enter, _) => {
-                let code = g.anthropic_oauth_code_input.trim().to_string();
-                let verifier = g.anthropic_oauth_code_verifier.clone();
-                if code.is_empty() {
-                    g.push_error("[login] paste authorization code, then press Enter".into());
-                } else {
-                    g.close_anthropic_oauth_modal();
-                    let _ = cmd_tx.send(TuiCmd::CompleteAnthropicOAuth {
-                        code_verifier: verifier,
-                        authorization_code: code,
-                    });
-                }
-            }
-            (KeyCode::Backspace, _) => {
-                g.anthropic_oauth_code_input.pop();
-            }
-            (KeyCode::Insert, mods) if mods.contains(KeyModifiers::SHIFT) => {
-                match paste_text_from_clipboard() {
-                    Ok(pasted) => {
-                        let normalized = pasted.replace('\r', "");
-                        let value = normalized.trim_end_matches('\n');
-                        g.anthropic_oauth_code_input.push_str(value);
-                    }
-                    Err(e) => g.push_error(format!("[login] clipboard paste failed: {e}")),
-                }
-            }
-            (KeyCode::Char(c), mods)
-                if c.eq_ignore_ascii_case(&'v')
-                    && mods.contains(KeyModifiers::CONTROL)
-                    && !mods.contains(KeyModifiers::ALT) =>
-            {
-                match paste_text_from_clipboard() {
-                    Ok(pasted) => {
-                        let normalized = pasted.replace('\r', "");
-                        let value = normalized.trim_end_matches('\n');
-                        g.anthropic_oauth_code_input.push_str(value);
-                    }
-                    Err(e) => g.push_error(format!("[login] clipboard paste failed: {e}")),
-                }
-            }
-            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                g.anthropic_oauth_code_input.push(c);
-            }
-            _ => {}
-        }
-        return KeyFlow::Continue;
-    }
-    if g.command_palette_open {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) | (KeyCode::Char('p'), KeyModifiers::CONTROL) => {
-                Some(CommandPaletteKey::Cancel)
-            }
-            (KeyCode::Up, _) => Some(CommandPaletteKey::Up),
-            (KeyCode::Down, _) => Some(CommandPaletteKey::Down),
-            (KeyCode::Enter, _) => Some(CommandPaletteKey::Accept),
-            (KeyCode::Backspace, _) => Some(CommandPaletteKey::Backspace),
-            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                Some(CommandPaletteKey::Char(c))
-            }
-            _ => None,
-        };
-        if let Some(k) = mapped {
-            g.apply_command_palette_key(k);
-        }
-        if let Some(cmd) = g.palette_run.take() {
-            let _ = cmd_tx.send(TuiCmd::Submit(cmd));
-        }
-        return KeyFlow::Continue;
-    }
-
-    // `/video timeline edit`.
-    if let Some(ed) = g.video_timeline.as_mut() {
-        use crate::tui::video_timeline::{TimelineKey, TimelineOutcome};
-        let step = if key.modifiers.contains(KeyModifiers::SHIFT) {
-            1.0
-        } else {
-            0.1
-        };
-        let mapped = match key.code {
-            KeyCode::Up | KeyCode::Char('k') => Some(TimelineKey::Up),
-            KeyCode::Down | KeyCode::Char('j') => Some(TimelineKey::Down),
-            KeyCode::Left | KeyCode::Char('h') => Some(TimelineKey::Move(-step)),
-            KeyCode::Right | KeyCode::Char('l') => Some(TimelineKey::Move(step)),
-            KeyCode::Char('H') => Some(TimelineKey::Move(-1.0)),
-            KeyCode::Char('L') => Some(TimelineKey::Move(1.0)),
-            KeyCode::Enter => Some(TimelineKey::Save),
-            KeyCode::Esc | KeyCode::Char('q') => Some(TimelineKey::Cancel),
-            _ => None,
-        };
-        if let Some(k) = mapped {
-            match ed.key(k) {
-                TimelineOutcome::Stay => {}
-                TimelineOutcome::Cancel => {
-                    g.video_timeline = None;
-                    g.push_block(DisplayBlock::System("[video] timeline unchanged".into()));
-                }
-                TimelineOutcome::Save(moves) => {
-                    let (id, dir) = (ed.id.clone(), ed.dir.clone());
-                    g.video_timeline = None;
-                    let msg = if moves.is_empty() {
-                        "[video] timeline unchanged".to_string()
-                    } else {
-                        match dcode_ai_core::video::render::set_times(&dir, &moves) {
-                            Ok(done) => format!(
-                                "[video] {id}: {} — /video render {id} to see it",
-                                done.join(", ")
-                            ),
-                            Err(e) => format!("[video] couldn't save: {e}"),
-                        }
-                    };
-                    g.push_block(DisplayBlock::System(msg));
-                }
-            }
-            g.touch_transcript();
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Info modal (read-only scrollable popup).
-    if g.info_modal_open {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) | (KeyCode::Char('q'), KeyModifiers::NONE) => {
-                Some(InfoModalKey::Close)
-            }
-            (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
-                Some(InfoModalKey::ScrollUp)
-            }
-            (KeyCode::Down, _) | (KeyCode::Char('j'), KeyModifiers::NONE) => {
-                Some(InfoModalKey::ScrollDown)
-            }
-            (KeyCode::Left, _) | (KeyCode::Char('h'), KeyModifiers::NONE) => {
-                Some(InfoModalKey::ScrollLeft)
-            }
-            (KeyCode::Right, _) | (KeyCode::Char('l'), KeyModifiers::NONE) => {
-                Some(InfoModalKey::ScrollRight)
-            }
-            (KeyCode::Home, _) => Some(InfoModalKey::Home),
-            (KeyCode::End, _) => Some(InfoModalKey::End),
-            _ => None,
-        };
-        if let Some(k) = mapped {
-            g.apply_info_modal_key(k);
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Model picker popup.
-    if g.model_picker_open {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => Some(ModelPickerKey::Cancel),
-            (KeyCode::Up, _) => Some(ModelPickerKey::Up),
-            (KeyCode::Down, _) => Some(ModelPickerKey::Down),
-            (KeyCode::Enter, _) => Some(ModelPickerKey::Accept),
-            (KeyCode::Backspace, _) => Some(ModelPickerKey::Backspace),
-            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                Some(ModelPickerKey::Char(c))
-            }
-            _ => None,
-        };
-        if let Some(k) = mapped
-            && let Some(action) = g.apply_model_picker_key(k)
-        {
-            match action {
-                ModelPickerAction::SwitchProvider(p) => {
-                    let _ = cmd_tx.send(TuiCmd::ApplyModelProvider(p));
-                }
-                ModelPickerAction::ApplyModel(m) => {
-                    let _ = cmd_tx.send(TuiCmd::ApplyModel(m));
-                }
-            }
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Connect provider (OpenCode-style `/connect`).
-    if g.connect_modal_open {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => Some(ConnectModalKey::Cancel),
-            (KeyCode::Up, _) => Some(ConnectModalKey::Up),
-            (KeyCode::Down, _) => Some(ConnectModalKey::Down),
-            (KeyCode::Enter, _) => Some(ConnectModalKey::Accept),
-            (KeyCode::Backspace, _) => Some(ConnectModalKey::Backspace),
-            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                Some(ConnectModalKey::Char(c))
-            }
-            _ => None,
-        };
-        if let Some(k) = mapped
-            && let Some(action) = g.apply_connect_modal_key(k)
-        {
-            match action {
-                ConnectAction::OAuthLogin(slug) => {
-                    let store = AuthStore::load().unwrap_or_default();
-                    if oauth_logged_in_for_slug(&store, slug) {
-                        if let Some(cmd) = oauth_switch_command_for_slug(slug) {
-                            let _ = cmd_tx.send(TuiCmd::Submit(cmd.to_string()));
-                        } else {
-                            let _ = cmd_tx.send(TuiCmd::Submit(format!("/login {slug}")));
-                        }
-                    } else {
-                        let _ = cmd_tx.send(TuiCmd::Submit(format!("/login {slug}")));
-                    }
-                }
-            }
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Provider picker (settings).
-    if g.provider_picker_open {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => Some(ProviderPickerKey::Cancel),
-            (KeyCode::Up, _) => Some(ProviderPickerKey::Up),
-            (KeyCode::Down, _) => Some(ProviderPickerKey::Down),
-            (KeyCode::Enter, _) => Some(ProviderPickerKey::Accept),
-            _ => None,
-        };
-        if let Some(k) = mapped {
-            match g.apply_provider_picker_key(k) {
-                Some(ProviderPickerOutcome::Apply(p)) => {
-                    let _ = cmd_tx.send(TuiCmd::ApplyDefaultProvider(p));
-                }
-                None => {}
-            }
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Project picker keyboard handling.
-    if g.project_picker_open {
-        use crate::tui::state::ProjectPickerKey;
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => Some(ProjectPickerKey::Cancel),
-            (KeyCode::Up, _) => Some(ProjectPickerKey::Up),
-            (KeyCode::Down, _) => Some(ProjectPickerKey::Down),
-            (KeyCode::Enter, _) => Some(ProjectPickerKey::Accept),
-            (KeyCode::Delete, _) | (KeyCode::Backspace, KeyModifiers::CONTROL) => {
-                Some(ProjectPickerKey::Remove)
-            }
-            _ => None,
-        };
-        if let Some(k) = mapped
-            && let Some(idx) = g.apply_project_picker_key(k)
-        {
-            let _ = cmd_tx.send(TuiCmd::SwitchProject(idx));
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Branch picker keyboard handling.
-    if g.branch_picker_open {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => Some(BranchPickerKey::Cancel),
-            (KeyCode::Up, _) => Some(BranchPickerKey::Up),
-            (KeyCode::Down, _) => Some(BranchPickerKey::Down),
-            (KeyCode::Enter, _) => Some(BranchPickerKey::Accept),
-            (KeyCode::Backspace, _) => Some(BranchPickerKey::Backspace),
-            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                Some(BranchPickerKey::Char(c))
-            }
-            _ => None,
-        };
-        if let Some(k) = mapped
-            && let Some(cmd) = g.apply_branch_picker_key(k)
-        {
-            let _ = cmd_tx.send(cmd);
-        }
-        return KeyFlow::Continue;
+    match modal {
+        Some(Modal::AnthropicOauth) => return prompts::anthropic_oauth(key, g, cmd_tx),
+        Some(Modal::CommandPalette) => return prompts::command_palette(key, g, cmd_tx),
+        Some(Modal::VideoTimeline) => return prompts::video_timeline(key, g),
+        Some(Modal::Info) => return pickers::info(key, g),
+        Some(Modal::ModelPicker) => return pickers::model_picker(key, g, cmd_tx),
+        Some(Modal::Connect) => return pickers::connect(key, g, cmd_tx),
+        Some(Modal::ProjectPicker) => return pickers::project_picker(key, g, cmd_tx),
+        Some(Modal::BranchPicker) => return pickers::branch_picker(key, g, cmd_tx),
+        Some(Modal::PermissionPicker) => return pickers::permission_picker(key, g, cmd_tx),
+        Some(Modal::ThemePicker) => return pickers::theme_picker(key, g, cmd_tx),
+        Some(Modal::AgentPicker) => return pickers::agent_picker(key, g, cmd_tx),
+        Some(Modal::Backtrack) => return prompts::backtrack(key, g, cmd_tx),
+        Some(Modal::PlanExit) => return prompts::plan_exit(key, g, cmd_tx),
+        Some(Modal::Rewind) => return prompts::rewind(key, g, cmd_tx),
+        Some(Modal::Pins) => return pickers::pins(key, g),
+        Some(Modal::SessionPicker) => return pickers::session_picker(key, g, cmd_tx),
+        Some(Modal::Find) => return find::find(key, g, cmd_tx),
+        Some(Modal::HistorySearch) => return find::history_search(key, g, composer_history),
+        _ => {}
     }
 
     // The `/btw` answer panel: Esc/Enter/Space close it, ↑↓ scroll; any
     // other key closes it and goes on to the composer.
-    if !g.side_pane_open()
+    if is(Modal::Btw)
         && let Some(view) = g.btw.as_mut()
     {
         let consumed = match key.code {
@@ -795,7 +537,7 @@ pub(super) fn handle_key_event(
 
     // A decision prompt (sub-agent merge, memory tidy) owns the keys while
     // the composer is empty; typing a message dismisses nothing.
-    if g.input_buffer.is_empty()
+    if is(Modal::Choice)
         && let Some(prompt) = g.active_choice_mut()
     {
         use crate::tui::choice::{ChoiceKey, ChoiceOutcome};
@@ -832,7 +574,7 @@ pub(super) fn handle_key_event(
     }
 
     // Question modal keyboard handling.
-    if g.question_modal_open {
+    if is(Modal::Question) {
         // The startup "approve all tools?" popup: Esc (or just starting to
         // type) keeps the default approval flow. Typed keys then go to the
         // composer, so a first message is never swallowed by the popup.
@@ -901,240 +643,9 @@ pub(super) fn handle_key_event(
         }
     }
 
-    // Permission picker keyboard handling.
-    if g.permission_picker_open {
-        const PERM_COUNT: usize = 5;
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => {
-                g.close_permission_picker();
-            }
-            (KeyCode::Up, _) => {
-                g.permission_picker_index = g.permission_picker_index.saturating_sub(1);
-            }
-            (KeyCode::Down, _) => {
-                g.permission_picker_index = (g.permission_picker_index + 1).min(PERM_COUNT - 1);
-            }
-            (KeyCode::Enter, _) => {
-                let idx = g.permission_picker_index;
-                g.close_permission_picker();
-                let _ = cmd_tx.send(TuiCmd::ApplyPermission(idx));
-            }
-            _ => {}
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Theme picker keyboard handling.
-    if g.theme_picker_open {
-        let count = g.theme_picker_entries.len();
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => {
-                // Undo the live preview.
-                if let Some(original) = g.theme_picker_original.take() {
-                    theme::set_by_name(Some(&original));
-                }
-                g.close_theme_picker();
-                g.touch_transcript();
-            }
-            (KeyCode::Char(c @ '1'..='9'), _) => {
-                let idx = (c as usize) - ('1' as usize);
-                if let Some(n) = g.theme_picker_entries.get(idx).cloned() {
-                    g.theme_picker_original = None;
-                    g.close_theme_picker();
-                    theme::set_by_name(Some(&n));
-                    g.touch_transcript();
-                    let _ = cmd_tx.send(TuiCmd::ApplyTheme(n));
-                }
-            }
-            (KeyCode::Up, _) => {
-                if count > 0 {
-                    g.theme_picker_index = g.theme_picker_index.saturating_sub(1);
-                    // Live preview: apply selected theme immediately.
-                    if let Some(name) = g.theme_picker_entries.get(g.theme_picker_index) {
-                        theme::set_by_name(Some(name));
-                    }
-                    g.touch_transcript();
-                }
-            }
-            (KeyCode::Down, _) => {
-                if count > 0 {
-                    g.theme_picker_index = (g.theme_picker_index + 1).min(count - 1);
-                    if let Some(name) = g.theme_picker_entries.get(g.theme_picker_index) {
-                        theme::set_by_name(Some(name));
-                    }
-                    g.touch_transcript();
-                }
-            }
-            (KeyCode::Enter, _) => {
-                let name = g.theme_picker_entries.get(g.theme_picker_index).cloned();
-                g.theme_picker_original = None;
-                g.close_theme_picker();
-                if let Some(n) = name {
-                    let _ = cmd_tx.send(TuiCmd::ApplyTheme(n));
-                }
-            }
-            _ => {}
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Agent profile picker keyboard handling.
-    if g.agent_picker_open {
-        const AGENT_COUNT: usize = 5;
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => {
-                g.close_agent_picker();
-            }
-            (KeyCode::Up, _) => {
-                g.agent_picker_index = g.agent_picker_index.saturating_sub(1);
-            }
-            (KeyCode::Down, _) => {
-                g.agent_picker_index = (g.agent_picker_index + 1).min(AGENT_COUNT - 1);
-            }
-            (KeyCode::Enter, _) => {
-                let idx = g.agent_picker_index;
-                g.close_agent_picker();
-                let _ = cmd_tx.send(TuiCmd::SwitchAgent(idx));
-            }
-            _ => {}
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Backtrack picker keyboard handling (Esc while idle).
-    if g.backtrack_open {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => Some(BacktrackKey::Cancel),
-            (KeyCode::Up, _) => Some(BacktrackKey::Up),
-            (KeyCode::Down, _) => Some(BacktrackKey::Down),
-            (KeyCode::Enter, _) => Some(BacktrackKey::Accept),
-            _ => None,
-        };
-        if let Some(k) = mapped {
-            g.apply_backtrack_key(k);
-            // The scope step opened: ask which files would come back.
-            if let Some(p) = &g.rewind_pending
-                && p.preview.is_none()
-            {
-                let _ = cmd_tx.send(TuiCmd::RewindPreview {
-                    user_index_from_end: p.user_index_from_end,
-                    text: p.text.clone(),
-                });
-            }
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Plan → build prompt: 1 auto-accept edits · 2 approve edits · 3 keep planning.
-    if let Some(index) = g.plan_exit_index {
-        let pick = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => Some(2),
-            (KeyCode::Up, _) => {
-                g.plan_exit_index = Some(index.saturating_sub(1));
-                None
-            }
-            (KeyCode::Down, _) => {
-                g.plan_exit_index = Some((index + 1).min(2));
-                None
-            }
-            (KeyCode::Enter, _) => Some(index),
-            (KeyCode::Char(c @ '1'..='3'), _) => Some((c as usize) - ('1' as usize)),
-            _ => None,
-        };
-        if let Some(pick) = pick {
-            g.plan_exit_index = None;
-            if pick < 2 {
-                let _ = cmd_tx.send(TuiCmd::ExitPlan {
-                    accept_edits: pick == 0,
-                });
-            }
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Rewind scope step: 1 code+conversation · 2 conversation · 3 code.
-    if g.rewind_pending.is_some() {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => Some(BacktrackKey::Cancel),
-            (KeyCode::Up, _) => Some(BacktrackKey::Up),
-            (KeyCode::Down, _) => Some(BacktrackKey::Down),
-            (KeyCode::Enter, _) => Some(BacktrackKey::Accept),
-            (KeyCode::Char(c @ '1'..='3'), _) => {
-                if let Some(p) = g.rewind_pending.as_mut() {
-                    p.index = (c as usize) - ('1' as usize);
-                }
-                Some(BacktrackKey::Accept)
-            }
-            _ => None,
-        };
-        if let Some(k) = mapped
-            && let Some(rewind) = g.apply_rewind_scope_key(k)
-        {
-            let _ = cmd_tx.send(TuiCmd::Backtrack {
-                user_index_from_end: rewind.user_index_from_end,
-                text: rewind.text,
-                scope: rewind.scope,
-            });
-        }
-        return KeyFlow::Continue;
-    }
-
-    // Session picker keyboard handling.
-    if g.session_picker_open {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) => Some(SessionPickerKey::Cancel),
-            (KeyCode::Up, _) => Some(SessionPickerKey::Up),
-            (KeyCode::Down, _) => Some(SessionPickerKey::Down),
-            (KeyCode::Enter, _) => Some(SessionPickerKey::Accept),
-            (KeyCode::Backspace, _) => Some(SessionPickerKey::Backspace),
-            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                Some(SessionPickerKey::Char(c))
-            }
-            _ => None,
-        };
-        if let Some(k) = mapped
-            && let Some(id) = g.apply_session_picker_key(k)
-        {
-            let _ = cmd_tx.send(TuiCmd::ResumeSession(id));
-        }
-        return KeyFlow::Continue;
-    }
-
-    if g.pins_modal_open {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) | (KeyCode::Char('o'), KeyModifiers::CONTROL) => {
-                Some(PinsModalKey::Close)
-            }
-            (KeyCode::Up, _) => Some(PinsModalKey::Up),
-            (KeyCode::Down, _) => Some(PinsModalKey::Down),
-            (KeyCode::Backspace, _) => Some(PinsModalKey::Delete),
-            (KeyCode::Enter, _) => Some(PinsModalKey::Accept),
-            (KeyCode::F(6), _) => Some(PinsModalKey::Copy),
-            _ => None,
-        };
-        if let Some(k) = mapped
-            && g.apply_pins_modal_key(k)
-        {
-            // Copy requested: clipboard write + status line stay in the loop.
-            let msg = if let Some(note) = g.pinned_notes.get(g.pins_modal_index) {
-                match copy_to_clipboard(&note.body) {
-                    Ok(_) => "Copied pinned note".to_string(),
-                    Err(e) => format!("Clipboard copy failed: {e}"),
-                }
-            } else {
-                "No pinned note selected".to_string()
-            };
-            g.push_block(DisplayBlock::System(msg));
-            g.touch_transcript();
-            g.transcript_follow_tail = true;
-            g.notification_count = 0;
-        }
-        return KeyFlow::Continue;
-    }
-
     // Typing while the agents panel has focus goes back to the composer
     // (`x` stays the panel's stop key).
-    if g.subagent_modal_open
+    if is(Modal::SubAgents)
         && matches!(key.code, KeyCode::Char(c) if c != 'x')
         && !key
             .modifiers
@@ -1143,7 +654,8 @@ pub(super) fn handle_key_event(
         g.close_subagent_modal();
     }
 
-    if g.subagent_modal_open {
+    // The block above may have just closed it.
+    if is(Modal::SubAgents) && g.subagent_modal_open {
         match (key.code, key.modifiers) {
             (KeyCode::Esc, _) | (KeyCode::Char('g'), KeyModifiers::CONTROL) => {
                 g.close_subagent_modal();
@@ -1193,60 +705,6 @@ pub(super) fn handle_key_event(
                 }
             }
             _ => {}
-        }
-        return KeyFlow::Continue;
-    }
-
-    if g.transcript_search_open {
-        match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) | (KeyCode::Char('f'), KeyModifiers::CONTROL) => {
-                g.close_transcript_search();
-            }
-            (KeyCode::Backspace, _) => {
-                g.transcript_search_query.pop();
-                g.transcript_search_index = 0;
-            }
-            (KeyCode::Up, _) | (KeyCode::BackTab, _) => {
-                let matches = g.transcript_matches();
-                if !matches.is_empty() {
-                    if g.transcript_search_index == 0 {
-                        g.transcript_search_index = matches.len().saturating_sub(1);
-                    } else {
-                        g.transcript_search_index = g.transcript_search_index.saturating_sub(1);
-                    }
-                }
-            }
-            (KeyCode::Down, _) | (KeyCode::Enter, _) | (KeyCode::Tab, _) => {
-                let matches = g.transcript_matches();
-                if !matches.is_empty() {
-                    g.transcript_search_index = (g.transcript_search_index + 1) % matches.len();
-                }
-            }
-            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                g.transcript_search_query.push(c);
-                g.transcript_search_index = 0;
-            }
-            _ => {}
-        }
-        return KeyFlow::Continue;
-    }
-
-    if g.composer_history_search_open {
-        let mapped = match (key.code, key.modifiers) {
-            (KeyCode::Esc, _) | (KeyCode::Char('r'), KeyModifiers::CONTROL) => {
-                Some(HistorySearchKey::Cancel)
-            }
-            (KeyCode::Backspace, _) => Some(HistorySearchKey::Backspace),
-            (KeyCode::Up, _) => Some(HistorySearchKey::Up),
-            (KeyCode::Down, _) => Some(HistorySearchKey::Down),
-            (KeyCode::Enter, _) => Some(HistorySearchKey::Accept),
-            (KeyCode::Char(c), KeyModifiers::NONE | KeyModifiers::SHIFT) => {
-                Some(HistorySearchKey::Char(c))
-            }
-            _ => None,
-        };
-        if let Some(k) = mapped {
-            g.apply_history_search_key(k, composer_history);
         }
         return KeyFlow::Continue;
     }
@@ -1310,6 +768,8 @@ pub(super) fn handle_key_event(
             KeyCode::Char('p') | KeyCode::Char('P') => {
                 let _ = cmd_tx.send(TuiCmd::OpenProjectPicker);
             }
+            // The replies you pinned with Ctrl+K.
+            KeyCode::Char('k') | KeyCode::Char('K') => g.open_pins_modal(),
             KeyCode::Char('v') | KeyCode::Char('V') => {
                 g.transcript_overlay_open = true;
                 g.transcript_overlay_scroll = usize::MAX; // start at bottom
@@ -1533,7 +993,7 @@ pub(super) fn handle_key_event(
                         if g.pinned_notes.len() > 20 {
                             g.pinned_notes.pop();
                         }
-                        "Pinned latest message".to_string()
+                        "Pinned latest message — Ctrl+X K lists your pins".to_string()
                     } else {
                         "Latest message is already pinned".to_string()
                     }
@@ -1553,6 +1013,8 @@ pub(super) fn handle_key_event(
             g.composer_history_search_open = true;
             g.composer_history_search_query.clear();
             g.composer_history_search_index = 0;
+            // What the box lists (the history itself lives in the loop).
+            g.composer_history_search_items = composer_history.clone();
         }
         (KeyCode::Char('b'), KeyModifiers::CONTROL) => {
             // Claude Code: Ctrl+B moves a running shell command to the
@@ -2128,6 +1590,8 @@ pub(super) fn handle_key_event(
             if let Err(e) = stage_pasted_image_paths(g, &expanded, false) {
                 g.push_error(format!("[image] {e}"));
             }
+            // A new message ends the `Ctrl+F` highlight.
+            g.transcript_find = None;
             let _ = cmd_tx.send(TuiCmd::Submit(expanded));
         }
         (KeyCode::Char('j'), KeyModifiers::CONTROL) => {

@@ -54,7 +54,7 @@ pub async fn refresh_remote(force: bool) -> Result<Option<usize>, String> {
     if fresh && !force {
         return Ok(None);
     }
-    let client = reqwest::Client::builder()
+    let client = dcode_ai_core::http::builder()
         .timeout(std::time::Duration::from_secs(if force { 20 } else { 4 }))
         .build()
         .map_err(|e| e.to_string())?;

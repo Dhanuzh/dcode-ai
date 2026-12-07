@@ -821,7 +821,7 @@ struct HttpMcpClient {
 
 impl HttpMcpClient {
     fn connect(url: &str, server: &McpServerConfig) -> Result<Self, String> {
-        let client = reqwest::Client::builder().build().map_err(|err| {
+        let client = crate::http::builder().build().map_err(|err| {
             format!(
                 "failed to build HTTP client for MCP `{}`: {err}",
                 server.name
@@ -863,7 +863,7 @@ impl HttpMcpClient {
         let Some(mine) = self.oauth.clone() else {
             return false;
         };
-        let now = chrono::Utc::now().timestamp();
+        let now = jiff::Timestamp::now().as_second();
         // Servers rotate refresh tokens: when another session already
         // refreshed, use its tokens instead of spending our stale one.
         let stored = self.stored_login();
@@ -914,7 +914,7 @@ impl HttpMcpClient {
         if self
             .oauth
             .as_ref()
-            .is_some_and(|l| l.is_expired(chrono::Utc::now().timestamp()))
+            .is_some_and(|l| l.is_expired(jiff::Timestamp::now().as_second()))
         {
             self.refresh_login().await;
         }

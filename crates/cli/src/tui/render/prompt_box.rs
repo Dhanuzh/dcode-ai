@@ -25,7 +25,7 @@ use crate::tool_ui;
 use crate::tui::render::modals::approval_hunk_lines;
 use crate::tui::render::tool_detail::{approval_diff_preview, tool_input_path, tool_input_preview};
 use crate::tui::render_helpers::{truncate_chars, wrap_text};
-use crate::tui::state::{ApprovalRequest, QuestionRows, RewindScope, TuiSessionState};
+use crate::tui::state::{ApprovalRequest, Modal, QuestionRows, RewindScope, TuiSessionState};
 use crate::tui::theme;
 use dcode_ai_common::event::InteractiveQuestionPayload;
 
@@ -47,27 +47,33 @@ pub(crate) struct PromptBox {
 }
 
 /// The prompt that currently owns the composer area, if any.
+/// Only the popup that owns the keys (`TuiSessionState::active_modal`) is
+/// drawn, so what is on screen is always what the keys go to.
 pub(crate) fn active_prompt_box(g: &TuiSessionState, inner_w: usize) -> Option<PromptBox> {
-    if let Some(req) = &g.active_approval {
+    let modal = g.active_modal();
+    let is = |m: Modal| modal == Some(m);
+    if is(Modal::Approval)
+        && let Some(req) = &g.active_approval
+    {
         return Some(approval_box(g, req, inner_w));
     }
-    if g.question_modal_open
+    if is(Modal::Question)
         && let Some(q) = &g.active_question
     {
         return Some(question_box(g, q, inner_w));
     }
-    if let Some(v) = &g.btw
-        && !g.side_pane_open()
+    if is(Modal::Btw)
+        && let Some(v) = &g.btw
     {
         return Some(btw_box(v, inner_w));
     }
-    if g.theme_picker_open {
+    if is(Modal::ThemePicker) {
         return Some(theme_box(g, inner_w));
     }
-    if g.transcript_search_open {
+    if is(Modal::Find) {
         return Some(find_box(g, inner_w));
     }
-    if g.input_buffer.is_empty()
+    if is(Modal::Choice)
         && let Some(c) = g.active_choice()
     {
         let mut lines: Vec<Line<'static>> = c
@@ -104,7 +110,9 @@ pub(crate) fn active_prompt_box(g: &TuiSessionState, inner_w: usize) -> Option<P
             keep_tail: 0,
         });
     }
-    if let Some(pending) = &g.rewind_pending {
+    if is(Modal::Rewind)
+        && let Some(pending) = &g.rewind_pending
+    {
         let mut lines = vec![
             muted("Restore the code and/or conversation to before:"),
             Line::from(Span::styled(
@@ -152,7 +160,7 @@ pub(crate) fn active_prompt_box(g: &TuiSessionState, inner_w: usize) -> Option<P
             keep_tail: 0,
         });
     }
-    if g.backtrack_open {
+    if is(Modal::Backtrack) {
         let labels = g.backtrack_labels();
         let mut lines = vec![
             muted("Pick a message to rewind to (newest first):"),
@@ -182,7 +190,17 @@ pub(crate) fn active_prompt_box(g: &TuiSessionState, inner_w: usize) -> Option<P
             keep_tail: 0,
         });
     }
-    if let Some(index) = g.plan_exit_index {
+    match modal {
+        Some(Modal::HistorySearch) => return Some(history_box(g, inner_w)),
+        Some(Modal::Pins) => return Some(pins_box(g, inner_w)),
+        Some(Modal::BranchPicker) => return Some(branch_box(g, inner_w)),
+        Some(Modal::PermissionPicker) => return Some(permission_box(g, inner_w)),
+        Some(Modal::AnthropicOauth) => return Some(oauth_box(g, inner_w)),
+        _ => {}
+    }
+    if is(Modal::PlanExit)
+        && let Some(index) = g.plan_exit_index
+    {
         let mut lines = vec![
             muted("dcode-ai has finished planning. Start coding?"),
             Line::default(),
@@ -626,6 +644,191 @@ pub(crate) fn render_prompt_box(frame: &mut ratatui::Frame<'_>, area: Rect, pb: 
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
 }
 
+/// The `Ctrl+F` box shows results from this line on (query, blank line).
+pub(crate) const FIND_FIRST_RESULT_LINE: u16 = 2;
+
+/// The `Ctrl+F` results shown with `sel` selected of `n`: (first, count).
+pub(crate) fn find_window(sel: usize, n: usize) -> (usize, usize) {
+    const VISIBLE: usize = 7;
+    let start = sel
+        .saturating_sub(VISIBLE / 2)
+        .min(n.saturating_sub(VISIBLE));
+    (start, VISIBLE.min(n - start))
+}
+
+/// The permission picker's rows, in `permission_mode_from_index` order.
+pub(crate) const PERMISSION_LABELS: [&str; 6] = [
+    "Ask — ask before edits and commands",
+    "Plan — read-only, plan first",
+    "Accept edits — edit files without asking, ask for commands",
+    "Don't ask — run only what's allowed, refuse the rest",
+    "Bypass — never ask (dangerous)",
+    "Auto — run ordinary work, ask for risky actions",
+];
+
+/// A window of `rows` around `sel` that fits `visible` lines.
+fn window(len: usize, sel: usize, visible: usize) -> std::ops::Range<usize> {
+    let start = sel
+        .saturating_sub(visible / 2)
+        .min(len.saturating_sub(visible));
+    start..(start + visible).min(len)
+}
+
+/// `Ctrl+R`: search the prompts you sent.
+fn history_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
+    let matches = g.history_search_matches(&g.composer_history_search_items);
+    let sel = g
+        .composer_history_search_index
+        .min(matches.len().saturating_sub(1));
+    let mut lines = vec![Line::from(vec![
+        Span::styled("/ ", Style::default().fg(theme::accent())),
+        Span::styled(
+            format!("{}▏", g.composer_history_search_query),
+            Style::default()
+                .fg(theme::text())
+                .add_modifier(Modifier::BOLD),
+        ),
+    ])];
+    lines.push(Line::default());
+    if matches.is_empty() {
+        lines.push(muted(if g.composer_history_search_items.is_empty() {
+            "no prompts sent yet"
+        } else {
+            "no matches"
+        }));
+    }
+    for i in window(matches.len(), sel, 8) {
+        lines.push(option_line(i == sel, &one_line(&matches[i]), inner_w));
+    }
+    lines.push(Line::default());
+    lines.push(muted("type to search · ↑↓ select · Enter use · Esc close"));
+    PromptBox {
+        title: "Prompt history".into(),
+        color: theme::accent(),
+        lines,
+        keep_tail: 0,
+    }
+}
+
+/// `Ctrl+X K`: the replies you pinned with `Ctrl+K`.
+fn pins_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
+    let n = g.pinned_notes.len();
+    let sel = g.pins_modal_index.min(n.saturating_sub(1));
+    let mut lines = Vec::new();
+    if n == 0 {
+        lines.push(muted("nothing pinned yet — Ctrl+K pins the latest reply"));
+    }
+    for i in window(n, sel, 8) {
+        lines.push(option_line(
+            i == sel,
+            &one_line(&g.pinned_notes[i].body),
+            inner_w,
+        ));
+    }
+    lines.push(Line::default());
+    lines.push(muted(
+        "↑↓ select · Enter put in the prompt · F6 copy · Backspace remove · Esc close",
+    ));
+    PromptBox {
+        title: "Pinned".into(),
+        color: theme::accent(),
+        lines,
+        keep_tail: 0,
+    }
+}
+
+/// `/branch`: type to filter, Enter switches.
+fn branch_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
+    let shown = crate::tui::branch_picker::filtered_branch_indices(
+        &g.branch_picker_branches,
+        &g.branch_picker_query,
+    );
+    let sel = g.branch_picker_index.min(shown.len().saturating_sub(1));
+    let mut lines = vec![Line::from(vec![
+        Span::styled("/ ", Style::default().fg(theme::accent())),
+        Span::styled(
+            format!("{}▏", g.branch_picker_query),
+            Style::default()
+                .fg(theme::text())
+                .add_modifier(Modifier::BOLD),
+        ),
+    ])];
+    lines.push(Line::default());
+    if shown.is_empty() {
+        lines.push(muted("no matching branch"));
+    }
+    for i in window(shown.len(), sel, 8) {
+        let name = &g.branch_picker_branches[shown[i]];
+        lines.push(option_line(i == sel, name, inner_w));
+    }
+    lines.push(Line::default());
+    lines.push(muted(
+        "type to filter · ↑↓ select · Enter switch · Esc cancel",
+    ));
+    PromptBox {
+        title: "Branch".into(),
+        color: theme::accent(),
+        lines,
+        keep_tail: 0,
+    }
+}
+
+fn permission_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
+    let labels: Vec<String> = PERMISSION_LABELS.iter().map(|s| s.to_string()).collect();
+    let mut lines = vec![
+        muted("What may dcode-ai do without asking?"),
+        Line::default(),
+    ];
+    lines.extend(numbered_options(
+        &labels,
+        g.permission_picker_index.min(labels.len() - 1),
+        inner_w,
+    ));
+    lines.push(Line::default());
+    lines.push(muted("↑↓ select · Enter choose · Esc cancel"));
+    PromptBox {
+        title: "Permissions".into(),
+        color: theme::accent(),
+        lines,
+        keep_tail: 0,
+    }
+}
+
+/// Console sign-in: open the link, paste the code it shows.
+fn oauth_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
+    let mut lines = vec![muted(
+        "Open this link, sign in, then paste the code it shows:",
+    )];
+    for part in wrap_text(&g.anthropic_oauth_url, inner_w.saturating_sub(2).max(10)) {
+        lines.push(Line::from(Span::styled(
+            part,
+            Style::default().fg(theme::accent()),
+        )));
+    }
+    lines.push(Line::default());
+    // The code is a secret: show only that something was pasted.
+    let typed = g.anthropic_oauth_code_input.chars().count();
+    lines.push(Line::from(vec![
+        Span::styled("> ", Style::default().fg(theme::accent())),
+        Span::styled(
+            if typed == 0 {
+                "▏".to_string()
+            } else {
+                format!("{}▏ ({typed} characters)", "•".repeat(typed.min(24)))
+            },
+            Style::default().fg(theme::text()),
+        ),
+    ]));
+    lines.push(Line::default());
+    lines.push(muted("Ctrl+V paste · Enter sign in · Esc cancel"));
+    PromptBox {
+        title: "Sign in to Claude".into(),
+        color: theme::accent(),
+        lines,
+        keep_tail: 0,
+    }
+}
+
 /// `Ctrl+F`: the query, how many matches, and the matching lines around the
 /// selected one, the match highlighted.
 fn find_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
@@ -655,12 +858,10 @@ fn find_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
         Span::styled(format!("   {count}"), Style::default().fg(theme::muted())),
     ])];
     lines.push(Line::default());
-    const VISIBLE: usize = 7;
-    let start = sel
-        .saturating_sub(VISIBLE / 2)
-        .min(n.saturating_sub(VISIBLE));
+    let (start, shown) = find_window(sel, n);
     let needle = query.trim().to_lowercase();
-    for (i, (who, text)) in matches.iter().enumerate().skip(start).take(VISIBLE) {
+    for (i, m) in matches.iter().enumerate().skip(start).take(shown) {
+        let (who, text) = (m.who, &m.text);
         let mark = if i == sel { "❯ " } else { "  " };
         let room = inner_w.saturating_sub(who.len() + 6);
         // Keep the match in view on long lines.
@@ -674,7 +875,7 @@ fn find_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
         let shown: String = if skip > 0 {
             format!("…{}", &text[skip..])
         } else {
-            text.clone()
+            text.to_string()
         };
         let shown = truncate_chars(&shown, room);
         let mut spans = vec![
@@ -708,7 +909,11 @@ fn find_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
         lines.push(Line::from(spans));
     }
     lines.push(Line::default());
-    lines.push(muted("Enter / ↓ next · ↑ previous · Esc close"));
+    lines.push(muted(if n == 0 && !query.trim().is_empty() {
+        "Ctrl+S search past sessions · Esc close"
+    } else {
+        "Enter go to · ↓ / ↑ next / previous · Ctrl+S past sessions · Esc close"
+    }));
     PromptBox {
         title: "Find in conversation".into(),
         color: theme::accent(),

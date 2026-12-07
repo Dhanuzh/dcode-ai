@@ -31,6 +31,8 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
     // dashboard); start from a blank one so nothing shows through.
     term.clear()?;
 
+    // `/`: the search being typed (live), until Enter keeps it or Esc drops it.
+    let mut typing: Option<String> = None;
     let res: anyhow::Result<()> = (|| {
         loop {
             let size = term.size()?;
@@ -38,7 +40,7 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
             let view_h = size.height.saturating_sub(2).max(1) as usize;
 
             // Render all blocks at the current width (reflows on resize).
-            let (mut lines, raw, msg_count) = {
+            let (mut lines, raw, msg_count, find) = {
                 let g = state.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
                 if !g.transcript_overlay_open {
                     return Ok(());
@@ -55,30 +57,64 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                         })
                         .collect();
                 }
-                (ls, g.transcript_overlay_raw, n)
+                (ls, g.transcript_overlay_raw, n, g.transcript_find.clone())
             };
 
             let total = lines.len();
             let max_scroll = total.saturating_sub(view_h);
             // Where each prompt you typed starts (`> …`), for [ and ].
             let prompts = prompt_rows(&lines);
+            // The query on screen: the one being typed, else the kept one
+            // (`/` or a `Ctrl+F` jump), for the highlight and n / N.
+            let find = match typing.as_deref().map(str::to_lowercase) {
+                Some(q) if !q.trim().is_empty() => Some(q),
+                Some(_) => None,
+                None => find,
+            };
+            let hits = find
+                .as_deref()
+                .map(|f| match_rows(&lines, f))
+                .unwrap_or_default();
             let scroll = {
                 let mut g = state.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-                // A `?` search pick: start at that message.
+                // A `?` search pick or a `Ctrl+F` jump: start at that message,
+                // on the row of the chosen match when there is one.
                 if let Some(b) = g.transcript_jump.take() {
-                    let n = b.min(g.blocks.len());
-                    g.transcript_overlay_scroll =
-                        crate::tui::transcript::render_blocks_range(&g, 0, n, width).len();
+                    let b = b.min(g.blocks.len());
+                    let from = crate::tui::transcript::render_blocks_range(&g, 0, b, width).len();
+                    let to = crate::tui::transcript::render_blocks_range(
+                        &g,
+                        0,
+                        (b + 1).min(g.blocks.len()),
+                        width,
+                    )
+                    .len();
+                    let nth = std::mem::take(&mut g.transcript_jump_nth);
+                    let in_block: Vec<usize> = hits
+                        .iter()
+                        .copied()
+                        .filter(|r| (from..to).contains(r))
+                        .collect();
+                    g.transcript_overlay_scroll = match in_block.get(nth).or(in_block.first()) {
+                        // Leave a little context above the match.
+                        Some(&row) => row.saturating_sub(view_h / 3),
+                        None => from,
+                    };
                 }
                 g.transcript_overlay_scroll = g.transcript_overlay_scroll.min(max_scroll);
                 g.transcript_overlay_scroll
             };
             let end = (scroll + view_h).min(total);
-            let visible: Vec<Line> = if scroll < end {
+            let mut visible: Vec<Line> = if scroll < end {
                 lines.drain(scroll..end).collect()
             } else {
                 Vec::new()
             };
+            if let Some(f) = find.as_deref() {
+                for l in &mut visible {
+                    highlight(l, f);
+                }
+            }
 
             term.draw(|frame| {
                 let area = frame.area();
@@ -122,16 +158,45 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
 
                 // Footer with keybinds + scroll position.
                 let pct = (scroll * 100).checked_div(max_scroll).unwrap_or(100).min(100);
-                let footer = Line::from(vec![
-                    Span::styled(
-                        " ↑↓/PgUp/PgDn scroll · [ ] prev/next prompt · g/G top/bottom · t thinking · o tools · r raw · q close ",
-                        Style::default().fg(theme::muted()),
-                    ),
-                    Span::styled(
-                        format!("  {pct}%"),
-                        Style::default().fg(theme::muted()),
-                    ),
-                ]);
+                let keys = if find.is_some() {
+                    " ↑↓/PgUp/PgDn scroll · / search · n/N next/prev match · [ ] prev/next prompt · g/G top/bottom · q close "
+                } else {
+                    " ↑↓/PgUp/PgDn scroll · / search · [ ] prev/next prompt · g/G top/bottom · t thinking · o tools · r raw · q close "
+                };
+                let mut spans = vec![Span::styled(keys, Style::default().fg(theme::muted()))];
+                if let Some(q) = typing.as_deref() {
+                    let count = match (q.trim().is_empty(), hits.len()) {
+                        (true, _) => String::new(),
+                        (false, 0) => "   no match".into(),
+                        (false, n) => format!("   {n} rows"),
+                    };
+                    spans = vec![
+                        Span::styled(" /", Style::default().fg(theme::accent())),
+                        Span::styled(
+                            format!("{q}▏"),
+                            Style::default()
+                                .fg(theme::text())
+                                .add_modifier(Modifier::BOLD),
+                        ),
+                        Span::styled(count, Style::default().fg(theme::warn())),
+                        Span::styled(
+                            "   Enter search · Esc cancel",
+                            Style::default().fg(theme::muted()),
+                        ),
+                    ];
+                } else if let Some(f) = find.as_deref() {
+                    let label = if hits.is_empty() {
+                        format!("  “{f}”: no visible match · o expands tools")
+                    } else {
+                        format!("  “{f}”: {} rows", hits.len())
+                    };
+                    spans.push(Span::styled(label, Style::default().fg(theme::warn())));
+                }
+                spans.push(Span::styled(
+                    format!("  {pct}%"),
+                    Style::default().fg(theme::muted()),
+                ));
+                let footer = Line::from(spans);
                 frame.render_widget(
                     Paragraph::new(footer).style(Style::default().bg(theme::surface())),
                     rows[2],
@@ -160,12 +225,53 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                 && !matches!(key.kind, KeyEventKind::Release)
             {
                 let mut g = state.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+                if let Some(q) = typing.as_mut() {
+                    match search_key(q, key.code, key.modifiers) {
+                        SearchKey::Typing => {}
+                        SearchKey::Cancel => typing = None,
+                        SearchKey::Search => {
+                            let q = q.trim().to_lowercase();
+                            typing = None;
+                            if q.is_empty() {
+                                g.transcript_find = None;
+                            } else {
+                                // The first match from the top of the view on,
+                                // else the first one.
+                                let top = g.transcript_overlay_scroll;
+                                if let Some(&row) =
+                                    hits.iter().find(|&&r| r >= top).or(hits.first())
+                                {
+                                    g.transcript_overlay_scroll =
+                                        row.saturating_sub(view_h / 3).min(max_scroll);
+                                }
+                                g.transcript_find = Some(q);
+                            }
+                        }
+                    }
+                    continue;
+                }
                 match (key.code, key.modifiers) {
+                    (KeyCode::Char('/'), _) => typing = Some(String::new()),
                     (KeyCode::Esc, _)
                     | (KeyCode::Char('q'), _)
                     | (KeyCode::Char('c'), KeyModifiers::CONTROL) => {
                         g.transcript_overlay_open = false;
+                        g.transcript_find = None;
                         return Ok(());
+                    }
+                    // Next / previous find match, kept a third down the view.
+                    (KeyCode::Char('n'), KeyModifiers::NONE) => {
+                        let anchor = g.transcript_overlay_scroll + view_h / 3;
+                        if let Some(&row) = hits.iter().find(|&&r| r > anchor) {
+                            g.transcript_overlay_scroll =
+                                row.saturating_sub(view_h / 3).min(max_scroll);
+                        }
+                    }
+                    (KeyCode::Char('N'), _) => {
+                        let anchor = g.transcript_overlay_scroll + view_h / 3;
+                        if let Some(&row) = hits.iter().rev().find(|&&r| r < anchor) {
+                            g.transcript_overlay_scroll = row.saturating_sub(view_h / 3);
+                        }
                     }
                     (KeyCode::Up, _) | (KeyCode::Char('k'), KeyModifiers::NONE) => {
                         g.transcript_overlay_scroll = g.transcript_overlay_scroll.saturating_sub(1);
@@ -217,6 +323,95 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
     res
 }
 
+enum SearchKey {
+    Typing,
+    Search,
+    Cancel,
+}
+
+/// A key on the `/` search line.
+fn search_key(q: &mut String, code: KeyCode, mods: KeyModifiers) -> SearchKey {
+    match code {
+        KeyCode::Enter => SearchKey::Search,
+        KeyCode::Esc => SearchKey::Cancel,
+        KeyCode::Char('c') if mods.contains(KeyModifiers::CONTROL) => SearchKey::Cancel,
+        // Backspace on an empty line leaves search, like less.
+        KeyCode::Backspace if q.is_empty() => SearchKey::Cancel,
+        KeyCode::Backspace => {
+            q.pop();
+            SearchKey::Typing
+        }
+        KeyCode::Char('u') if mods.contains(KeyModifiers::CONTROL) => {
+            q.clear();
+            SearchKey::Typing
+        }
+        KeyCode::Char(c) if !mods.intersects(KeyModifiers::CONTROL | KeyModifiers::ALT) => {
+            q.push(c);
+            SearchKey::Typing
+        }
+        _ => SearchKey::Typing,
+    }
+}
+
+/// Rows whose text holds `needle` (lowercase), case-insensitively.
+pub(crate) fn match_rows(lines: &[Line<'_>], needle: &str) -> Vec<usize> {
+    if needle.is_empty() {
+        return Vec::new();
+    }
+    lines
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| {
+            l.spans
+                .iter()
+                .map(|s| s.content.as_ref())
+                .collect::<String>()
+                .to_lowercase()
+                .contains(needle)
+        })
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Paint every case-insensitive hit of `needle` (lowercase) in `line`. A hit
+/// that straddles two spans is left unpainted.
+pub(crate) fn highlight(line: &mut Line<'static>, needle: &str) {
+    if needle.is_empty() {
+        return;
+    }
+    let hit = Style::default()
+        .fg(theme::bg())
+        .bg(theme::warn())
+        .add_modifier(Modifier::BOLD);
+    let mut out: Vec<Span<'static>> = Vec::with_capacity(line.spans.len());
+    for span in line.spans.drain(..) {
+        let text = span.content.as_ref();
+        let lower = text.to_lowercase();
+        // Lowercasing changed byte offsets (rare scripts): leave it.
+        if lower.len() != text.len() || !lower.contains(needle) {
+            out.push(span);
+            continue;
+        }
+        let mut pos = 0;
+        while let Some(rel) = lower[pos..].find(needle) {
+            let a = pos + rel;
+            let b = a + needle.len();
+            if !text.is_char_boundary(a) || !text.is_char_boundary(b) {
+                break;
+            }
+            if a > pos {
+                out.push(Span::styled(text[pos..a].to_string(), span.style));
+            }
+            out.push(Span::styled(text[a..b].to_string(), span.style.patch(hit)));
+            pos = b;
+        }
+        if pos < text.len() {
+            out.push(Span::styled(text[pos..].to_string(), span.style));
+        }
+    }
+    line.spans = out;
+}
+
 /// Rows where a prompt you typed starts (its first row begins with `> `).
 fn prompt_rows(lines: &[Line<'_>]) -> Vec<usize> {
     lines
@@ -260,5 +455,47 @@ mod tests {
         assert_eq!(prev_prompt(&p, 6), Some(3));
         assert_eq!(prev_prompt(&p, 4), Some(3));
         assert_eq!(prev_prompt(&p, 0), None);
+    }
+
+    #[test]
+    fn the_search_line_types_searches_and_cancels() {
+        let mut q = String::new();
+        let none = KeyModifiers::NONE;
+        for c in "Pars".chars() {
+            assert!(matches!(
+                search_key(&mut q, KeyCode::Char(c), none),
+                SearchKey::Typing
+            ));
+        }
+        assert_eq!(q, "Pars");
+        search_key(&mut q, KeyCode::Backspace, none);
+        assert_eq!(q, "Par");
+        assert!(matches!(
+            search_key(&mut q, KeyCode::Enter, none),
+            SearchKey::Search
+        ));
+        q.clear();
+        assert!(matches!(
+            search_key(&mut q, KeyCode::Backspace, none),
+            SearchKey::Cancel
+        ));
+        assert!(matches!(
+            search_key(&mut q, KeyCode::Esc, none),
+            SearchKey::Cancel
+        ));
+    }
+
+    #[test]
+    fn find_rows_and_highlight_are_case_insensitive() {
+        let lines: Vec<Line> = vec![
+            Line::from("nothing here"),
+            Line::from(vec![Span::raw("> "), Span::raw("Fix the Parser")]),
+            Line::from("parser again"),
+        ];
+        assert_eq!(match_rows(&lines, "parser"), vec![1, 2]);
+        let mut l: Line<'static> = Line::from(vec![Span::raw("> "), Span::raw("Fix the Parser")]);
+        highlight(&mut l, "parser");
+        let parts: Vec<&str> = l.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(parts, vec!["> ", "Fix the ", "Parser"]);
     }
 }

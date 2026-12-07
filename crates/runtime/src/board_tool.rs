@@ -317,7 +317,7 @@ can't be moved to done by you: leave it in review for a person."
                 });
                 changed.push("comment for the ticket (goes at the next sync)".into());
             }
-            card.updated = chrono::Utc::now();
+            card.updated = jiff::Timestamp::now();
             if s(&input, "title").is_some() || s(&input, "description").is_some() {
                 card.edited();
             }

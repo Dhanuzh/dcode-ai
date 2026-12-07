@@ -1041,7 +1041,7 @@ mod tests {
         )
         .to_string();
         let base_url = spawn_sse_server(body, 200, |_| {});
-        let response = reqwest::Client::new()
+        let response = crate::http::client()
             .get(base_url)
             .send()
             .await
@@ -1063,7 +1063,7 @@ mod tests {
         )
         .to_string();
         let base_url = spawn_sse_server(body, 200, |_| {});
-        let response = reqwest::Client::new()
+        let response = crate::http::client()
             .get(base_url)
             .send()
             .await
@@ -1133,7 +1133,7 @@ mod tests {
         )
         .to_string();
         let base_url = spawn_sse_server(body, 200, |_| {});
-        let response = reqwest::Client::new()
+        let response = crate::http::client()
             .get(base_url)
             .send()
             .await
@@ -1172,7 +1172,7 @@ mod tests {
     async fn responses_stream_surfaces_failed_response() {
         let body = "data: {\"type\":\"response.failed\",\"response\":{\"error\":{\"message\":\"boom\"}}}\n\n".to_string();
         let base_url = spawn_sse_server(body, 200, |_| {});
-        let response = reqwest::Client::new()
+        let response = crate::http::client()
             .get(base_url)
             .send()
             .await

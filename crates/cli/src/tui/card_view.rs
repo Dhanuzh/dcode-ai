@@ -275,8 +275,8 @@ pub fn card_view_lines(board: &Board, c: &Card, width: usize) -> Vec<Line<'stati
             fact("Labels", r.labels.join(", "));
         }
     } else {
-        fact("Created", c.created.format("%Y-%m-%d").to_string());
-        fact("Updated", c.updated.format("%Y-%m-%d").to_string());
+        fact("Created", c.created.strftime("%Y-%m-%d").to_string());
+        fact("Updated", c.updated.strftime("%Y-%m-%d").to_string());
     }
     fact("Branch", c.branch.clone().unwrap_or_default());
     if let Some(m) = c
@@ -468,8 +468,8 @@ pub fn card_view_lines(board: &Board, c: &Card, width: usize) -> Vec<Line<'stati
                 }),
             );
             let when =
-                n.at.with_timezone(&chrono::Local)
-                    .format("%m-%d %H:%M  ")
+                n.at.to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%m-%d %H:%M  ")
                     .to_string();
             let rows = wrap(&n.text, w.saturating_sub(20));
             for (i, row) in rows.into_iter().enumerate() {

@@ -1124,6 +1124,23 @@ pub struct LocalConfig {
     pub temperature: f32,
     /// Most tokens per reply.
     pub max_tokens: u32,
+    /// How the model calls tools: `auto` (native, falling back to text for
+    /// models without tool support), `native` or `text`.
+    pub tool_calls: LocalToolCalls,
+}
+
+/// `[provider.local] tool_calls`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalToolCalls {
+    /// Native tool calls; a model the server says can't use tools switches
+    /// to text calls.
+    #[default]
+    Auto,
+    /// Native tool calls only.
+    Native,
+    /// Tools described in the prompt and called as `<tool_call>` text.
+    Text,
 }
 
 impl Default for LocalConfig {
@@ -1133,6 +1150,7 @@ impl Default for LocalConfig {
             model: String::new(),
             temperature: 0.2,
             max_tokens: 8192,
+            tool_calls: LocalToolCalls::Auto,
         }
     }
 }

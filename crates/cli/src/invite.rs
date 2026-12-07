@@ -559,7 +559,7 @@ async fn attach_p2p(handle: &mut InviteHandle) {
 /// stops.
 async fn p2p_accept(
     shared: Arc<Host>,
-    ep: iroh::Endpoint,
+    ep: crate::p2p::Endpoint,
     stop_rx: tokio::sync::watch::Receiver<bool>,
 ) {
     let mut stop = stop_rx.clone();
@@ -1482,7 +1482,7 @@ struct Link {
     write: LinkWrite,
     admitted: Value,
     /// A peer-to-peer link's connection, kept open as long as the link.
-    _p2p: Option<iroh::endpoint::Connection>,
+    _p2p: Option<crate::p2p::Connection>,
 }
 
 enum LinkError {
@@ -1508,12 +1508,7 @@ async fn open_link(
     // Try each of the host's addresses (LAN, Tailscale…), first answer wins.
     let hosts = invite.hosts();
     let per_host = if hosts.len() > 1 { 5 } else { 10 };
-    let mut found: Option<(
-        LinkRead,
-        LinkWrite,
-        String,
-        Option<iroh::endpoint::Connection>,
-    )> = None;
+    let mut found: Option<(LinkRead, LinkWrite, String, Option<crate::p2p::Connection>)> = None;
     let mut relay_err = None;
     // Direct addresses first (fast when they work), peer-to-peer last.
     let mut ordered: Vec<&String> = hosts.iter().filter(|h| !crate::p2p::is_id(h)).collect();
@@ -2127,6 +2122,7 @@ mod tests {
         drop(handle);
     }
 
+    #[cfg(feature = "p2p")]
     #[tokio::test]
     async fn a_guest_joins_over_a_direct_peer_to_peer_link() {
         let _ = crate::p2p::TEST_LOOKUP.set(iroh::address_lookup::MemoryLookup::new());

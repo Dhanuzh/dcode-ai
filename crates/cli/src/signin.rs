@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// Warn this many days ahead.
@@ -22,7 +22,7 @@ pub struct Signin {
     /// `Claude` or `GitHub Copilot`.
     pub provider: String,
     /// When it lapses, if known.
-    pub expires: Option<DateTime<Utc>>,
+    pub expires: Option<Timestamp>,
     /// Set when it's already unusable (expired, revoked, signed out).
     pub problem: Option<String>,
     /// The command that renews it.
@@ -30,13 +30,12 @@ pub struct Signin {
 }
 
 /// `loginExpiresAt` from `claude auth status --json` output.
-pub fn parse_claude_status(json: &str) -> Option<(bool, Option<DateTime<Utc>>)> {
+pub fn parse_claude_status(json: &str) -> Option<(bool, Option<Timestamp>)> {
     let v: serde_json::Value = serde_json::from_str(json).ok()?;
     let logged_in = v["loggedIn"].as_bool().unwrap_or(false);
     let expires = v["loginExpiresAt"]
         .as_str()
-        .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-        .map(|d| d.with_timezone(&Utc));
+        .and_then(|s| s.parse::<Timestamp>().ok());
     Some((logged_in, expires))
 }
 
@@ -86,7 +85,7 @@ pub fn claude() -> Option<Signin> {
 pub async fn copilot() -> Option<Signin> {
     let store = dcode_ai_common::auth::AuthStore::load().ok()?;
     let token = store.copilot?.github_token;
-    let resp = reqwest::Client::new()
+    let resp = dcode_ai_core::http::client()
         .get("https://api.github.com/user")
         .header("Authorization", format!("token {token}"))
         .header("User-Agent", "dcode-ai")
@@ -123,24 +122,25 @@ pub async fn google() -> Option<Signin> {
 }
 
 /// The warning for a sign-in, if it needs one now.
-pub fn warning(s: &Signin, now: DateTime<Utc>) -> Option<String> {
+pub fn warning(s: &Signin, now: Timestamp) -> Option<String> {
     if let Some(p) = &s.problem {
         return Some(format!("⚠ {} sign-in: {p} — run `{}`", s.provider, s.renew));
     }
     let exp = s.expires?;
     let left = exp - now;
-    if left.num_seconds() <= 0 {
+    if left.as_secs() <= 0 {
         return Some(format!(
             "⚠ {} sign-in expired on {} — run `{}`",
             s.provider,
-            exp.with_timezone(&chrono::Local).format("%b %-d"),
+            exp.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%b %-d"),
             s.renew
         ));
     }
-    if left.num_days() >= WARN_DAYS {
+    if left.as_hours() / 24 >= WARN_DAYS {
         return None;
     }
-    let when = match left.num_days() {
+    let when = match left.as_hours() / 24 {
         0 => "within a day".to_string(),
         1 => "tomorrow".to_string(),
         d => format!("in {d} days"),
@@ -148,21 +148,23 @@ pub fn warning(s: &Signin, now: DateTime<Utc>) -> Option<String> {
     Some(format!(
         "⚠ {} sign-in expires {when} ({}) — run `{}` to renew, so scheduled runs keep working",
         s.provider,
-        exp.with_timezone(&chrono::Local).format("%b %-d %H:%M"),
+        exp.to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%b %-d %H:%M"),
         s.renew
     ))
 }
 
 /// A line for `dcode-ai doctor`.
-pub fn doctor_line(s: &Signin, now: DateTime<Utc>) -> String {
+pub fn doctor_line(s: &Signin, now: Timestamp) -> String {
     match (&s.problem, s.expires) {
         (Some(p), _) => format!("{}: {p} — `{}`", s.provider, s.renew),
         (None, Some(exp)) => {
-            let days = (exp - now).num_days();
+            let days = (exp - now).as_hours() / 24;
             format!(
                 "{}: expires {} ({})",
                 s.provider,
-                exp.with_timezone(&chrono::Local).format("%Y-%m-%d %H:%M"),
+                exp.to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%Y-%m-%d %H:%M"),
                 if exp <= now {
                     "expired".to_string()
                 } else if days == 0 {
@@ -178,7 +180,7 @@ pub fn doctor_line(s: &Signin, now: DateTime<Utc>) -> String {
 
 #[derive(Default, Serialize, Deserialize)]
 struct Cache {
-    checked: Option<DateTime<Utc>>,
+    checked: Option<Timestamp>,
     signins: Vec<Signin>,
 }
 
@@ -191,14 +193,14 @@ fn cache_path() -> Option<PathBuf> {
 pub async fn check(config: &dcode_ai_common::config::DcodeAiConfig, fresh: bool) -> Vec<Signin> {
     let uses_claude =
         config.provider.anthropic.backend == dcode_ai_common::config::AnthropicBackend::ClaudeCode;
-    let now = Utc::now();
+    let now = Timestamp::now();
     let path = cache_path();
     if !fresh
         && let Some(p) = &path
         && let Ok(raw) = std::fs::read_to_string(p)
         && let Ok(c) = serde_json::from_str::<Cache>(&raw)
         && c.checked
-            .is_some_and(|t| now - t < chrono::Duration::hours(20))
+            .is_some_and(|t| now - t < jiff::SignedDuration::from_hours(20))
     {
         return c.signins;
     }
@@ -226,7 +228,7 @@ pub async fn check(config: &dcode_ai_common::config::DcodeAiConfig, fresh: bool)
 
 /// The warnings to show now.
 pub async fn warnings(config: &dcode_ai_common::config::DcodeAiConfig, fresh: bool) -> Vec<String> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     check(config, fresh)
         .await
         .iter()
@@ -237,7 +239,7 @@ pub async fn warnings(config: &dcode_ai_common::config::DcodeAiConfig, fresh: bo
 /// From the last check (no waiting): a sign-in that can't work now — a
 /// scheduled run is skipped with this instead of failing.
 pub fn known_problem() -> Option<String> {
-    let now = Utc::now();
+    let now = Timestamp::now();
     let raw = std::fs::read_to_string(cache_path()?).ok()?;
     let c: Cache = serde_json::from_str(&raw).ok()?;
     c.signins.iter().find_map(|s| {
@@ -250,8 +252,8 @@ pub fn known_problem() -> Option<String> {
 mod tests {
     use super::*;
 
-    fn at(s: &str) -> DateTime<Utc> {
-        DateTime::parse_from_rfc3339(s).unwrap().with_timezone(&Utc)
+    fn at(s: &str) -> Timestamp {
+        s.parse::<Timestamp>().unwrap()
     }
 
     #[test]

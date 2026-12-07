@@ -710,9 +710,9 @@ fn render_team(frame: &mut ratatui::Frame<'_>, body: Rect, g: &TuiSessionState) 
         };
         lines.push(Line::default());
         let header = if mine {
-            format!("{} · you", c.at.format("%H:%M"))
+            format!("{} · you", c.at.strftime("%H:%M"))
         } else {
-            format!("{} · {}", c.name, c.at.format("%H:%M"))
+            format!("{} · {}", c.name, c.at.strftime("%H:%M"))
         };
         lines.push(Line::from(Span::styled(
             pad(header),
@@ -1409,6 +1409,76 @@ mod tests {
             KeyCode::Char('\\'),
             KeyModifiers::NONE
         )));
+    }
+
+    #[test]
+    fn ctrl_f_in_the_dashboard_scrolls_to_the_match_and_clicks_pick_one() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let mut g = TuiSessionState::new(
+            "session-1".into(),
+            "m".into(),
+            "@build".into(),
+            "default".into(),
+            std::path::PathBuf::from("."),
+            false,
+        );
+        g.view_mode = crate::tui::state::ViewMode::Dashboard;
+        for i in 0..40 {
+            g.blocks.push(DisplayBlock::User(format!("question {i}")));
+            let word = if i == 5 { "needle" } else { "hay" };
+            g.blocks
+                .push(DisplayBlock::Assistant(format!("answer {i} {word}")));
+        }
+        g.blocks.push(DisplayBlock::Assistant("last needle".into()));
+        g.touch_transcript();
+        let mut terminal = Terminal::new(TestBackend::new(130, 30)).expect("terminal");
+        let mut cache = TranscriptRenderCache::default();
+        let mut draw = |g: &mut TuiSessionState| {
+            terminal
+                .draw(|frame| draw_dashboard_frame(frame, g, &[], &[], 0, &mut cache))
+                .expect("draw");
+            let buffer = terminal.backend().buffer().clone();
+            (0..buffer.area.height)
+                .map(|y| {
+                    (0..buffer.area.width)
+                        .map(|x| buffer[(x, y)].symbol().to_string())
+                        .collect::<String>()
+                })
+                .collect::<Vec<_>>()
+                .join("\n")
+        };
+        let text = draw(&mut g);
+        assert!(!text.contains("answer 5 needle"), "starts at the tail");
+
+        g.open_transcript_search();
+        g.transcript_search_query = "needle".into();
+        g.transcript_search_index = 0;
+        let text = draw(&mut g);
+        let (rows, first) = g.find_hits.expect("results were drawn");
+        assert_eq!(first, 0);
+        assert!(text.contains("Find in conversation"));
+        // Click the second result: the last message.
+        super::super::mouse::click_find_result(
+            crossterm::event::MouseEvent {
+                kind: crossterm::event::MouseEventKind::Down(crossterm::event::MouseButton::Left),
+                column: rows.x + 4,
+                row: rows.y + 1,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+            &mut g,
+        );
+        assert!(!g.transcript_search_open, "a click goes to the result");
+        assert!(!g.transcript_overlay_open, "in place, not full screen");
+        assert_eq!(g.transcript_jump, Some(g.blocks.len() - 1));
+
+        // Enter on the first result scrolls the pane up to it.
+        g.open_transcript_search();
+        g.transcript_search_index = 0;
+        g.jump_to_transcript_match();
+        assert!(!g.transcript_overlay_open);
+        let text = draw(&mut g);
+        assert!(text.contains("answer 5 needle"), "{text}");
+        assert!(!g.transcript_follow_tail);
     }
 
     #[test]

@@ -274,7 +274,7 @@ impl Repl {
                         let name = words
                             .next()
                             .map(|n| n.trim_end_matches(".json").to_string())
-                            .unwrap_or_else(|| chrono::Local::now().format("steps-%Y%m%d-%H%M%S").to_string());
+                            .unwrap_or_else(|| jiff::ZonedDateTime::now().strftime("steps-%Y%m%d-%H%M%S").to_string());
                         let rel = format!(".dcode-ai/browser-steps/{name}.json");
                         let path = self.runtime.workspace_root().join(&rel);
                         if steps.is_empty() {

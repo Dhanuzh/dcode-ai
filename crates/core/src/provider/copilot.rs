@@ -46,7 +46,7 @@ impl CopilotAuthSource {
                     )
                 })?,
         };
-        let http = reqwest::Client::builder()
+        let http = crate::http::builder()
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(30))
             .build()
@@ -108,7 +108,7 @@ enum CopilotApi {
 impl CopilotProvider {
     pub fn from_config(config: &DcodeAiConfig) -> Result<Self, ProviderError> {
         let copilot = config.provider.copilot.clone();
-        let client = reqwest::Client::builder()
+        let client = crate::http::builder()
             .connect_timeout(Duration::from_secs(15))
             .build()
             .map_err(|e| {

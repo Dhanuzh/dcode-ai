@@ -229,7 +229,9 @@ impl AgentLoop {
             return None;
         }
         self.route_tier = crate::routing::Tier::Strong;
-        Some(r.strong.clone())
+        let strong = r.strong.clone();
+        self.cost_tracker.bill_to = Some(strong.clone());
+        Some(strong)
     }
 
     fn next_fallback(&self, error: &str, current: &str, next: &mut usize) -> Option<String> {
@@ -409,6 +411,7 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
         if self.routing.is_some() {
             let (tier, why) = crate::routing::classify(user_input);
             self.route_tier = tier;
+            self.cost_tracker.bill_to = Some(self.current_model());
             self.emit(AgentEvent::Notice {
                 message: format!("auto → {} ({why})", self.current_model()),
             })

@@ -16,11 +16,11 @@ pub struct WebSearchTool {
 
 impl WebSearchTool {
     pub fn new(config: WebConfig) -> Self {
-        let client = reqwest::Client::builder()
+        let client = crate::http::builder()
             .timeout(Duration::from_secs(config.timeout_secs))
             .user_agent(config.user_agent.clone())
             .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
+            .unwrap_or_else(|_| crate::http::client());
         Self {
             client,
             config,

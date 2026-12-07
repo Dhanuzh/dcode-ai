@@ -43,7 +43,7 @@ pub fn normalize_kind(kind: &str) -> &'static str {
 pub fn append(path: &Path, who: &str, kind: &str, text: &str) -> std::io::Result<Post> {
     let text: String = text.trim().chars().take(1000).collect();
     let post = Post {
-        at: chrono::Utc::now().to_rfc3339(),
+        at: jiff::Timestamp::now().to_string(),
         who: who.trim().chars().take(40).collect(),
         kind: normalize_kind(kind).to_string(),
         text,
@@ -89,9 +89,14 @@ pub fn icon(kind: &str) -> &'static str {
 
 /// `HH:MM who ⚑ text` for a post (local time).
 pub fn one_line(p: &Post) -> String {
-    let t = chrono::DateTime::parse_from_rfc3339(&p.at)
-        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string())
-        .unwrap_or_default();
+    let t =
+        p.at.parse::<jiff::Timestamp>()
+            .map(|t| {
+                t.to_zoned_datetime(jiff::tz::TimeZone::system())
+                    .strftime("%H:%M")
+                    .to_string()
+            })
+            .unwrap_or_default();
     format!("{t} {} {} {}", p.who, icon(&p.kind), p.text)
 }
 

@@ -154,7 +154,7 @@ impl AnthropicProvider {
 
         let mut headers = HeaderMap::new();
         headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
-        let client = reqwest::Client::builder()
+        let client = crate::http::builder()
             .default_headers(headers)
             .connect_timeout(std::time::Duration::from_secs(15))
             .build()

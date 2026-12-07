@@ -160,17 +160,17 @@ pub(super) fn typed_value(req: &Required, v: &str) -> Value {
 /// A date for a required date field: today for a start, a week out for
 /// anything else (an end, a due date).
 pub(super) fn date_for(req: &Required) -> Value {
-    let today = chrono::Local::now().date_naive();
+    let today = jiff::ZonedDateTime::now().date();
     let name = req.name.to_ascii_lowercase();
     let day = if name.contains("start") || name.contains("begin") {
         today
     } else {
-        today + chrono::Duration::days(7)
+        today + jiff::SignedDuration::from_hours(24 * (7))
     };
     if req.kind == "datetime" {
-        json!(format!("{}T09:00:00.000+0000", day.format("%Y-%m-%d")))
+        json!(format!("{}T09:00:00.000+0000", day.strftime("%Y-%m-%d")))
     } else {
-        json!(day.format("%Y-%m-%d").to_string())
+        json!(day.strftime("%Y-%m-%d").to_string())
     }
 }
 

@@ -102,7 +102,7 @@ fn start_wsl_screen(dir: &Path, at: f64) -> Result<Running, String> {
             let base = t.join(format!(
                 "dcode-ai-screen-{}-{}",
                 std::process::id(),
-                chrono::Local::now().format("%H%M%S")
+                jiff::ZonedDateTime::now().strftime("%H%M%S")
             ));
             (base.join("frames"), base.join("stop"))
         }

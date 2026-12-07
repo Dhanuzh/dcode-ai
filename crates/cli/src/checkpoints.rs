@@ -113,7 +113,9 @@ pub fn list(ws: &Path) -> Result<Vec<Checkpoint>, String> {
 /// Takes a checkpoint; returns it.
 pub fn take(ws: &Path, name: &str) -> Result<Checkpoint, String> {
     let name = if name.trim().is_empty() {
-        chrono::Local::now().format("checkpoint %H:%M").to_string()
+        jiff::ZonedDateTime::now()
+            .strftime("checkpoint %H:%M")
+            .to_string()
     } else {
         name.trim().to_string()
     };

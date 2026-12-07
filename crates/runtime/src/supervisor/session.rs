@@ -2,10 +2,10 @@
 
 use crate::last_session::LastSessionStore;
 use crate::session_store::SessionStore;
-use chrono::Utc;
 use dcode_ai_common::config::DcodeAiConfig;
 use dcode_ai_common::message::{MessageContent, Role};
 use dcode_ai_common::session::{SessionState, SessionStatus};
+use jiff::Timestamp;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,7 +13,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 pub fn generate_session_id() -> String {
     static SESSION_COUNTER: AtomicU64 = AtomicU64::new(0);
     let counter = SESSION_COUNTER.fetch_add(1, Ordering::Relaxed);
-    format!("session-{}-{counter}", Utc::now().timestamp_micros())
+    format!("session-{}-{counter}", Timestamp::now().as_microsecond())
 }
 
 /// Derive a session name from the first non-empty line of a prompt.
@@ -144,7 +144,7 @@ pub async fn cleanup_stale_sessions(session_store: &SessionStore) {
 
         if !pid_alive && !socket_exists {
             session.meta.status = SessionStatus::Error;
-            session.meta.updated_at = Utc::now();
+            session.meta.updated_at = Timestamp::now();
             let _ = session_store.save(&session).await;
         }
     }
@@ -180,7 +180,7 @@ pub struct PruneConfig {
     /// Sessions beyond this count are deleted. Set to 0 to delete all eligible.
     pub keep_last: usize,
     /// Delete sessions older than this duration.
-    pub older_than: chrono::Duration,
+    pub older_than: jiff::SignedDuration,
     /// Only prune sessions matching these statuses. Empty = all statuses.
     pub status_filter: Vec<SessionStatus>,
     /// If true, only report what would be deleted without actually deleting.
@@ -193,7 +193,7 @@ impl Default for PruneConfig {
     fn default() -> Self {
         Self {
             keep_last: 20,
-            older_than: chrono::Duration::hours(7 * 24), // 7 days
+            older_than: jiff::SignedDuration::from_hours(7 * 24), // 7 days
             status_filter: Vec::new(),
             dry_run: false,
             remove_worktrees: true,
@@ -222,7 +222,7 @@ pub async fn prune_sessions(
         .await
         .map_err(|e| e.to_string())?;
 
-    let now = Utc::now();
+    let now = Timestamp::now();
 
     // Separate running sessions from the rest
     let running_ids: Vec<String> = snapshots
@@ -251,7 +251,7 @@ pub async fn prune_sessions(
     // Apply age filter: keep sessions within the time window
     let mut to_delete: Vec<String> = candidates
         .iter()
-        .filter(|s| now.signed_duration_since(s.updated_at) > cfg.older_than)
+        .filter(|s| now.duration_since(s.updated_at) > cfg.older_than)
         .map(|s| s.id.clone())
         .collect();
 
@@ -361,7 +361,7 @@ pub async fn get_last_session_id(
         }
     };
 
-    let mut latest: Option<(String, chrono::DateTime<chrono::Utc>)> = None;
+    let mut latest: Option<(String, jiff::Timestamp)> = None;
     for id in ids {
         match session_store.load(&id).await {
             Ok(session) => {

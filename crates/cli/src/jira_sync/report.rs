@@ -472,7 +472,7 @@ pub async fn doctor(mcp: &dyn Mcp, link: &JiraLink) -> Vec<Check> {
 
 /// `/board jira today`: your Jira day from the board as last synced — no
 /// model, no credits. What others did, what's due, what waits on you.
-pub fn today_lines(board: &Board, today: chrono::NaiveDate) -> Vec<String> {
+pub fn today_lines(board: &Board, today: jiff::civil::Date) -> Vec<String> {
     let cards: Vec<&dcode_ai_common::board::Card> = board
         .in_space(Space::Jira)
         .filter(|c| c.remote.is_some())
@@ -481,7 +481,8 @@ pub fn today_lines(board: &Board, today: chrono::NaiveDate) -> Vec<String> {
         Some(t) => format!(
             "Jira today · {} tickets · as of {}",
             cards.len(),
-            t.with_timezone(&chrono::Local).format("%a %H:%M")
+            t.to_zoned_datetime(jiff::tz::TimeZone::system())
+                .strftime("%a %H:%M")
         ),
         None => format!("Jira today · {} tickets · not synced yet", cards.len()),
     }];
@@ -513,7 +514,11 @@ pub fn today_lines(board: &Board, today: chrono::NaiveDate) -> Vec<String> {
             .collect(),
     );
     let due = |c: &dcode_ai_common::board::Card| {
-        chrono::NaiveDate::parse_from_str(remote(c).due_date.get(..10).unwrap_or(""), "%Y-%m-%d")
+        remote(c)
+            .due_date
+            .get(..10)
+            .unwrap_or("")
+            .parse::<jiff::civil::Date>()
             .ok()
     };
     section(
@@ -571,7 +576,7 @@ pub fn today_lines(board: &Board, today: chrono::NaiveDate) -> Vec<String> {
             .map(|c| show(c, &format!(" — by {}", c.blocked_by.join(", "))))
             .collect(),
     );
-    let since = chrono::Utc::now() - chrono::Duration::hours(24);
+    let since = jiff::Timestamp::now() - jiff::SignedDuration::from_hours(24);
     section(
         "✚ New on the board (24h)",
         cards

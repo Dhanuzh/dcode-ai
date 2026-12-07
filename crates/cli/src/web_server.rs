@@ -596,8 +596,8 @@ async fn do_fork(
     });
     session.meta.parent_session_id = Some(session.meta.id.clone());
     session.meta.id = new_id.clone();
-    session.meta.created_at = chrono::Utc::now();
-    session.meta.updated_at = chrono::Utc::now();
+    session.meta.created_at = jiff::Timestamp::now();
+    session.meta.updated_at = jiff::Timestamp::now();
     session.meta.pid = None;
     session.meta.socket_path = None;
     session.meta.status = SessionStatus::Completed;
@@ -1076,8 +1076,8 @@ async fn build_sessions_json(state: &AppState) -> serde_json::Value {
                 "session_name": snap.session_name,
                 "model": snap.model,
                 "status": snap.status,
-                "created_at": snap.created_at.to_rfc3339(),
-                "updated_at": snap.updated_at.to_rfc3339(),
+                "created_at": snap.created_at.to_string(),
+                "updated_at": snap.updated_at.to_string(),
                 "current": current_id.as_deref() == Some(&snap.id),
             })
         })

@@ -5,7 +5,6 @@ use crate::memory_store::{MemoryNote, MemoryStore};
 use crate::model_limits_api;
 use crate::pty::PtyManager;
 use crate::session_store::SessionStore;
-use chrono::Utc;
 use dcode_ai_common::config::DcodeAiConfig;
 use dcode_ai_common::event::{
     AgentCommand, AgentEvent, EndReason, EventEnvelope, QuestionSelection,
@@ -25,6 +24,7 @@ use dcode_ai_core::tools::InvokeSkillTool;
 use dcode_ai_core::tools::ToolRegistry;
 use dcode_ai_core::tools::mcp::{McpConnectionManager, load_mcp_tools_tolerant};
 use dcode_ai_core::tools::spawn_subagent::{SpawnRequest, SpawnSubagentTool};
+use jiff::Timestamp;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -50,7 +50,7 @@ pub struct Supervisor {
     pub session_name: Option<String>,
     pub workspace_root: PathBuf,
     pub model: String,
-    pub created_at: chrono::DateTime<Utc>,
+    pub created_at: jiff::Timestamp,
     status: SessionStatus,
     pid: Option<u32>,
     socket_path: Option<PathBuf>,
@@ -426,7 +426,7 @@ impl Supervisor {
             .then(|| {
                 crate::usage_log::log_path()
                     .map(|p| crate::usage_log::load(&p))
-                    .and_then(|log| crate::usage_log::code_mode_verdict(&log, Utc::now()))
+                    .and_then(|log| crate::usage_log::code_mode_verdict(&log, Timestamp::now()))
             })
             .flatten();
         if let Some(why) = &code_mode_off {
@@ -539,7 +539,7 @@ impl Supervisor {
             model: config.model.default_model.clone(),
         });
 
-        let created_at = Utc::now();
+        let created_at = Timestamp::now();
         let hook_runner = {
             let runner = HookRunner::new(config.hooks.clone());
             runner.has_any().then_some(runner)
@@ -571,8 +571,10 @@ impl Supervisor {
             if !config.model.routing.strong.trim().is_empty() {
                 r.strong = config.model.routing.strong.trim().to_string();
             }
-            // Costs are estimated at the strong model's prices (an upper bound).
+            // Priced at the model each request went to; the strong model's
+            // price is kept alongside to show what routing saved.
             agent.cost_tracker = dcode_ai_core::cost::CostTracker::for_model(r.strong.clone());
+            agent.cost_tracker.bill_to = Some(r.strong.clone());
             agent.routing = Some(r);
         }
         let mut system_prompt =
@@ -1081,9 +1083,14 @@ impl Supervisor {
         let result = self.run_turn_inner(prompt, attachments).await;
         let after = &self.agent.cost_tracker;
         let turn = crate::usage_log::TurnUsage {
-            at: Utc::now(),
+            at: Timestamp::now(),
             workspace: self.workspace_root.display().to_string(),
-            model: self.model.clone(),
+            // Auto routing: the model the turn ended on, not "auto".
+            model: if self.agent.routing.is_some() {
+                self.agent.current_model()
+            } else {
+                self.model.clone()
+            },
             tokens: self.tokens_processed().saturating_sub(tokens_before),
             input: after.input_tokens.saturating_sub(before.input_tokens),
             output: after.output_tokens.saturating_sub(before.output_tokens),
@@ -1096,6 +1103,8 @@ impl Supervisor {
             cost_usd: (after.estimated_cost_usd() - before.estimated_cost_usd()).max(0.0),
             session: self.session_id.clone(),
             parent: self.parent_session_id.clone().unwrap_or_default(),
+            auto: after.bill_to.is_some(),
+            saved_usd: (after.saved_usd() - before.saved_usd()).max(0.0),
             ..Default::default()
         };
         let mut turn = turn;
@@ -1146,12 +1155,12 @@ impl Supervisor {
         // Save after every tool step of this turn, not only at its end, so
         // a crash or a closed terminal mid-turn loses nothing.
         let store = self.session_store.clone();
-        let mut template = self.current_session_state(Utc::now());
+        let mut template = self.current_session_state(Timestamp::now());
         template.messages.clear();
         self.agent.checkpoint = Some(Arc::new(move |messages| {
             let mut state = template.clone();
             state.messages = messages.to_vec();
-            state.meta.updated_at = Utc::now();
+            state.meta.updated_at = Timestamp::now();
             if let Err(e) = store.save_sync(&state) {
                 tracing::warn!("session checkpoint failed: {e}");
             }
@@ -1502,7 +1511,7 @@ impl Supervisor {
                 }
                 let after = &self.agent.cost_tracker;
                 crate::usage_log::record(&crate::usage_log::TurnUsage {
-                    at: Utc::now(),
+                    at: Timestamp::now(),
                     workspace: self.workspace_root.display().to_string(),
                     model: format!("{} (keep-warm)", self.model),
                     tokens: k.cache_read + k.cache_write + k.input,
@@ -1962,7 +1971,7 @@ impl Supervisor {
         if !self.should_persist_session() {
             return Ok(());
         }
-        let session = self.current_session_state(Utc::now());
+        let session = self.current_session_state(Timestamp::now());
         self.session_store
             .save(&session)
             .await
@@ -1982,7 +1991,7 @@ impl Supervisor {
             .map_err(|e| e.to_string())
     }
 
-    fn current_session_state(&self, updated_at: chrono::DateTime<Utc>) -> SessionState {
+    fn current_session_state(&self, updated_at: jiff::Timestamp) -> SessionState {
         SessionState {
             meta: SessionMeta {
                 id: self.session_id.clone(),
@@ -2054,7 +2063,7 @@ impl Supervisor {
     }
 
     pub fn snapshot(&self) -> SessionSnapshot {
-        self.current_session_state(Utc::now()).snapshot()
+        self.current_session_state(Timestamp::now()).snapshot()
     }
 
     pub fn compact_summary(&self) -> String {
@@ -2080,8 +2089,8 @@ impl Supervisor {
             .ok_or_else(|| "memory note content is empty".to_string())?;
         let store = MemoryStore::new(self.memory_store_path());
         let note = MemoryNote {
-            id: format!("{}-{}", kind, Utc::now().timestamp_millis()),
-            created_at: Utc::now(),
+            id: format!("{}-{}", kind, Timestamp::now().as_millisecond()),
+            created_at: Timestamp::now(),
             kind: kind.to_string(),
             title: Some(
                 self.session_name
@@ -2159,7 +2168,7 @@ impl Supervisor {
         self.session_summary = None;
         self.agent.cost_tracker = Default::default();
         self.status = SessionStatus::Running;
-        self.created_at = Utc::now();
+        self.created_at = Timestamp::now();
         self.compaction_failures
             .store(0, std::sync::atomic::Ordering::Relaxed);
         self.session_store =
@@ -2952,7 +2961,7 @@ pub fn new_todo_id() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    let t = Utc::now().timestamp_nanos_opt().unwrap_or_default() as u64;
+    let t = Timestamp::now().as_nanosecond() as u64;
     format!(
         "{:08x}",
         (t ^ n.wrapping_mul(0x9e37_79b9_7f4a_7c15)) & 0xffff_ffff

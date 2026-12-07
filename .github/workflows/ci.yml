@@ -35,6 +35,10 @@ jobs:
       - name: Clippy
         run: cargo clippy --workspace -- -D warnings
 
+      # The lean build (no speech, no peer-to-peer) keeps compiling.
+      - name: Clippy (no default features)
+        run: cargo clippy -p dcode-ai-cli --all-targets --no-default-features -- -D warnings
+
       - name: Build
         run: cargo build --workspace
 

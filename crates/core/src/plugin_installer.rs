@@ -545,7 +545,9 @@ impl KnownMarkets {
 }
 
 fn now_label() -> String {
-    chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string()
+    jiff::Timestamp::now()
+        .strftime("%Y-%m-%d %H:%M UTC")
+        .to_string()
 }
 
 /// Add (or re-add) a marketplace; returns its name.

@@ -81,7 +81,7 @@ pub fn splice(old: &Path, n: usize, new: &Path) -> Result<String, String> {
 
     // Frames: the new take's files copied in under fresh names.
     let raw = old.join("raw");
-    let tag = chrono::Local::now().format("%H%M%S");
+    let tag = jiff::ZonedDateTime::now().strftime("%H%M%S");
     let mut frames: Vec<FrameInfo> = o
         .frames
         .iter()

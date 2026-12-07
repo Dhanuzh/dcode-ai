@@ -10,7 +10,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 
 /// The version this binary was built as.
@@ -27,7 +27,7 @@ static PENDING_UPGRADE: Mutex<Option<String>> = Mutex::new(None);
 #[derive(Serialize, Deserialize, Clone)]
 struct VersionInfo {
     latest_version: String,
-    last_checked_at: DateTime<Utc>,
+    last_checked_at: Timestamp,
     /// The newer version the user was already told about (shown once).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     notified_version: Option<String>,
@@ -86,7 +86,8 @@ pub fn init_and_pending_upgrade() -> Option<String> {
     let stale = match &cached {
         None => true,
         Some(info) => {
-            info.last_checked_at < Utc::now() - chrono::Duration::hours(CHECK_INTERVAL_HOURS)
+            info.last_checked_at
+                < Timestamp::now() - jiff::SignedDuration::from_hours(CHECK_INTERVAL_HOURS)
         }
     };
     if stale {
@@ -134,7 +135,8 @@ pub fn version_newer(v: &str, than: &str) -> bool {
 /// and the cache was checked recently (no network).
 pub fn cached_newer() -> Option<String> {
     let info = read_cache()?;
-    let fresh = info.last_checked_at >= Utc::now() - chrono::Duration::hours(CHECK_INTERVAL_HOURS);
+    let fresh = info.last_checked_at
+        >= Timestamp::now() - jiff::SignedDuration::from_hours(CHECK_INTERVAL_HOURS);
     (fresh && is_newer(&info.latest_version, CURRENT)).then_some(info.latest_version)
 }
 
@@ -174,7 +176,7 @@ async fn refresh() -> anyhow::Result<Option<String>> {
     struct Release {
         tag_name: String,
     }
-    let client = reqwest::Client::builder()
+    let client = dcode_ai_core::http::builder()
         .user_agent(concat!("dcode-ai/", env!("CARGO_PKG_VERSION")))
         .build()?;
     let release: Release = client
@@ -186,7 +188,7 @@ async fn refresh() -> anyhow::Result<Option<String>> {
         .await?;
     let info = VersionInfo {
         latest_version: release.tag_name.trim_start_matches('v').to_string(),
-        last_checked_at: Utc::now(),
+        last_checked_at: Timestamp::now(),
         notified_version: read_cache().and_then(|i| i.notified_version),
     };
     write_cache(&info);
@@ -201,7 +203,7 @@ mod tests {
     fn a_newer_version_is_worth_showing_once() {
         let mut info = VersionInfo {
             latest_version: "999.0.0".into(),
-            last_checked_at: Utc::now(),
+            last_checked_at: Timestamp::now(),
             notified_version: None,
         };
         assert_eq!(worth_showing(&info).as_deref(), Some("999.0.0"));

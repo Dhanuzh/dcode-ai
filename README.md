@@ -101,8 +101,10 @@ curl -sSL https://raw.githubusercontent.com/Dhanuzh/dcode-ai/main/install.sh | D
 # from source (Rust 1.91+)
 cargo build --release
 sudo cp target/release/dcode-ai /usr/local/bin/
-# without on-device speech to text (Whisper): smaller and faster to build
+# lean: no on-device speech to text (Whisper), no peer-to-peer invites
+# (invites still work on your network, over Tailscale and the relay)
 cargo build --release --no-default-features
+# or pick: --no-default-features --features speech   (or p2p)
 ```
 
 On Windows, `search_code` uses ripgrep: `winget install BurntSushi.ripgrep.MSVC`.
@@ -268,11 +270,12 @@ Edits and unfamiliar commands ask first. Commands are parsed, not pattern-matche
 | **Options in the `/` menu** | Type `/video ` (with a space) and its options drop down — the same for every command that has them; Tab or Enter picks one |
 | **Talk while it works** | `Enter` steers the running turn; `Tab` queues a message for after it |
 | **Stop just one thing** | `Esc` stops a running shell command and the agent carries on; `Esc` again stops the turn. Long commands show a spinner, elapsed time and live output |
-| **Find** | `Ctrl+F` searches the whole conversation, with highlighted matches |
+| **Find** | `Ctrl+F` searches the whole conversation; `Enter` (or a click, in the dashboard) goes to the match — in place in the dashboard, in the full transcript inline (`/` searches there, `n`/`N` next/previous). `Ctrl+S` takes the search to past sessions, and resuming one lands on the match; `dcode-ai sessions --search "<words>"` does the same from the shell. `Ctrl+R` searches the prompts you sent |
+| **Pins** | `Ctrl+K` on an empty prompt pins the latest reply; `Ctrl+X K` lists your pins (`Enter` puts one back in the prompt, `F6` copies) |
 | **Context** | `@` fuzzy file search, `[Image #N]` paste (`Ctrl+V`, or `Alt+V` on Windows/WSL) — scaled to what the model uses before sending, `!` shell mode, `# note` memory |
 | **Commands** | The `/` menu puts your recent commands first, groups the rest, and finds a command by a word in its description |
 | **Diffs** | Approvals show a line-numbered diff (the choices always stay on screen); `/diff` or `/diff open` opens a full-screen viewer with hunk revert |
-| **Insight** | `/context` grid with the window and compaction points, `/usage` token breakdown with cache hit rate, `/cost today\|week\|month` history by day, model and sub-agent, a note when the prompt cache misses and why, `/effort`, `Ctrl+T` thinking |
+| **Insight** | `/context` grid with the window and compaction points, `/usage` token breakdown with cache hit rate, `/cost today\|week\|month` history by day, model and sub-agent (and what `model = "auto"` saved), a note when the prompt cache misses and why, `/effort`, `Ctrl+T` thinking |
 | **Looks** | Claude's dark, light, colorblind-friendly and ANSI themes with a live `/theme` preview, plus `tokyonight`, `catppuccin`, `gruvbox`, `dracula`, `nord` … |
 | **Comfort** | Desktop notifications, `/sounds` and `/speak`, `/terminal-setup` for Shift+Enter, `/vim` keys, `--plain` for screen readers |
 
@@ -441,6 +444,7 @@ model = "claude-sonnet-5-5"    # or "auto": cheap model for quick ones, strong f
 # [provider.local]             # free, offline: Ollama or LM Studio (found automatically)
 # model = "qwen3-coder:30b"    # empty = the server's first model; dcode-ai never downloads one
 # base_url = "http://127.0.0.1:11434/v1"
+# tool_calls = "auto"          # a model without tool support gets them as <tool_call> text; "native" | "text"
 
 # [provider.google]            # Gemini on Vertex AI (`dcode-ai login google`)
 # project = "my-gcp-project"   # empty = GOOGLE_CLOUD_PROJECT, then gcloud's default

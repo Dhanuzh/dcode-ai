@@ -383,7 +383,7 @@ fn spawn_service_event_fanout(
         // Prepare webhooks if present
         let webhooks = config.web.webhooks.clone();
         let client = if !webhooks.is_empty() {
-            Some(reqwest::Client::new())
+            Some(dcode_ai_core::http::client())
         } else {
             None
         };

@@ -14,7 +14,7 @@ const FORMAT: &str = "dcode-session/1";
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq)]
 pub struct Handoff {
     pub from: String,
-    pub at: chrono::DateTime<chrono::Utc>,
+    pub at: jiff::Timestamp,
     pub note: String,
     /// The agent's open todo list, if it had one.
     pub todo: Option<String>,
@@ -28,7 +28,7 @@ impl Handoff {
         let mut t = format!(
             "Handoff from {} ({}):\n{}",
             self.from,
-            self.at.format("%Y-%m-%d %H:%M UTC"),
+            self.at.strftime("%Y-%m-%d %H:%M UTC"),
             if self.note.trim().is_empty() {
                 "(no note)"
             } else {
@@ -59,7 +59,7 @@ pub fn bundle(state: &SessionState, events: &str) -> anyhow::Result<Value> {
         .collect();
     Ok(json!({
         "format": FORMAT,
-        "exported_at": chrono::Utc::now(),
+        "exported_at": jiff::Timestamp::now(),
         "state": state,
         "events": events,
     }))
@@ -177,7 +177,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sessions = dir.path().join("sessions");
         std::fs::create_dir_all(&sessions).unwrap();
-        let now = chrono::Utc::now();
+        let now = jiff::Timestamp::now();
         let state = SessionState {
             meta: dcode_ai_common::session::SessionMeta {
                 id: "s-1".into(),
@@ -243,7 +243,7 @@ mod tests {
         std::fs::create_dir_all(&sessions).unwrap();
         let state: SessionState = serde_json::from_value(serde_json::json!({
             "meta": {
-                "id": "s-2", "created_at": chrono::Utc::now(), "updated_at": chrono::Utc::now(),
+                "id": "s-2", "created_at": jiff::Timestamp::now(), "updated_at": jiff::Timestamp::now(),
                 "workspace": "/old", "model": "m", "status": "completed",
                 "pid": null, "socket_path": null, "child_session_ids": []
             },
@@ -254,7 +254,7 @@ mod tests {
         SessionStore::new(&sessions).save(&state).await.unwrap();
         let handoff = Handoff {
             from: "dhanush".into(),
-            at: chrono::Utc::now(),
+            at: jiff::Timestamp::now(),
             note: "login works; finish the logout page".into(),
             todo: Some("- [ ] logout page".into()),
             changed_files: vec!["src/auth.rs".into()],

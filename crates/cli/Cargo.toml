@@ -36,7 +36,7 @@ unicode-width = "0.2"
 ignore = "0.4"
 colored = "3"
 async-trait = "0.1"
-chrono = { version = "0.4", features = ["clock"] }
+jiff = { workspace = true }
 similar = "2"
 arboard = "3"
 flate2 = "1"
@@ -49,7 +49,7 @@ url = "2"
 notify-rust = { version = "4", optional = true }
 snow = "0.9"
 # Direct peer-to-peer invites: hole-punched QUIC, dialed by public key.
-iroh = { version = "1.4", default-features = false, features = ["tls-ring", "portmapper"] }
+iroh = { version = "1.4", default-features = false, features = ["tls-ring", "portmapper"], optional = true }
 qrcode = { version = "0.14", default-features = false }
 # Sessions that outlive the terminal: the session runs in a pseudo-terminal
 # owned by a background host.
@@ -76,11 +76,14 @@ ratatui = { version = "0.30", default-features = false, features = ["crossterm"]
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
 [features]
-default = ["speech"]
+default = ["speech", "p2p"]
 desktop-notify = ["notify-rust"]
 # Speech to text on this machine (`/talk`, `/listen`): Whisper via candle.
 # Off for a lean build (`--no-default-features`); voice calls still work.
 speech = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
+# Direct peer-to-peer invites over iroh (`/invite`, QUIC with hole-punching).
+# Off for a lean build: invites still work on the LAN, Tailscale and the relay.
+p2p = ["dep:iroh"]
 
 [dev-dependencies]
 dcode-ai-runtime = { workspace = true }

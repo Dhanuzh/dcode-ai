@@ -6,9 +6,9 @@
 //! are what make memory real: without this tool the store was write-only from
 //! the user's side and the model never saw it.
 
-use chrono::Utc;
 use dcode_ai_common::tool::{ToolCall, ToolDefinition, ToolResult};
 use dcode_ai_core::tools::ToolExecutor;
+use jiff::Timestamp;
 use std::path::PathBuf;
 
 use crate::memory_store::{MemoryNote, MemoryStore};
@@ -126,8 +126,8 @@ belongs in the conversation or update_plan."
         };
 
         let note = MemoryNote {
-            id: format!("{kind}-{}", Utc::now().timestamp_millis()),
-            created_at: Utc::now(),
+            id: format!("{kind}-{}", Timestamp::now().as_millisecond()),
+            created_at: Timestamp::now(),
             kind: kind.clone(),
             title,
             content: content.to_string(),

@@ -2073,7 +2073,7 @@ impl Repl {
                 };
                 let handoff = crate::session_share_cli::Handoff {
                     from: handoff_author(&ws),
-                    at: chrono::Utc::now(),
+                    at: jiff::Timestamp::now(),
                     note: rest.trim().to_string(),
                     todo,
                     changed_files: changed_files(&ws),

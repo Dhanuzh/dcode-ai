@@ -10,6 +10,88 @@ use std::time::Instant;
 /// An image waiting to be sent. `token` is its `[Image #N]` placeholder in
 /// the composer: deleting the token drops the image. `None` = always sent
 /// (staged from a path typed in the submitted message).
+/// A popup that owns the keyboard. Variants are in priority order: when
+/// several are open, the first one listed here takes the keys and is the
+/// one drawn. [`TuiSessionState::active_modal`] is the only place that
+/// order is written; the key handler and the renderers both follow it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Modal {
+    /// Sudo password for a running command.
+    Sudo,
+    /// Full-screen panels you opened (`/setup`, `/mcp`, `/plugins`).
+    Setup,
+    McpPanel,
+    PluginBrowser,
+    /// The agent is waiting on a permission: it wins over the pickers
+    /// below, so what is on screen is what takes the keys.
+    Approval,
+    AnthropicOauth,
+    CommandPalette,
+    VideoTimeline,
+    Info,
+    ModelPicker,
+    Connect,
+    ProjectPicker,
+    BranchPicker,
+    Btw,
+    Choice,
+    Question,
+    PermissionPicker,
+    ThemePicker,
+    AgentPicker,
+    Backtrack,
+    PlanExit,
+    Rewind,
+    SessionPicker,
+    Pins,
+    SubAgents,
+    Find,
+    HistorySearch,
+}
+
+impl Modal {
+    /// Every variant, in priority order (for tests).
+    pub const ALL: [Modal; 27] = [
+        Modal::Sudo,
+        Modal::Setup,
+        Modal::McpPanel,
+        Modal::PluginBrowser,
+        Modal::Approval,
+        Modal::AnthropicOauth,
+        Modal::CommandPalette,
+        Modal::VideoTimeline,
+        Modal::Info,
+        Modal::ModelPicker,
+        Modal::Connect,
+        Modal::ProjectPicker,
+        Modal::BranchPicker,
+        Modal::Btw,
+        Modal::Choice,
+        Modal::Question,
+        Modal::PermissionPicker,
+        Modal::ThemePicker,
+        Modal::AgentPicker,
+        Modal::Backtrack,
+        Modal::PlanExit,
+        Modal::Rewind,
+        Modal::SessionPicker,
+        Modal::Pins,
+        Modal::SubAgents,
+        Modal::Find,
+        Modal::HistorySearch,
+    ];
+}
+
+/// One `Ctrl+F` hit: the block it is in, which hit it is within that block,
+/// who said it, and the matching line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindMatch {
+    pub block: usize,
+    pub nth: usize,
+    pub who: &'static str,
+    pub text: String,
+}
+
 #[derive(Debug, Clone)]
 pub struct StagedImage {
     pub token: Option<String>,
@@ -398,7 +480,7 @@ pub struct TuiSessionState {
     /// Typing in the team tab's chat box (keys go there, not the composer).
     /// When the event being applied happened (set while replaying a log, so
     /// the timeline and file map keep real times); None = now.
-    pub event_time: Option<chrono::DateTime<chrono::Local>>,
+    pub event_time: Option<jiff::Timestamp>,
     pub team_typing: bool,
     pub team_input: String,
     /// Sends a chat line right away (the host's command loop waits while
@@ -477,9 +559,6 @@ pub struct TuiSessionState {
     pub sidebar_open: bool,
     /// Bounding rect of the sidebar toggle chip in the status bar.
     pub sidebar_toggle_bounds: Option<ratatui::layout::Rect>,
-    /// Pick default LLM provider — TUI overlay.
-    pub provider_picker_open: bool,
-    pub provider_picker_index: usize,
     /// Selected row when `@` file completion panel is visible.
     pub at_menu_index: usize,
     /// OpenCode-style "Connect a provider" modal (`/connect`).
@@ -536,6 +615,10 @@ pub struct TuiSessionState {
     /// Session picker popup (interactive list with resume).
     pub session_picker_open: bool,
     pub session_picker_search: String,
+    /// Typed into the `/resume` picker when it next opens (`Ctrl+S` in find).
+    pub session_picker_preset: Option<String>,
+    /// A session picked by what it said: after resuming, go to that text.
+    pub find_after_resume: Option<String>,
     pub session_picker_index: usize,
     pub session_picker_entries: Vec<SessionPickerEntry>,
     /// Scroll offset for the session picker viewport.
@@ -615,8 +698,8 @@ pub struct TuiSessionState {
     pub composer_history_search_open: bool,
     pub composer_history_search_query: String,
     pub composer_history_search_index: usize,
-    /// Typed menu state used by viewport rendering.
-    pub menu_content: crate::tui::tui_types::MenuContent,
+    /// The prompt history when `Ctrl+R` opened, for drawing the matches.
+    pub composer_history_search_items: Vec<String>,
     /// Per-tool-block collapse override keyed by `call_id`.
     /// `Some(true)` = collapsed, `Some(false)` = expanded, absent = use default.
     pub tool_block_collapsed: HashMap<String, bool>,
@@ -688,6 +771,14 @@ pub struct TuiSessionState {
     pub transcript_overlay_scroll: usize,
     /// Open the transcript at this block (a `?` search pick).
     pub transcript_jump: Option<usize>,
+    /// Which find match inside the `transcript_jump` block to land on.
+    pub transcript_jump_nth: usize,
+    /// The find query the transcript overlay highlights (lowercase); set by
+    /// a `Ctrl+F` jump, cleared when the overlay closes.
+    pub transcript_find: Option<String>,
+    /// Where the `Ctrl+F` results were last drawn (dashboard): the rows and
+    /// the index of the match on the first one, for clicks.
+    pub find_hits: Option<(ratatui::layout::Rect, usize)>,
     /// Full-screen diff view (changes tab Enter / `/diff`).
     pub diff_overlay_open: bool,
     pub diff_overlay_scroll: usize,
@@ -901,15 +992,6 @@ pub enum SessionPickerKey {
     Char(char),
 }
 
-/// A key event for the default-provider picker overlay (crossterm-decoupled).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderPickerKey {
-    Cancel,
-    Up,
-    Down,
-    Accept,
-}
-
 /// A key event for the pinned-notes modal (crossterm-decoupled).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PinsModalKey {
@@ -930,13 +1012,6 @@ pub enum ConnectModalKey {
     Accept,
     Backspace,
     Char(char),
-}
-
-/// What an accepted provider-picker selection means; the loop routes it.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub enum ProviderPickerOutcome {
-    /// Set this provider as the default.
-    Apply(ProviderKind),
 }
 
 /// Result of applying a key to the question modal. Channel routing of an

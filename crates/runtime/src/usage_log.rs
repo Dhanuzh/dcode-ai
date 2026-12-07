@@ -1,7 +1,9 @@
 //! Token use across sessions (`/stats`): one line per finished turn in
 //! `~/.dcode-ai/usage.jsonl`, kept on this machine only.
 
-use chrono::{DateTime, Duration, Local, NaiveDate, Utc};
+use jiff::civil::Date as NaiveDate;
+use jiff::tz::TimeZone;
+use jiff::{SignedDuration, Span, Timestamp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::io::Write;
@@ -10,7 +12,7 @@ use std::path::{Path, PathBuf};
 /// One finished turn.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
 pub struct TurnUsage {
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     pub workspace: String,
     pub model: String,
     /// Every token processed: input, cache reads and writes, output.
@@ -41,6 +43,12 @@ pub struct TurnUsage {
     pub script_calls: u32,
     #[serde(default, skip_serializing_if = "is_zero")]
     pub script_kept_out: u64,
+    /// `model = "auto"` chose the model for this turn.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    /// Auto routing: what the turn would have cost more on the strong model.
+    #[serde(default, skip_serializing_if = "is_zero_f")]
+    pub saved_usd: f64,
 }
 
 fn is_zero32(n: &u32) -> bool {
@@ -61,10 +69,10 @@ pub fn code_mode_totals(entries: &[TurnUsage]) -> (u32, u32, u64) {
 
 /// Why Code Mode should be off, judged on the last 30 days: after enough
 /// scripts, they kept too little out of the conversation to be worth it.
-pub fn code_mode_verdict(entries: &[TurnUsage], now: DateTime<Utc>) -> Option<String> {
+pub fn code_mode_verdict(entries: &[TurnUsage], now: Timestamp) -> Option<String> {
     let recent: Vec<TurnUsage> = entries
         .iter()
-        .filter(|e| now - e.at <= Duration::days(30))
+        .filter(|e| now.duration_since(e.at) <= SignedDuration::from_hours(24 * 30))
         .cloned()
         .collect();
     let (scripts, _, kept) = code_mode_totals(&recent);
@@ -87,11 +95,11 @@ fn is_zero_f(n: &f64) -> bool {
 /// `/cost today|week|month`: tokens, cache hits and cost for the period, by
 /// day and model, with sub-agents counted separately.
 pub fn cost_lines(entries: &[TurnUsage], today: NaiveDate, days: i64) -> Vec<String> {
-    let since = today - Duration::days(days - 1);
+    let since = today - Span::new().days(days - 1);
     let picked: Vec<&TurnUsage> = entries
         .iter()
         .filter(|e| {
-            let d = e.at.with_timezone(&Local).date_naive();
+            let d = e.at.to_zoned_datetime(TimeZone::system()).date();
             d >= since && d <= today
         })
         .collect();
@@ -140,7 +148,7 @@ pub fn cost_lines(entries: &[TurnUsage], today: NaiveDate, days: i64) -> Vec<Str
         }
         by_model.entry(e.model.clone()).or_default().add(e);
         by_day
-            .entry(e.at.with_timezone(&Local).date_naive())
+            .entry(e.at.to_zoned_datetime(TimeZone::system()).date())
             .or_default()
             .add(e);
     }
@@ -184,7 +192,7 @@ pub fn cost_lines(entries: &[TurnUsage], today: NaiveDate, days: i64) -> Vec<Str
         for (d, s) in &by_day {
             lines.push(format!(
                 "  {} {:>8}{}{}",
-                d.format("%a %d %b"),
+                d.strftime("%a %d %b"),
                 fmt_tokens(s.tokens),
                 hit(s),
                 money(s.cost)
@@ -213,6 +221,10 @@ pub fn cost_lines(entries: &[TurnUsage], today: NaiveDate, days: i64) -> Vec<Str
             money(agents.cost)
         ));
     }
+    if let Some(line) = routing_line(&picked) {
+        lines.push(String::new());
+        lines.push(line);
+    }
     let owned: Vec<TurnUsage> = picked.iter().map(|e| (*e).clone()).collect();
     let (scripts, calls, kept) = code_mode_totals(&owned);
     if scripts > 0 {
@@ -224,6 +236,27 @@ pub fn cost_lines(entries: &[TurnUsage], today: NaiveDate, days: i64) -> Vec<Str
         ));
     }
     lines
+}
+
+/// `model = "auto"`: how many turns took the cheaper model and what that
+/// saved against the strong model for everything.
+fn routing_line(entries: &[&TurnUsage]) -> Option<String> {
+    let auto: Vec<&TurnUsage> = entries.iter().copied().filter(|e| e.auto).collect();
+    if auto.is_empty() {
+        return None;
+    }
+    let cheap = auto.iter().filter(|e| e.saved_usd > 0.0).count();
+    let saved: f64 = auto.iter().map(|e| e.saved_usd).sum();
+    let spent: f64 = auto.iter().map(|e| e.cost_usd).sum();
+    let pct = if spent + saved > 0.0 {
+        format!(" ({:.0}% less)", saved * 100.0 / (spent + saved))
+    } else {
+        String::new()
+    };
+    Some(format!(
+        "Auto routing: {cheap} of {} turns on the cheaper model — saved ~${saved:.2}{pct} against the strong model for everything",
+        auto.len()
+    ))
 }
 
 /// The log is cut back to this many lines when it grows past twice that.
@@ -295,7 +328,7 @@ mod code_mode_tests {
 
     fn turn(scripts: u32, kept: u64) -> TurnUsage {
         TurnUsage {
-            at: Utc::now(),
+            at: Timestamp::now(),
             scripts,
             script_calls: scripts * 3,
             script_kept_out: kept,
@@ -305,7 +338,7 @@ mod code_mode_tests {
 
     #[test]
     fn code_mode_is_judged_on_what_it_keeps_out() {
-        let now = Utc::now();
+        let now = Timestamp::now();
         // Too few scripts to judge.
         assert!(code_mode_verdict(&[turn(5, 0)], now).is_none());
         // Plenty kept out: stays on.
@@ -313,8 +346,12 @@ mod code_mode_tests {
         // Many scripts, little kept out: off.
         let v = code_mode_verdict(&[turn(25, 25 * 50)], now).unwrap();
         assert!(v.contains("Code Mode is off"), "{v}");
-        let lines =
-            cost_lines(&[turn(4, 8_000)], now.with_timezone(&Local).date_naive(), 1).join("\n");
+        let lines = cost_lines(
+            &[turn(4, 8_000)],
+            now.to_zoned_datetime(TimeZone::system()).date(),
+            1,
+        )
+        .join("\n");
         assert!(
             lines.contains("Code Mode: 4 scripts ran 12 tool calls"),
             "{lines}"
@@ -323,11 +360,11 @@ mod code_mode_tests {
 }
 
 pub fn summary_lines(entries: &[TurnUsage], today: NaiveDate, days: i64) -> Vec<String> {
-    let since = today - Duration::days(days - 1);
+    let since = today - Span::new().days(days - 1);
     let mut per_day: BTreeMap<NaiveDate, (u64, u32)> = BTreeMap::new();
     let mut per_project: BTreeMap<String, u64> = BTreeMap::new();
     for e in entries {
-        let day = e.at.with_timezone(&Local).date_naive();
+        let day = e.at.to_zoned_datetime(TimeZone::system()).date();
         if day < since || day > today {
             continue;
         }
@@ -353,7 +390,7 @@ pub fn summary_lines(entries: &[TurnUsage], today: NaiveDate, days: i64) -> Vec<
         let bar = "█".repeat(((tokens * 20).div_ceil(max)) as usize);
         lines.push(format!(
             "  {} {:<20} {:>7}  {}",
-            day.format("%a %d %b"),
+            day.strftime("%a %d %b"),
             bar,
             fmt_tokens(tokens),
             if turns == 0 {
@@ -362,7 +399,7 @@ pub fn summary_lines(entries: &[TurnUsage], today: NaiveDate, days: i64) -> Vec<
                 format!("{turns} turn{}", if turns == 1 { "" } else { "s" })
             }
         ));
-        day += Duration::days(1);
+        day = day.tomorrow().expect("a date after this one");
     }
     lines.push(String::new());
     lines.push("By project:".into());
@@ -384,7 +421,7 @@ mod tests {
 
     fn turn(days_ago: i64, ws: &str, tokens: u64) -> TurnUsage {
         TurnUsage {
-            at: Utc::now() - Duration::days(days_ago),
+            at: Timestamp::now() - SignedDuration::from_hours(24 * days_ago),
             workspace: ws.into(),
             model: "m".into(),
             tokens,
@@ -400,7 +437,7 @@ mod tests {
             turn(1, "/w/site", 300_000),
             turn(40, "/w/old", 9_000_000),
         ];
-        let today = Local::now().date_naive();
+        let today = jiff::ZonedDateTime::now().date();
         let lines = summary_lines(&entries, today, 14);
         assert!(lines[0].contains("2.3M in 3 turns"), "{lines:?}");
         assert!(
@@ -429,9 +466,46 @@ mod tests {
     }
 
     #[test]
+    fn cost_shows_what_auto_routing_saved() {
+        let t = |model: &str, cost: f64, saved: f64| TurnUsage {
+            at: Timestamp::now(),
+            model: model.into(),
+            tokens: 1000,
+            cost_usd: cost,
+            auto: true,
+            saved_usd: saved,
+            ..Default::default()
+        };
+        let entries = vec![
+            t("claude-haiku", 0.10, 0.90),
+            t("claude-haiku", 0.10, 0.90),
+            t("claude-opus", 1.00, 0.0),
+        ];
+        let today = jiff::ZonedDateTime::now().date();
+        let lines = cost_lines(&entries, today, 1);
+        let line = lines
+            .iter()
+            .find(|l| l.starts_with("Auto routing"))
+            .expect("routing line");
+        assert!(line.contains("2 of 3 turns"), "{line}");
+        assert!(line.contains("~$1.80 (60% less)"), "{line}");
+        // Without auto turns there is no such line, and old lines load.
+        let old: TurnUsage = serde_json::from_str(
+            r#"{"at":"2026-11-30T10:00:00Z","workspace":"/w","model":"m","tokens":5}"#,
+        )
+        .unwrap();
+        assert!(!old.auto);
+        assert!(
+            !cost_lines(&[old], today, 1)
+                .iter()
+                .any(|l| l.starts_with("Auto routing"))
+        );
+    }
+
+    #[test]
     fn cost_shows_cache_hits_money_and_sub_agents() {
         let t = |model: &str, read: u64, fresh: u64, parent: &str| TurnUsage {
-            at: Utc::now(),
+            at: Timestamp::now(),
             model: model.into(),
             tokens: read + fresh + 1_000,
             input: fresh,
@@ -446,7 +520,7 @@ mod tests {
             t("claude-opus-5-5", 80_000, 20_000, ""),
             t("claude-haiku-5-5", 0, 50_000, "s1"),
         ];
-        let lines = cost_lines(&entries, Local::now().date_naive(), 1);
+        let lines = cost_lines(&entries, jiff::ZonedDateTime::now().date(), 1);
         assert!(
             lines[0].starts_with("Usage today: 253.0k tokens in 3 turns"),
             "{lines:?}"
@@ -467,12 +541,12 @@ mod tests {
         );
         // Old lines (tokens only) still count, without a split.
         let old = [TurnUsage {
-            at: Utc::now(),
+            at: Timestamp::now(),
             tokens: 5_000,
             model: "m".into(),
             ..Default::default()
         }];
-        let lines = cost_lines(&old, Local::now().date_naive(), 7);
+        let lines = cost_lines(&old, jiff::ZonedDateTime::now().date(), 7);
         assert!(lines[0].contains("5.0k tokens in 1 turns"), "{lines:?}");
     }
 }

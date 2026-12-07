@@ -2205,10 +2205,6 @@ impl Repl {
                         g.push_error(format!("Failed to create branch: {}", name));
                     }
                 }
-                TuiCmd::ApplyDefaultProvider(p) => {
-                    self.apply_provider_in_session(p, ReplOutput::Tui(&tui_state))
-                        .await?;
-                }
                 TuiCmd::ApplyModel(model_name) => {
                     let resolved = self.runtime.config().model.resolve_alias(&model_name);
                     let mut cfg = self.runtime.config().clone();
@@ -2432,12 +2428,15 @@ impl Repl {
                                     g.transcript_follow_tail = true;
                                     g.touch_transcript();
                                     g.set_busy(false);
+                                    // Picked by what it said: go to that text.
+                                    g.show_find_after_resume();
                                 }
                                 show_restored_goal(&self.runtime.goal_cell(), &tui_state);
                             }
                             Err(e) => {
                                 if let Ok(mut g) = tui_state.lock() {
                                     g.set_busy(false);
+                                    g.find_after_resume = None;
                                     g.push_error(format!("Failed to resume session: {e}"));
                                 }
                             }
@@ -3229,7 +3228,7 @@ fn daily_jira_summary(ws: &std::path::Path) -> Option<Vec<String>> {
     if !link.daily_summary {
         return None;
     }
-    let today = chrono::Local::now().date_naive();
+    let today = jiff::ZonedDateTime::now().date();
     let marker = dcode_ai_common::board::board_path(ws).with_file_name("today-shown");
     if std::fs::read_to_string(&marker)
         .ok()

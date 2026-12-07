@@ -861,13 +861,13 @@ impl Repl {
                         if prompt.is_empty() {
                             Err("usage: /schedule add \"weekdays 09:00\" [--auto] <what to do> — when: daily 9am · weekdays 09:00 · mon 18:30 · every 2h · cron (0 9 * * 1-5); --auto lets it run commands and edit files".into())
                         } else {
-                            list.add(&when, &prompt, if auto { "auto" } else { "plan" }, chrono::Local::now())
+                            list.add(&when, &prompt, if auto { "auto" } else { "plan" }, &jiff::ZonedDateTime::now())
                                 .map(|n| {
                                     let next = list.items.iter().find(|s| s.id == n).and_then(|s| s.next_run);
                                     format!(
                                         "#{n} added — {}{}",
                                         when.trim(),
-                                        next.map(|t| format!(", next {}", t.format("%a %d %b %H:%M"))).unwrap_or_default()
+                                        next.map(|t| format!(", next {}", dcode_ai_cli::schedule::local_time(t))).unwrap_or_default()
                                     )
                                 })
                         }
@@ -886,7 +886,8 @@ impl Repl {
                                 s.paused = pause;
                                 if !pause {
                                     s.next_run = dcode_ai_cli::schedule::When::parse(&s.when)
-                                        .and_then(|w| w.next_after(chrono::Local::now()));
+                                        .and_then(|w| w.next_after(&jiff::ZonedDateTime::now()))
+                                        .map(|t| t.timestamp());
                                 }
                                 Ok(format!("#{} {}", s.id, if pause { "paused" } else { "resumed" }))
                             }
@@ -895,7 +896,7 @@ impl Repl {
                     }
                     "run" => match id(words.next()).and_then(|n| list.items.iter_mut().find(|s| s.id == n)) {
                         Some(s) => {
-                            s.next_run = Some(chrono::Local::now());
+                            s.next_run = Some(jiff::Timestamp::now());
                             Ok(format!("#{} runs now", s.id))
                         }
                         None => Err("usage: /schedule run <n>".into()),
@@ -911,7 +912,7 @@ impl Repl {
                                 s.when,
                                 if s.paused { " (paused)" } else { "" },
                                 if s.mode == "auto" { "auto" } else { "read-only" },
-                                s.next_run.map(|t| t.format("%a %d %b %H:%M").to_string()).unwrap_or_else(|| "—".into()),
+                                s.next_run.map(dcode_ai_cli::schedule::local_time).unwrap_or_else(|| "—".into()),
                                 s.prompt.chars().take(60).collect::<String>()
                             ));
                         }
@@ -1124,7 +1125,7 @@ impl Repl {
                             out.eprintln("[board] link Jira first: /board jira <PROJECT-KEY>");
                             return Ok(true);
                         }
-                        let lines = dcode_ai_cli::jira_sync::today_lines(&b, chrono::Local::now().date_naive());
+                        let lines = dcode_ai_cli::jira_sync::today_lines(&b, jiff::ZonedDateTime::now().date());
                         match &out {
                             ReplOutput::Tui(st) => {
                                 if let Ok(mut g) = st.lock() {
@@ -1480,7 +1481,7 @@ impl Repl {
                                 l.assignee.as_deref().map(|n| format!(", only tickets assigned to {n}")).unwrap_or_default(),
                                 if l.sprint { ", open sprints only" } else { "" },
                                 l.server,
-                                l.last_sync.map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string()).unwrap_or_else(|| "never".into())
+                                l.last_sync.map(|t| t.to_zoned_datetime(jiff::tz::TimeZone::system()).strftime("%H:%M").to_string()).unwrap_or_else(|| "never".into())
                             )),
                             None => out.println("[board] /board jira <PROJECT-KEY> [site] [me|assignee <name>] [sprint] links the board's Jira space to a project, through Atlassian's MCP server (dcode-ai mcp add atlassian --transport http https://mcp.atlassian.com/v1/mcp, then dcode-ai mcp login atlassian)"),
                         }
@@ -2238,8 +2239,8 @@ impl Repl {
             });
         // Due runs.
         let mut list = Schedules::load(&ws);
-        let now = chrono::Local::now();
-        let due = list.due(now);
+        let now = jiff::ZonedDateTime::now();
+        let due = list.due(&now);
         let mut changed = false;
         for id in due {
             if self.schedule_runs.iter().any(|(i, _, _, _)| *i == id) {
@@ -2251,7 +2252,7 @@ impl Repl {
             // A lapsed sign-in would only fail the run: skip it and say why.
             if let Some(problem) = dcode_ai_cli::signin::known_problem() {
                 notes.push(format!("Scheduled run #{id} skipped: {problem}"));
-                list.started(id, "", now);
+                list.started(id, "", &now);
                 changed = true;
                 continue;
             }
@@ -2261,12 +2262,12 @@ impl Repl {
                         "Scheduled run #{id} started: {}",
                         s.prompt.chars().take(60).collect::<String>()
                     ));
-                    list.started(id, &session, now);
+                    list.started(id, &session, &now);
                     self.schedule_runs.push((id, session, child, branch));
                 }
                 Err(e) => {
                     notes.push(format!("Scheduled run #{id} couldn't start: {e}"));
-                    list.started(id, "", now);
+                    list.started(id, "", &now);
                 }
             }
             changed = true;

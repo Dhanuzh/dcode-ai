@@ -69,7 +69,7 @@ async fn api(
     method: &str,
     body: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
-    let v: serde_json::Value = reqwest::Client::new()
+    let v: serde_json::Value = dcode_ai_core::http::client()
         .post(format!("https://slack.com/api/{method}"))
         .bearer_auth(token)
         .json(&body)

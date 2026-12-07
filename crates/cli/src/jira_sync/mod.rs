@@ -957,7 +957,7 @@ pub async fn sync(mcp: &dyn Mcp, ws: &Path) -> Result<Report, String> {
             }
         }
         if let Some(l) = b.jira.as_mut() {
-            l.last_sync = Some(chrono::Utc::now());
+            l.last_sync = Some(jiff::Timestamp::now());
             l.last_error = errors.first().cloned();
         }
     })

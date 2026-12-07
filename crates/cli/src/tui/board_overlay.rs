@@ -376,7 +376,7 @@ fn queue_comment(
         };
         r.outbox
             .push(dcode_ai_common::board::OutComment { body, internal });
-        c.updated = chrono::Utc::now();
+        c.updated = jiff::Timestamp::now();
         true
     })
 }
@@ -548,9 +548,11 @@ fn sync_line(board: &Board, g: &TuiSessionState) -> String {
         return "Jira not linked · /board jira <PROJECT>".into();
     };
     let status = g.board_syncer.as_ref().map(|s| s.status());
-    let when = link
-        .last_sync
-        .map(|t| t.with_timezone(&chrono::Local).format("%H:%M").to_string());
+    let when = link.last_sync.map(|t| {
+        t.to_zoned_datetime(jiff::tz::TimeZone::system())
+            .strftime("%H:%M")
+            .to_string()
+    });
     match (status, when) {
         (Some(s), _) if s.starts_with("syncing") => "⇄ syncing…".into(),
         (Some(s), Some(w)) if s.contains('⚠') => format!("⇄ {w} · {s}"),
@@ -1197,7 +1199,7 @@ pub(crate) fn run_board_overlay(
                                             .collect();
                                         if let Some(c) = b.card_mut(k) {
                                             c.blocked_by = keys.clone();
-                                            c.updated = chrono::Utc::now();
+                                            c.updated = jiff::Timestamp::now();
                                         }
                                         keys
                                     })
@@ -1344,7 +1346,7 @@ pub(crate) fn run_board_overlay(
                                     Typing::Assignee(k) => Board::update(&ws, |b| {
                                         if let Some(c) = b.card_mut(k) {
                                             c.assignee = (!text.is_empty()).then(|| text.clone());
-                                            c.updated = chrono::Utc::now();
+                                            c.updated = jiff::Timestamp::now();
                                         }
                                     })
                                     .map(|_| {
@@ -1483,7 +1485,7 @@ pub(crate) fn run_board_overlay(
                                     let _ = Board::update(&ws, |b| {
                                         if let Some(c) = b.card_mut(&key) {
                                             c.priority = c.priority.next();
-                                            c.updated = chrono::Utc::now();
+                                            c.updated = jiff::Timestamp::now();
                                         }
                                     });
                                     board = Board::load(&ws);
@@ -1602,7 +1604,7 @@ pub(crate) fn run_board_overlay(
                                 let _ = Board::update(&ws, |b| {
                                     if let Some(c) = b.card_mut(&key) {
                                         c.priority = c.priority.next();
-                                        c.updated = chrono::Utc::now();
+                                        c.updated = jiff::Timestamp::now();
                                     }
                                 });
                                 board = Board::load(&ws);
@@ -1614,7 +1616,7 @@ pub(crate) fn run_board_overlay(
                                 let _ = Board::update(&ws, |b| {
                                     if let Some(c) = b.card_mut(&key) {
                                         c.gate = !c.gate;
-                                        c.updated = chrono::Utc::now();
+                                        c.updated = jiff::Timestamp::now();
                                     }
                                 });
                                 board = Board::load(&ws);

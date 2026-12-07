@@ -125,7 +125,7 @@ fn cap_replayed(ev: &mut AgentEvent) {
 const RESUME_VISIBLE_BLOCKS: usize = 3000;
 
 /// When a log line was written (`ts` of its envelope), if it says.
-fn line_time(line: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+fn line_time(line: &str) -> Option<jiff::Timestamp> {
     let at = line.find("\"ts\":\"")? + 6;
     let end = at + line[at..].find('"')?;
     line[at..end].parse().ok()
@@ -143,16 +143,11 @@ fn read_events(log_path: &Path) -> Vec<AgentEvent> {
 }
 
 /// [`read_events`] with when each event happened (from the log).
-fn read_events_timed(log_path: &Path) -> Vec<(Option<chrono::DateTime<chrono::Utc>>, AgentEvent)> {
+fn read_events_timed(log_path: &Path) -> Vec<(Option<jiff::Timestamp>, AgentEvent)> {
     let chain = session_log_chain(log_path);
     let several = chain.len() > 1;
     // (when, which log, line in it, event)
-    let mut out: Vec<(
-        Option<chrono::DateTime<chrono::Utc>>,
-        usize,
-        usize,
-        AgentEvent,
-    )> = Vec::new();
+    let mut out: Vec<(Option<jiff::Timestamp>, usize, usize, AgentEvent)> = Vec::new();
     for (file, path) in chain.iter().enumerate() {
         let Ok(raw) = std::fs::read_to_string(path) else {
             continue;
@@ -236,7 +231,7 @@ pub async fn replay_event_log_into_state(log_path: &Path, state: &Arc<Mutex<TuiS
         g.replaying = true;
         for (at, ev) in &events {
             // Real times for the timeline and the files tab.
-            g.event_time = at.map(|t| t.with_timezone(&chrono::Local));
+            g.event_time = *at;
             g.apply_event(ev);
         }
         g.event_time = None;
@@ -535,10 +530,7 @@ mod tests {
         replay_event_log_into_state(&log, &st).await;
         let g = st.lock().unwrap();
         let at = g.file_map.files["src/a.rs"].last_at.unwrap();
-        assert_eq!(
-            at.with_timezone(&chrono::Utc).to_rfc3339(),
-            "2026-10-01T10:00:00+00:00"
-        );
+        assert_eq!(at.to_string(), "2026-10-01T10:00:00Z");
         assert!(
             crate::tui::activity::ago(Some(at)).ends_with('d'),
             "days ago, not seconds"

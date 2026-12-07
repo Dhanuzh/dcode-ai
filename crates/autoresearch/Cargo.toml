@@ -17,7 +17,7 @@ serde = { workspace = true, features = ["derive"] }
 anyhow = { workspace = true }
 
 # Time handling
-chrono = { version = "0.4", features = ["serde"] }
+jiff = { workspace = true }
 
 # Regex for metric parsing
 regex = "1"
