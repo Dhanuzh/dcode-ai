@@ -47,7 +47,8 @@ rand = "0.8"
 urlencoding = "2"
 url = "2"
 notify-rust = { version = "4", optional = true }
-snow = "0.9"
+# Only what invites use: Noise_NNpsk0_25519_ChaChaPoly_BLAKE2s.
+snow = { version = "0.10", default-features = false, features = ["std", "use-curve25519", "use-chacha20poly1305", "use-blake2", "use-getrandom"] }
 # Direct peer-to-peer invites: hole-punched QUIC, dialed by public key.
 iroh = { version = "1.4", default-features = false, features = ["tls-ring", "portmapper"], optional = true }
 qrcode = { version = "0.14", default-features = false }

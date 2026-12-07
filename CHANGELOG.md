@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1 — 2026-12-07
+
+### Security
+- **Invite encryption updated** to snow 0.10.3 (RUSTSEC-2026-0626: a
+  tampered handshake could stop an invite connection).
+- **serde_json 1.0.157** (RUSTSEC-2026-0649, RUSTSEC-2026-0650: deeply
+  nested JSON from an untrusted source could overflow the stack).
+- curve25519-dalek 5.1.0 (RUSTSEC-2026-0620; only affected AVX-512
+  builds, which dcode-ai doesn't use). A yanked pin-project-lite replaced.
+
 ## 1.2.0 — 2026-12-07
 
 ### Changed

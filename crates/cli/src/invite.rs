@@ -232,6 +232,7 @@ async fn handshake_guest(
 ) -> std::io::Result<Cipher> {
     let mut noise = snow::Builder::new(PATTERN.parse().map_err(io_err)?)
         .psk(0, &psk(key))
+        .map_err(io_err)?
         .build_initiator()
         .map_err(io_err)?;
     write.write_all(MAGIC).await?;
@@ -254,6 +255,7 @@ async fn handshake_host(
 ) -> std::io::Result<Cipher> {
     let mut noise = snow::Builder::new(PATTERN.parse().map_err(io_err)?)
         .psk(0, &psk(key))
+        .map_err(io_err)?
         .build_responder()
         .map_err(io_err)?;
     let mut buf = vec![0u8; 1024];
