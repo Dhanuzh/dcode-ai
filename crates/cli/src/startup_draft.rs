@@ -144,10 +144,11 @@ fn read_keys(stop: &AtomicBool) -> Draft {
             break;
         };
         if apply(&mut draft, &ev) == Step::Quit {
-            if let Some(r) = RUNNING.lock().ok().and_then(|mut g| g.take()) {
+            // `_running`: on Windows `restore` needs nothing from it.
+            if let Some(_running) = RUNNING.lock().ok().and_then(|mut g| g.take()) {
                 restore(
                     #[cfg(unix)]
-                    &r.saved,
+                    &_running.saved,
                 );
             }
             let _ = write!(std::io::stdout(), "\r\x1b[2K");
