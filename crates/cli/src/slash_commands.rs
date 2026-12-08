@@ -302,7 +302,9 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/init" => "create .dcode.toml + instructions + AGENTS.md",
         "/ide" => "pull editor selection/open files into context",
         "/import" => "import Claude Code CLAUDE.md (or /import chats)",
-        "/feedback" => "report a bug or request a feature",
+        "/feedback" => {
+            "bug report or feature request (prefilled GitHub issue), rate the last reply good/bad (kept locally), security report; /feedback list"
+        }
         "/recap" => {
             "today in a card (and a short video): commits, lines, sessions, tokens, streaks and achievements — opens the picture; --inline shows it here"
         }

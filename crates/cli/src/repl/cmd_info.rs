@@ -888,13 +888,113 @@ impl Repl {
                 }
             }
             "/feedback" => {
-                let log = self.runtime.event_log_path();
-                out.println("[feedback] Found a bug or have a request? Open an issue:");
-                out.println("  https://github.com/Dhanuzh/dcode-ai/issues/new");
-                out.println(&format!(
-                    "  Attach this session's log if it helps: {}",
-                    log.display()
-                ));
+                use dcode_ai_cli::feedback::{self, Kind};
+                let arg = rest.trim();
+                let (word, note) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
+                let note = note.trim();
+                if word.is_empty() {
+                    if let ReplOutput::Tui(st) = &out
+                        && let Ok(mut g) = st.lock()
+                    {
+                        g.choice_prompts
+                            .push_front(dcode_ai_cli::tui::menus::feedback_menu());
+                        g.touch_transcript();
+                        return Ok(true);
+                    }
+                    out.println(
+                        "[feedback] /feedback bug|feature [note] — opens a prefilled GitHub issue",
+                    );
+                    out.println("[feedback] /feedback good|bad [note] — rates the last reply (kept on this machine)");
+                    out.println("[feedback] /feedback security — report a vulnerability privately");
+                    out.println("[feedback] /feedback list — your ratings so far");
+                    return Ok(true);
+                }
+                if word == "list" {
+                    let ratings = feedback::ratings_path()
+                        .map(|p| feedback::load(&p))
+                        .unwrap_or_default();
+                    for line in feedback::summary(&ratings, 10) {
+                        out.println(&format!("[feedback] {line}"));
+                    }
+                    return Ok(true);
+                }
+                let Some(kind) = Kind::parse(word) else {
+                    out.eprintln("usage: /feedback [bug|feature|good|bad|security|list] [note]");
+                    return Ok(true);
+                };
+                let model = self.runtime.model().to_string();
+                match kind {
+                    Kind::Good | Kind::Bad => {
+                        use dcode_ai_common::message::Role;
+                        let msgs = self.runtime.messages();
+                        let last_text = |role: Role| {
+                            msgs.iter()
+                                .rev()
+                                .filter(|m| m.role == role && m.tool_call_id.is_none())
+                                .map(|m| m.content.to_summary_text())
+                                .find(|t| !t.trim().is_empty())
+                                .unwrap_or_default()
+                        };
+                        let reply = last_text(Role::Assistant);
+                        if reply.is_empty() {
+                            out.println("[feedback] no reply to rate yet");
+                            return Ok(true);
+                        }
+                        let rating = feedback::Rating::new(
+                            kind == Kind::Good,
+                            self.runtime.session_id(),
+                            &model,
+                            note,
+                            &last_text(Role::User),
+                            &reply,
+                        );
+                        match feedback::ratings_path()
+                            .ok_or_else(|| std::io::Error::other("no home folder"))
+                            .and_then(|p| feedback::record(&p, &rating))
+                        {
+                            Ok(()) => out.println(&format!(
+                                "[feedback] thanks — rated {} (kept on this machine; /feedback list)",
+                                kind.word()
+                            )),
+                            Err(e) => out.eprintln(&format!("[feedback] couldn't save: {e}")),
+                        }
+                    }
+                    Kind::Bug | Kind::Feature | Kind::Security => {
+                        if kind == Kind::Bug {
+                            let log = self.runtime.event_log_path();
+                            match dcode_ai_cli::bugreport::write_report(
+                                &dcode_ai_cli::bugreport::Inputs {
+                                    workspace: self.runtime.workspace_root(),
+                                    session_id: self.runtime.session_id(),
+                                    event_log: &log,
+                                    model: &model,
+                                },
+                            ) {
+                                Ok(p) => out.println(&format!(
+                                    "[feedback] report written (secrets masked — read it, then attach it to the issue): {}",
+                                    p.display()
+                                )),
+                                Err(e) => out.eprintln(&format!("[feedback] no report file: {e}")),
+                            }
+                        }
+                        if kind == Kind::Security {
+                            out.println("[feedback] please don't open a public issue for a vulnerability — use the private form:");
+                        }
+                        let info = feedback::EnvInfo::current(&model);
+                        if let Some(url) = feedback::report_url(kind, note, &info) {
+                            // Over SSH there is no browser here: show the
+                            // whole (long) link only then.
+                            let remote = std::env::var_os("SSH_CONNECTION").is_some();
+                            if !remote && dcode_ai_cli::tui::app::open_link_in_system(&url).is_ok()
+                            {
+                                out.println("[feedback] opened in your browser — nothing is sent until you submit it there");
+                            } else {
+                                out.println("[feedback] open this link — nothing is sent until you submit it there:");
+                                out.println(&format!("  {url}"));
+                            }
+                        }
+                    }
+                }
             }
 
             _ => {}

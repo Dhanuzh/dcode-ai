@@ -361,6 +361,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **Pins through compaction:** `/pin <fact>` keeps a fact word for word through every compaction; `/compact` says what went into the summary.
 - **`/tasks`:** everything running in one list — shells, background jobs, sub-agents, schedules and the goal; `/tasks stop <ref>` ends one.
 - **`/bugreport`:** one file for an issue — version, the newest crash, the log, config and recent events, secrets masked.
+- **`/feedback`:** a picker — bug report or feature request as a prefilled GitHub issue (you review and submit it), rate the last reply good/bad (kept on your machine; `/feedback list`), or report a vulnerability privately.
 
 ### 🤖 Agents and automation
 

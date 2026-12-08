@@ -309,6 +309,29 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
     ),
     ("/budget", &[("off", false, "no budget (or /budget <usd>)")]),
     (
+        "/feedback",
+        &[
+            (
+                "bug",
+                true,
+                "[note]: a prefilled GitHub issue + report file",
+            ),
+            ("feature", true, "[note]: a prefilled feature request"),
+            (
+                "good",
+                true,
+                "[note]: the last reply was good (kept locally)",
+            ),
+            (
+                "bad",
+                true,
+                "[note]: the last reply was wrong (kept locally)",
+            ),
+            ("security", false, "report a vulnerability privately"),
+            ("list", false, "your ratings so far"),
+        ],
+    ),
+    (
         "/checkpoint",
         &[
             ("list", false, "the saved checkpoints"),
@@ -1045,6 +1068,7 @@ mod tests {
     fn every_menu_option_is_handled() {
         let handlers = [
             include_str!("../repl.rs"),
+            include_str!("../feedback.rs"),
             include_str!("../repl_helpers.rs"),
             include_str!("../repl/cmd_choice.rs"),
             include_str!("../repl/cmd_doctor.rs"),

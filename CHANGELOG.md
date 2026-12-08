@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.3 — 2026-12-08
+
+### New
+- **`/feedback` picker:** bug report · feature request · good result · bad
+  result · security issue; a note goes in the prompt, Enter sends it.
+  - `/feedback bug|feature [note]` opens a **prefilled GitHub issue**
+    (version, OS, terminal, model, your note; no paths or names) — nothing is
+    sent until you submit it. A bug also writes the masked report file to
+    attach.
+  - `/feedback good|bad [note]` rates the last reply; kept only in
+    `~/.dcode-ai/feedback.jsonl`. `/feedback list` shows the tally.
+  - `/feedback security` opens the private advisory form.
+
+### Fixed
+- **Opening links on Windows** cut URLs at `&` (`cmd /C start`); now opened
+  without a shell.
+
 ## 1.3.2 — 2026-12-08
 
 ### New

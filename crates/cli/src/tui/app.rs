@@ -1829,11 +1829,12 @@ pub(crate) fn open_file_in_editor(
     }
 }
 
-pub(crate) fn open_link_in_system(target: &str) -> std::io::Result<()> {
+pub fn open_link_in_system(target: &str) -> std::io::Result<()> {
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/C", "start", "", target])
+        // Not `cmd /C start`: cmd splits a URL at `&` (query strings).
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", target])
             .spawn()?;
     }
     #[cfg(target_os = "macos")]

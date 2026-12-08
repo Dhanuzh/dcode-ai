@@ -17,6 +17,8 @@ pub enum Menu {
     Kick(Vec<String>),
     /// Tick off which to-do (ids).
     TodoDone(Vec<String>),
+    /// `/feedback`: which kind.
+    Feedback,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -157,6 +159,20 @@ pub fn todo_menu(g: &TuiSessionState) -> Option<ChoicePrompt> {
     ))
 }
 
+/// `/feedback`'s picker: choosing puts `/feedback <kind> ` in the composer
+/// for an optional note.
+pub fn feedback_menu() -> ChoicePrompt {
+    use crate::feedback::Kind;
+    let mut options: Vec<String> = Kind::ALL.iter().map(|k| k.label().to_string()).collect();
+    options.push("Close".into());
+    prompt(
+        "Feedback",
+        vec!["Pick one, add a note if you like, then Enter.".into()],
+        options,
+        Menu::Feedback,
+    )
+}
+
 /// Carries out a choice; anything the caller must do is returned.
 pub fn chosen(menu: Menu, index: usize, g: &mut TuiSessionState) -> MenuEffect {
     match menu {
@@ -274,12 +290,45 @@ pub fn chosen(menu: Menu, index: usize, g: &mut TuiSessionState) -> MenuEffect {
             .cloned()
             .map(MenuEffect::TodoDone)
             .unwrap_or(MenuEffect::None),
+        Menu::Feedback => {
+            if let Some(kind) = crate::feedback::Kind::ALL.get(index) {
+                g.set_input_text(format!("/feedback {} ", kind.word()));
+            }
+            MenuEffect::None
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn feedback_menu_fills_the_composer() {
+        let menu = feedback_menu();
+        assert_eq!(menu.options.len(), 6);
+        assert_eq!(menu.esc_index, 5, "Esc closes");
+        let mut g = TuiSessionState::new(
+            "s".into(),
+            "m".into(),
+            "@build".into(),
+            "default".into(),
+            std::path::PathBuf::from("/tmp"),
+            false,
+        );
+        assert_eq!(chosen(Menu::Feedback, 3, &mut g), MenuEffect::None);
+        assert_eq!(g.input_buffer, "/feedback bad ");
+        let mut g = TuiSessionState::new(
+            "s".into(),
+            "m".into(),
+            "@build".into(),
+            "default".into(),
+            std::path::PathBuf::from("/tmp"),
+            false,
+        );
+        chosen(Menu::Feedback, 5, &mut g);
+        assert!(g.input_buffer.is_empty(), "Close leaves the composer alone");
+    }
 
     #[test]
     fn kick_and_todo_menus_pick_from_a_list() {

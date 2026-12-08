@@ -8,6 +8,7 @@ pub mod bugreport;
 pub mod chat_image;
 pub mod checkpoints;
 pub mod diagram;
+pub mod feedback;
 pub mod ffmpeg_setup;
 pub mod file_mentions;
 pub mod handoff;
