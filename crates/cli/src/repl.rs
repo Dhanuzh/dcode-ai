@@ -33,6 +33,7 @@ mod cmd_doctor;
 mod cmd_ext;
 mod cmd_info;
 mod cmd_mcp;
+mod cmd_more;
 mod cmd_session;
 mod cmd_settings;
 mod cmd_team;
@@ -160,6 +161,91 @@ impl Repl {
                 Err(e) => tracing::info!("next-prompt suggestion: {e}"),
             }
         });
+    }
+
+    /// Carry out what the agent asked for with `schedule_wakeup`,
+    /// `schedule_task`, `enter_worktree` and `exit_worktree`.
+    fn handle_session_requests(
+        &mut self,
+        st: &Arc<Mutex<TuiSessionState>>,
+        pending: &mut VecDeque<TuiCmd>,
+    ) {
+        use dcode_ai_cli::loop_task::{LoopTask, fmt_duration};
+        use dcode_ai_common::event::SessionRequest;
+        let requests = match st.lock() {
+            Ok(mut g) if !g.busy => std::mem::take(&mut g.session_requests),
+            _ => return,
+        };
+        for request in requests {
+            let note = match request {
+                SessionRequest::Loop { prompt, every_secs } => {
+                    let every = every_secs.map(std::time::Duration::from_secs);
+                    let first = every.unwrap_or(std::time::Duration::from_secs(600));
+                    let line = format!(
+                        "↻ the agent will look again in {}: {prompt} · /loop stop ends it",
+                        fmt_duration(first)
+                    );
+                    self.loop_task = Some(LoopTask::new(prompt, every).starting_in(first));
+                    line
+                }
+                SessionRequest::StopLoop => {
+                    if let Ok(mut g) = st.lock() {
+                        g.loop_label = None;
+                    }
+                    match self.loop_task.take() {
+                        Some(_) => "↻ loop stopped by the agent".into(),
+                        None => continue,
+                    }
+                }
+                SessionRequest::Schedule { when, prompt, auto } => {
+                    use dcode_ai_cli::schedule::Schedules;
+                    let ws = self.runtime.workspace_root().to_path_buf();
+                    let mut list = Schedules::load(&ws);
+                    match list.add(
+                        &when,
+                        &prompt,
+                        if auto { "auto" } else { "plan" },
+                        &jiff::ZonedDateTime::now(),
+                    ) {
+                        Ok(id) => match list.save(&ws) {
+                            Ok(()) => format!(
+                                "⏲ the agent scheduled #{id} ({when}): {prompt} · /schedule rm {id} removes it"
+                            ),
+                            Err(e) => format!("⏲ schedule not saved: {e}"),
+                        },
+                        Err(e) => format!("⏲ schedule not added: {e}"),
+                    }
+                }
+                SessionRequest::EnterWorktree { path, branch } => {
+                    let path = std::path::PathBuf::from(path);
+                    if self.main_checkout.is_none() {
+                        self.main_checkout = Some(self.runtime.workspace_root().to_path_buf());
+                    }
+                    pending.push_back(TuiCmd::Reroot {
+                        note: format!(
+                            "⎇ now working in worktree {} (branch {branch}); the conversation came along",
+                            path.display()
+                        ),
+                        path,
+                    });
+                    continue;
+                }
+                SessionRequest::ExitWorktree => match self.main_checkout.take() {
+                    Some(main) => {
+                        pending.push_back(TuiCmd::Reroot {
+                            note: format!("⎇ back in {}", main.display()),
+                            path: main,
+                        });
+                        continue;
+                    }
+                    None => "⎇ not in a worktree the agent entered".into(),
+                },
+            };
+            if let Ok(mut g) = st.lock() {
+                g.push_block(DisplayBlock::System(note));
+                g.touch_transcript();
+            }
+        }
     }
 
     /// `/loop [interval] <prompt>` · `/loop` · `/loop stop`.
@@ -611,6 +697,9 @@ pub struct Repl {
     loop_task: Option<dcode_ai_cli::loop_task::LoopTask>,
     /// Turns finished in this TUI (a stale next-prompt guess is dropped).
     turns_done: u64,
+    /// The checkout the session came from when the agent moved it into a
+    /// worktree (`exit_worktree` goes back here).
+    main_checkout: Option<std::path::PathBuf>,
     /// `/watch`: the live read-only page for this session.
     watch: Option<crate::watch::WatchHandle>,
     /// `/invite`: people on other computers may knock and join.
@@ -675,6 +764,7 @@ impl Repl {
             pending_sudo: None,
             loop_task: None,
             turns_done: 0,
+            main_checkout: None,
             watch: None,
             invite: None,
             local_invite: None,
@@ -1244,6 +1334,10 @@ impl Repl {
                 return self.cmd_team(input, command, rest, parts, out).await;
             }
             "/loop" => self.cmd_loop(rest, &out),
+            "/focus" | "/brief" | "/color" | "/subtask" | "/advisor" | "/autofix-pr"
+            | "/auto-mode-setup" | "/team-onboarding" | "/skill-doctor" => {
+                return self.cmd_more(command, rest, out).await;
+            }
             "/btw" => {
                 if let ReplOutput::Tui(st) = &out {
                     if let Ok(mut g) = st.lock() {
@@ -1295,6 +1389,12 @@ impl Repl {
             return Ok(());
         }
         let prompt = format!("{prefix}{}", task.trim());
+        self.runtime
+            .fire_hook(
+                "user_prompt_expansion",
+                serde_json::json!({ "task": task.trim(), "prompt": prompt }),
+            )
+            .await;
         let prompt = match expand_at_file_mentions_default(&prompt, self.runtime.workspace_root()) {
             Ok(s) => s,
             Err(e) => {
@@ -2043,6 +2143,10 @@ impl Repl {
                 }
             }
 
+            // What the agent asked for during its turn.
+            if pending_cmds.is_empty() {
+                self.handle_session_requests(&tui_state, &mut pending_cmds);
+            }
             // `/loop`: the next run when it's due and nothing else is going on.
             if pending_cmds.is_empty() {
                 self.tick_loop(&tui_state, &mut pending_cmds);
@@ -2268,6 +2372,7 @@ impl Repl {
                     let line = match result {
                         Ok(()) => {
                             let _ = std::fs::remove_dir_all(&pending.work);
+                            crate::self_update::mark_installed(&pending.tag, &pending.target);
                             format!(
                                 "[update] installed {} at {} — /restart to use it now",
                                 pending.tag,
@@ -2431,8 +2536,21 @@ impl Repl {
                     cfg.apply_model_override(&resolved);
                     cfg.model.track_recent_model(&resolved);
                     let workspace = self.runtime.workspace_root().to_path_buf();
+                    let from = self.runtime.model().to_string();
+                    self.runtime
+                        .fire_hook(
+                            "pre_model_switch",
+                            serde_json::json!({ "from": from, "to": resolved }),
+                        )
+                        .await;
                     match self.runtime.apply_dcode_ai_config(cfg) {
                         Ok(()) => {
+                            self.runtime
+                                .fire_hook(
+                                    "post_model_switch",
+                                    serde_json::json!({ "from": from, "to": self.runtime.model() }),
+                                )
+                                .await;
                             let save_result = persist_model_choice(
                                 &workspace,
                                 self.runtime.config().provider.default,
@@ -2888,6 +3006,57 @@ impl Repl {
                     } else {
                         if let Ok(mut g) = tui_state.lock() {
                             g.set_busy(false);
+                        }
+                    }
+                }
+                TuiCmd::Reroot { path, note } => {
+                    let messages = self.runtime.messages().to_vec();
+                    let safe_mode = self.safe_mode;
+                    match self
+                        .runtime
+                        .reroot_in_process(&path, safe_mode, true, None)
+                        .await
+                    {
+                        Ok(()) => {
+                            // The new folder's system prompt, the same conversation.
+                            let mut messages = messages;
+                            use dcode_ai_common::message::Role;
+                            if let (Some(new_sys), Some(first)) = (
+                                self.runtime.messages().first().cloned(),
+                                messages.first_mut(),
+                            ) && new_sys.role == Role::System
+                                && first.role == Role::System
+                            {
+                                *first = new_sys;
+                            }
+                            self.runtime.restore_messages(messages);
+                            let _ = self.runtime.save().await;
+                            let _ = std::env::set_current_dir(&path);
+                            if let Ok(mut h) = bridge_handle.lock()
+                                && let Some(old) = h.take()
+                            {
+                                old.abort();
+                            }
+                            self.runtime
+                                .adopt_turn_handles(tui_cancel.clone(), steer_inbox.clone());
+                            let nb = attach_runtime_to_tui(&mut self.runtime, &tui_state, &live);
+                            if let Ok(mut h) = bridge_handle.lock() {
+                                *h = Some(nb);
+                            }
+                            let branch = git_current_branch(&path).unwrap_or_default();
+                            if let Ok(mut g) = tui_state.lock() {
+                                g.session_id = self.runtime.session_id().to_string();
+                                g.workspace_root = path.clone();
+                                g.workspace_display = path.display().to_string();
+                                g.set_current_branch(&branch);
+                                g.push_block(DisplayBlock::System(note));
+                                g.touch_transcript();
+                            }
+                        }
+                        Err(e) => {
+                            if let Ok(mut g) = tui_state.lock() {
+                                g.push_error(format!("Could not move the session: {e}"));
+                            }
                         }
                     }
                 }

@@ -537,6 +537,10 @@ fn render_event(event: &AgentEvent, stats: &StreamStats) {
             print!("{}", theme::CLEAR_LINE);
             println!("  {}", message.dimmed());
         }
+        AgentEvent::PushNotification { body, .. } => {
+            print!("{}", theme::CLEAR_LINE);
+            println!("  🔔 {body}");
+        }
         AgentEvent::PromptTakenBack { .. } => {
             print!("{}", theme::CLEAR_LINE);
             println!(

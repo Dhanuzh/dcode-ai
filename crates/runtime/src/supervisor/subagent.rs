@@ -282,7 +282,30 @@ pub fn spawn_subagent_consumer(
                         )
                         .await;
                 }
+                if let Some((_, id, task)) = &background {
+                    named_hook(
+                        &child_cfg.config,
+                        "task_created",
+                        json!({"session_id": parent_session_id, "task_id": id,
+                               "kind": "agent", "task": task}),
+                    )
+                    .await;
+                }
+                let hook_cfg = background.as_ref().map(|_| child_cfg.config.clone());
                 let result = spawn_child_session(child_cfg, event_tx.clone()).await;
+                if let (Some(cfg), Some((_, id, _))) = (&hook_cfg, &background) {
+                    let status = match &result {
+                        Ok(r) => r.status.clone(),
+                        Err(_) => "error".into(),
+                    };
+                    named_hook(
+                        cfg,
+                        "task_completed",
+                        json!({"session_id": parent_session_id, "task_id": id,
+                               "kind": "agent", "status": status}),
+                    )
+                    .await;
+                }
                 match result {
                     Ok(res) => {
                         let completion_status = if res.status == "error" {
@@ -872,7 +895,20 @@ pub async fn spawn_child_session(
         let wt_mgr = crate::worktree::WorktreeManager::new(&cfg.workspace_root);
         if wt_mgr.is_git_repo() {
             match wt_mgr.create_worktree(&child_id) {
-                Ok(info) => worktree = Some(info),
+                Ok(info) => {
+                    named_hook(
+                        &cfg.config,
+                        "worktree_create",
+                        json!({
+                            "session_id": cfg.parent_session_id,
+                            "child_session_id": child_id,
+                            "path": info.worktree_path,
+                            "branch": info.branch_name,
+                        }),
+                    )
+                    .await;
+                    worktree = Some(info);
+                }
                 Err(e) => {
                     tracing::warn!("Failed to create worktree for child session: {e}");
                 }
@@ -1239,6 +1275,17 @@ and stop. End with a short report for the parent agent — what you did, the dat
                     .await;
             }
         } else if mgr.remove_worktree(&child_id, true).is_ok() {
+            named_hook(
+                &cfg.config,
+                "worktree_remove",
+                json!({
+                    "session_id": cfg.parent_session_id,
+                    "child_session_id": child_id,
+                    "path": wt_path,
+                    "branch": branch,
+                }),
+            )
+            .await;
             wt_path = None;
             branch = None;
         }
@@ -1252,6 +1299,15 @@ and stop. End with a short report for the parent agent — what you did, the dat
         branch,
         worktree_path: wt_path,
     })
+}
+
+/// Run the hooks for a named event from `config`, best effort.
+async fn named_hook(config: &DcodeAiConfig, event: &'static str, payload: serde_json::Value) {
+    let runner = HookRunner::new(config.hooks.clone());
+    let kind = HookEventKind::Named(event);
+    if runner.listens(kind) {
+        runner.run_best_effort(kind, None, &payload).await;
+    }
 }
 
 #[cfg(test)]

@@ -196,9 +196,20 @@ responses and threads the `Mcp-Session-Id` header through after initialize.
 
 ## `[hooks]` — lifecycle shell commands
 
-Each is a list of `HookCommand`. Available events:
-`session_start`, `session_end`, `pre_tool_use`, `post_tool_use`,
-`post_tool_failure`, `approval_requested`, `subagent_start`, `subagent_stop`.
+Each is a list of `HookCommand`. Available events (Claude Code's names in
+a plugin's `hooks.json` map onto these):
+`setup`, `session_start`, `instructions_loaded`, `user_prompt_submit`,
+`user_prompt_expansion`, `pre_tool_use`, `post_tool_use`, `post_tool_failure`,
+`post_tool_batch`, `approval_requested`, `permission_denied`, `file_changed`,
+`subagent_start`, `subagent_stop`, `task_created`, `task_completed`,
+`worktree_create`, `worktree_remove`, `pre_model_switch`, `post_model_switch`,
+`cwd_changed`, `directory_added`, `config_change`, `pre_compact`,
+`post_compact`, `interrupt`, `stop`, `stop_failure`, `session_end`.
+
+Each hook gets the event as JSON on stdin, with `session_id` and
+`hook_event_name` and the event's own fields (`paths` for `file_changed`,
+`from`/`to` for `cwd_changed` and the model switches, `error` for
+`stop_failure`, `trigger` for `post_compact`, …).
 
 ```toml
 [[hooks.pre_tool_use]]

@@ -117,10 +117,13 @@ impl Repl {
                             );
                             let _ = std::fs::remove_dir_all(&pending.work);
                             match r {
-                                Ok(()) => format!(
-                                    "[update] installed {tag} at {} — /restart to use it now",
-                                    pending.target.display()
-                                ),
+                                Ok(()) => {
+                                    crate::self_update::mark_installed(&tag, &pending.target);
+                                    format!(
+                                        "[update] installed {tag} at {} — /restart to use it now",
+                                        pending.target.display()
+                                    )
+                                }
                                 Err(e) => format!("[update] not installed: {e}"),
                             }
                         }

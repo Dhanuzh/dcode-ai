@@ -94,6 +94,12 @@ impl LoopTask {
         }
     }
 
+    /// The first run waits `delay` (one the agent asked for, after its turn).
+    pub fn starting_in(mut self, delay: Duration) -> Self {
+        self.next_at = Instant::now() + delay;
+        self
+    }
+
     /// The message sent for the next run.
     pub fn message(&self) -> String {
         let n = self.runs + 1;

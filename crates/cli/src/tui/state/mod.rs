@@ -296,6 +296,9 @@ impl TuiSessionState {
             pasting: false,
             goal_label: None,
             loop_label: None,
+            focus_view: false,
+            session_requests: Vec::new(),
+            prompt_color: None,
             prompt_suggestion: None,
             last_sent_images: Vec::new(),
             reload_slash_entries: false,
@@ -1804,6 +1807,31 @@ impl TuiSessionState {
             AgentEvent::PromptTakenBack { text } => {
                 self.take_back_prompt(text);
                 transcript_dirty = true;
+            }
+            AgentEvent::PushNotification { title, body } => {
+                self.push_block(DisplayBlock::Notice {
+                    text: format!("🔔 {body}"),
+                    ok: true,
+                });
+                crate::tui::notify::desktop_notify(title, body);
+                if let Some(url) = self.push_url.clone()
+                    && let Ok(rt) = tokio::runtime::Handle::try_current()
+                {
+                    let (title, body) = (title.clone(), body.clone());
+                    rt.spawn(async move {
+                        let _ = dcode_ai_core::http::client()
+                            .post(url)
+                            .header("Title", title)
+                            .body(body)
+                            .timeout(std::time::Duration::from_secs(10))
+                            .send()
+                            .await;
+                    });
+                }
+                transcript_dirty = true;
+            }
+            AgentEvent::SessionRequest { request } => {
+                self.session_requests.push(request.clone());
             }
             AgentEvent::Error { message } => {
                 // What was streamed so far stays above the notice, the way

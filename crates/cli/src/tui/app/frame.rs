@@ -368,6 +368,8 @@ fn draw_composer(frame: &mut ratatui::Frame<'_>, inp_r: Rect, g: &TuiSessionStat
     } else if g.input_buffer.starts_with('!') {
         // `!` runs a shell command: pink rule, like Claude's bash mode.
         theme::bash_border()
+    } else if let Some(c) = g.prompt_color {
+        c
     } else {
         theme::muted()
     };

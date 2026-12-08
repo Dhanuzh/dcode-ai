@@ -613,7 +613,17 @@ impl Repl {
                 }
             }
             "/release-notes" => {
-                let lines = release_notes(CHANGELOG, 3);
+                // `/release-notes 5` or `all`: more versions.
+                let n = match rest.trim() {
+                    "all" => usize::MAX,
+                    r => r.parse().unwrap_or(3),
+                };
+                let mut lines = release_notes(CHANGELOG, n);
+                lines.push(String::new());
+                lines.push(format!(
+                    "You are on v{} · /release-notes 10 (or all) shows more",
+                    env!("CARGO_PKG_VERSION")
+                ));
                 if let ReplOutput::Tui(st) = &out {
                     if let Ok(mut g) = st.lock() {
                         g.open_info_modal("Release notes", lines);

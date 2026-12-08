@@ -325,6 +325,12 @@ pub(super) fn render_footer(frame: &mut ratatui::Frame<'_>, rect: Rect, g: &TuiS
             Style::default().fg(theme::accent()),
         ));
     }
+    if g.focus_view {
+        left.push(Span::styled(
+            " · focus (/focus shows all)",
+            Style::default().fg(theme::muted()),
+        ));
+    }
     if let Some(l) = &g.loop_label {
         left.push(Span::styled(
             format!(" · {l}"),

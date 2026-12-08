@@ -286,6 +286,11 @@ impl ApprovalPolicy {
                 | "board_view"
                 | "board_add"
                 | "board_update"
+                // Read a background job's output; ping the user; ask for
+                // the prompt to run again later (the session runs it).
+                | "monitor"
+                | "push_notification"
+                | "schedule_wakeup"
         );
         let file_edit = matches!(
             tool_name,

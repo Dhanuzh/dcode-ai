@@ -129,6 +129,19 @@ fn regex_lite_strip_comments(text: &str) -> String {
     out
 }
 
+/// `/advisor`: when to ask the stronger model, and how.
+fn advisor_section(model: Option<&str>) -> Option<String> {
+    let model = model.map(str::trim).filter(|m| !m.is_empty())?;
+    Some(format!(
+        "# Advisor\nA stronger model, `{model}`, is available as an advisor. At key moments — \
+         before a large or hard-to-undo change, when choosing between designs, or when you \
+         have tried twice and are stuck — ask it: call `spawn_subagent` with `explore: true`, \
+         `fork: true`, `model: \"{model}\"` and a task that states the question and asks for \
+         advice only (no changes). Weigh its answer; you decide. Don't ask it for routine \
+         steps."
+    ))
+}
+
 pub fn build_system_prompt(
     config: &DcodeAiConfig,
     workspace_root: &Path,
@@ -145,6 +158,10 @@ pub fn build_system_prompt(
     }
 
     if let Some(section) = personality_section(config.ui.personality.as_deref()) {
+        sections.push(section);
+    }
+
+    if let Some(section) = advisor_section(config.model.advisor_model.as_deref()) {
         sections.push(section);
     }
 

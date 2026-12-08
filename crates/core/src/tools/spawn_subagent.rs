@@ -293,12 +293,14 @@ impl SpawnSubagentTool {
             .unwrap_or_default();
 
         let explore = call.input["explore"].as_bool().unwrap_or(false);
-        let fork = !explore && call.input["fork"].as_bool().unwrap_or(false);
         let model = call.input["model"]
             .as_str()
             .map(str::trim)
             .filter(|m| !m.is_empty())
             .map(str::to_string);
+        // A cheap explorer doesn't get the whole conversation; one on a
+        // model of its own (an advisor) may.
+        let fork = (!explore || model.is_some()) && call.input["fork"].as_bool().unwrap_or(false);
         // Explorers only read: no worktree to create and clean up.
         let use_worktree = !explore && call.input["use_worktree"].as_bool().unwrap_or(true);
         let background = call.input["run_in_background"]

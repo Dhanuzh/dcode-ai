@@ -25,6 +25,9 @@ pub enum HookEventKind {
     UserPromptSubmit,
     Stop,
     PreCompact,
+    /// Any other event of `HOOK_EVENTS` by its name (`post_compact`,
+    /// `interrupt`, `cwd_changed`, …).
+    Named(&'static str),
 }
 
 impl HookRunner {
@@ -44,6 +47,12 @@ impl HookRunner {
             || !self.config.user_prompt_submit.is_empty()
             || !self.config.stop.is_empty()
             || !self.config.pre_compact.is_empty()
+            || self.config.more.values().any(|l| !l.is_empty())
+    }
+
+    /// Whether anything listens for `event` (skip building its payload).
+    pub fn listens(&self, event: HookEventKind) -> bool {
+        !hooks_for_event(&self.config, event).is_empty()
     }
 
     pub async fn run(
@@ -94,6 +103,7 @@ fn hooks_for_event(config: &HookConfig, event: HookEventKind) -> &[HookCommand] 
         HookEventKind::UserPromptSubmit => &config.user_prompt_submit,
         HookEventKind::Stop => &config.stop,
         HookEventKind::PreCompact => &config.pre_compact,
+        HookEventKind::Named(name) => config.for_event(name),
     }
 }
 

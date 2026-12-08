@@ -141,6 +141,15 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/insights",
     "/loop",
     "/bestof",
+    "/focus",
+    "/brief",
+    "/color",
+    "/subtask",
+    "/advisor",
+    "/autofix-pr",
+    "/auto-mode-setup",
+    "/team-onboarding",
+    "/skill-doctor",
     "/auto-answer",
     "/retry",
     "/run",
@@ -360,6 +369,26 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/loop" => {
             "run a prompt again and again: /loop 5m <prompt> (fixed) · /loop <prompt> (it picks when) · /loop stop"
         }
+        "/focus" | "/brief" => {
+            "show only your prompts and the replies (hide tool calls, thinking, notes) · again to show all"
+        }
+        "/color" => "colour of the prompt box for this session: /color <name|#rrggbb|off>",
+        "/subtask" => {
+            "a background agent with this conversation does a task while you keep going: /subtask <task>"
+        }
+        "/advisor" => {
+            "let the agent ask a stronger model for advice at hard moments: /advisor <model|off>"
+        }
+        "/autofix-pr" => {
+            "watch this branch's PR: fix failing checks and review comments, push, until green · /autofix-pr [n|stop]"
+        }
+        "/auto-mode-setup" => {
+            "propose permission rules from this project so auto mode asks less; written on yes"
+        }
+        "/team-onboarding" => {
+            "write docs/dcode-ai-onboarding.md for teammates from how dcode-ai is used here"
+        }
+        "/skill-doctor" => "skills' prompt cost and how often each was used; unused ones listed",
         "/bestof" => {
             "try a task 2–4 ways in separate worktrees, compare, keep one: /bestof [n] [--models a,b] <task>"
         }

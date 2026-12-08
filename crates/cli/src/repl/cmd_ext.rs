@@ -53,6 +53,9 @@ impl Repl {
                 match dcode_ai_common::workspace_scope::add_dir(&path) {
                     Ok(dir) => {
                         self.runtime.refresh_system_prompt();
+                        self.runtime
+                            .fire_hook("directory_added", serde_json::json!({ "path": dir }))
+                            .await;
                         out.println(&format!(
                             "[add-dir] dcode-ai can now read and edit {} (this session; add it to [permissions] additional_directories to keep it)",
                             dir.display()
@@ -418,6 +421,12 @@ impl Repl {
                 }
             }
             "/setup" => {
+                self.runtime
+                    .fire_hook(
+                        "setup",
+                        serde_json::json!({ "what": "setup", "args": rest.trim() }),
+                    )
+                    .await;
                 let _ = crate::setup_cli::refresh_remote(false).await;
                 let ws = self.runtime.workspace_root().to_path_buf();
                 let args = rest.trim().to_string();
@@ -931,6 +940,9 @@ impl Repl {
                 }
             }
             "/init" => {
+                self.runtime
+                    .fire_hook("setup", serde_json::json!({ "what": "init" }))
+                    .await;
                 // Like Claude Code's `/init`: one instructions file, written
                 // from what the repository actually holds. (It used to also
                 // drop a commented `.dcode.toml` and an empty

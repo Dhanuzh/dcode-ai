@@ -1055,6 +1055,9 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                             approved,
                         })
                         .await;
+                        if !approved {
+                            self.permission_denied_hook(call).await;
+                        }
                         if let ApprovalVerdict::AllowPattern(pattern) = &verdict {
                             self.approval.add_session_allow(pattern.clone());
                         }
@@ -1296,6 +1299,7 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                         )
                         .await;
                 }
+                batch_hooks(hooks, &tool_calls, &final_results).await;
             }
 
             // ── Phase 3: push results to history + emit events (in original order) ──
@@ -1775,6 +1779,21 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
     }
 
     /// Replace the hook runner (config or plugin hooks changed).
+    /// `permission_denied` hooks: the user said no to `call`.
+    async fn permission_denied_hook(&self, call: &ToolCall) {
+        if let Some(hooks) = &self.hooks
+            && hooks.listens(HookEventKind::Named("permission_denied"))
+        {
+            hooks
+                .run_best_effort(
+                    HookEventKind::Named("permission_denied"),
+                    Some(&call.name),
+                    &json!({"call_id": call.id, "tool": call.name, "input": call.input}),
+                )
+                .await;
+        }
+    }
+
     pub fn set_hooks(&mut self, hooks: Option<HookRunner>) {
         self.hooks = hooks;
     }
@@ -2055,6 +2074,9 @@ Take it into account now and continue with the task."
                     approved,
                 })
                 .await;
+                if !approved {
+                    self.permission_denied_hook(&call).await;
+                }
                 match verdict {
                     ApprovalVerdict::AllowPattern(pattern) => {
                         self.approval.add_session_allow(pattern)
@@ -2521,5 +2543,98 @@ mod cost_budget_tests {
         assert!(cost_budget_exceeded(1.99, 2.0).is_none());
         let msg = cost_budget_exceeded(2.0, 2.0).unwrap();
         assert!(msg.contains("$2.00 of $2.00"), "{msg}");
+    }
+}
+
+/// After a tool batch: `post_tool_batch` (every call and whether it
+/// worked) and `file_changed` (the paths the batch wrote).
+async fn batch_hooks(hooks: &HookRunner, calls: &[ToolCall], results: &[ToolResult]) {
+    let ok = |id: &str| results.iter().any(|r| r.call_id == id && r.success);
+    if hooks.listens(HookEventKind::Named("post_tool_batch")) {
+        let tools: Vec<serde_json::Value> = calls
+            .iter()
+            .map(|c| json!({"call_id": c.id, "tool": c.name, "success": ok(&c.id)}))
+            .collect();
+        hooks
+            .run_best_effort(
+                HookEventKind::Named("post_tool_batch"),
+                None,
+                &json!({ "tools": tools }),
+            )
+            .await;
+    }
+    if hooks.listens(HookEventKind::Named("file_changed")) {
+        let paths = changed_paths(calls, |id| ok(id));
+        if !paths.is_empty() {
+            hooks
+                .run_best_effort(
+                    HookEventKind::Named("file_changed"),
+                    None,
+                    &json!({ "paths": paths }),
+                )
+                .await;
+        }
+    }
+}
+
+/// Files the successful writing calls of a batch touched.
+fn changed_paths(calls: &[ToolCall], ok: impl Fn(&str) -> bool) -> Vec<String> {
+    const WRITERS: [&str; 7] = [
+        "write_file",
+        "edit_file",
+        "apply_patch",
+        "replace_match",
+        "notebook_edit",
+        "move_path",
+        "delete_path",
+    ];
+    let mut paths: Vec<String> = Vec::new();
+    for c in calls
+        .iter()
+        .filter(|c| WRITERS.contains(&c.name.as_str()) && ok(&c.id))
+    {
+        for key in ["path", "file_path", "to", "from", "destination"] {
+            if let Some(p) = c.input.get(key).and_then(|v| v.as_str())
+                && !paths.iter().any(|x| x == p)
+            {
+                paths.push(p.to_string());
+            }
+        }
+        // apply_patch: the `*** Update File: x` lines.
+        if let Some(patch) = c.input.get("patch").and_then(|v| v.as_str()) {
+            for line in patch.lines() {
+                for prefix in ["*** Update File: ", "*** Add File: ", "*** Delete File: "] {
+                    if let Some(p) = line.strip_prefix(prefix)
+                        && !paths.iter().any(|x| x == p.trim())
+                    {
+                        paths.push(p.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    paths
+}
+
+#[cfg(test)]
+mod batch_hook_tests {
+    use super::*;
+
+    #[test]
+    fn the_paths_a_batch_wrote() {
+        let call = |id: &str, name: &str, input: serde_json::Value| ToolCall {
+            id: id.into(),
+            name: name.into(),
+            input,
+        };
+        let calls = vec![
+            call("1", "write_file", json!({"path": "a.rs"})),
+            call("2", "read_file", json!({"path": "b.rs"})),
+            call("3", "edit_file", json!({"path": "c.rs"})),
+            call("4", "move_path", json!({"from": "d.rs", "to": "e.rs"})),
+            call("5", "write_file", json!({"path": "a.rs"})),
+        ];
+        let paths = changed_paths(&calls, |id| id != "3");
+        assert_eq!(paths, ["a.rs", "e.rs", "d.rs"]);
     }
 }

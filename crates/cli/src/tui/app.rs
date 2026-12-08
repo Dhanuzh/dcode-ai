@@ -212,6 +212,12 @@ pub enum TuiCmd {
     ApplyTheme(String),
     /// Switch to a connected project by index.
     SwitchProject(usize),
+    /// Move the session, conversation and all, to another folder (a
+    /// worktree the agent entered, or back).
+    Reroot {
+        path: std::path::PathBuf,
+        note: String,
+    },
     /// Add a project directory to the connected projects list.
     #[allow(dead_code)]
     AddProject(std::path::PathBuf),

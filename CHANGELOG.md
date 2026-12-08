@@ -1,5 +1,46 @@
 # Changelog
 
+## 1.3.1 — 2026-12-08
+
+### New
+- **29 hook events.** Besides the old ones: `setup`, `instructions_loaded`,
+  `user_prompt_expansion`, `post_tool_batch`, `permission_denied`,
+  `file_changed` (the files a tool batch wrote), `task_created` /
+  `task_completed`, `worktree_create` / `worktree_remove`,
+  `pre_model_switch` / `post_model_switch`, `cwd_changed`,
+  `directory_added`, `config_change`, `post_compact`, `interrupt`,
+  `stop_failure`. A plugin's `hooks.json` with Claude Code's names maps onto
+  them.
+- **Agent tools:** `monitor` waits on a background job until its output
+  matches (or it ends); `schedule_wakeup` has the session look again later
+  (it becomes the `/loop`); `schedule_task` adds a `/schedule` run;
+  `push_notification` pings you (desktop and `[ui] push_url`);
+  `enter_worktree` / `exit_worktree` move the session, conversation and all,
+  into a new worktree and back.
+- **`/autofix-pr [n|stop]`**: a loop that fixes the PR's failing checks and
+  review comments, pushes, and stops when it's green.
+- **`/subtask <task>`**: a background agent with the whole conversation.
+- **`/advisor <model|off>`**: the agent asks a stronger model for advice at
+  hard moments (`[model] advisor_model` keeps it).
+- **`/focus`** (`/brief`): only your prompts and the replies.
+  **`/color <name|#rrggbb|off>`**: the prompt box colour.
+- **`/auto-mode-setup`**: permission rules proposed from the project, written
+  to `.dcode.toml` on yes. **`/team-onboarding`**: a teammates' guide in
+  `docs/dcode-ai-onboarding.md`. **`/skill-doctor`**: each skill's prompt
+  cost and how often it was used.
+- **`/release-notes` reads better:** version and date over a rule, sections,
+  one bullet per item wrapped with a hanging indent, no Markdown marks;
+  `/release-notes 10` or `all` shows more.
+
+### Fixed
+- **Windows: a second `/update` failed with "Access is denied"** (it
+  reinstalled the same version over the locked old binary), and
+  **`/restart` started the old binary**. Now an update already installed is
+  not repeated, `/restart` starts the new `dcode-ai.exe`, and old copies are
+  tidied up at start.
+- **Plugin hooks for `PostToolUseFailure` and `PermissionRequest` were
+  dropped.**
+
 ## 1.3.0 — 2026-12-08
 
 ### New

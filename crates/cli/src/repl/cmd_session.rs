@@ -937,8 +937,15 @@ impl Repl {
                 };
                 match dcode_ai_common::config::canonicalize_simplified(&new_root) {
                     Ok(canonical) if canonical.is_dir() => {
+                        let from = std::env::current_dir().unwrap_or_default();
                         std::env::set_current_dir(&canonical)
                             .map_err(|e| anyhow::anyhow!("chdir: {e}"))?;
+                        self.runtime
+                            .fire_hook(
+                                "cwd_changed",
+                                serde_json::json!({ "from": from, "to": canonical }),
+                            )
+                            .await;
                         out.println(&format!("[cd] shell cwd set to {}", canonical.display()));
                         out.println(
                             "[cd] note: the agent's file tools still operate on the session \

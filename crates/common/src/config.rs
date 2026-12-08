@@ -131,6 +131,9 @@ impl DcodeAiConfig {
                 .extend(hooks.user_prompt_submit);
             self.hooks.stop.extend(hooks.stop);
             self.hooks.pre_compact.extend(hooks.pre_compact);
+            for (event, list) in hooks.more {
+                self.hooks.more.entry(event).or_default().extend(list);
+            }
         }
     }
 
@@ -796,19 +799,73 @@ pub fn edit_permission_rule(
 }
 
 /// Hook events `[hooks]` accepts, in lifecycle order.
-pub const HOOK_EVENTS: [&str; 11] = [
+pub const HOOK_EVENTS: &[&str] = &[
+    "setup",
     "session_start",
+    "instructions_loaded",
     "user_prompt_submit",
+    "user_prompt_expansion",
     "pre_tool_use",
     "post_tool_use",
     "post_tool_failure",
+    "post_tool_batch",
     "approval_requested",
+    "permission_denied",
+    "file_changed",
     "subagent_start",
     "subagent_stop",
+    "task_created",
+    "task_completed",
+    "worktree_create",
+    "worktree_remove",
+    "pre_model_switch",
+    "post_model_switch",
+    "cwd_changed",
+    "directory_added",
+    "config_change",
     "pre_compact",
+    "post_compact",
+    "interrupt",
     "stop",
+    "stop_failure",
     "session_end",
 ];
+
+/// Claude Code's hook event name (`hooks.json`, `settings.json`) → ours.
+pub fn hook_event_key(claude: &str) -> Option<&'static str> {
+    Some(match claude {
+        "Setup" => "setup",
+        "SessionStart" => "session_start",
+        "InstructionsLoaded" => "instructions_loaded",
+        "UserPromptSubmit" => "user_prompt_submit",
+        "UserPromptExpansion" => "user_prompt_expansion",
+        "PreToolUse" => "pre_tool_use",
+        "PostToolUse" => "post_tool_use",
+        "PostToolUseFailure" => "post_tool_failure",
+        "PostToolBatch" => "post_tool_batch",
+        "PermissionRequest" | "Notification" => "approval_requested",
+        "PermissionDenied" => "permission_denied",
+        "FileChanged" => "file_changed",
+        "SubagentStart" => "subagent_start",
+        "SubagentStop" => "subagent_stop",
+        "TaskCreated" => "task_created",
+        "TaskCompleted" => "task_completed",
+        "WorktreeCreate" => "worktree_create",
+        "WorktreeRemove" => "worktree_remove",
+        "PreModelSwitch" => "pre_model_switch",
+        "PostModelSwitch" => "post_model_switch",
+        "CwdChanged" => "cwd_changed",
+        "DirectoryAdded" => "directory_added",
+        "ConfigChange" => "config_change",
+        "PreCompact" => "pre_compact",
+        "PostCompact" => "post_compact",
+        "Interrupt" => "interrupt",
+        "Stop" => "stop",
+        "StopFailure" => "stop_failure",
+        "SessionEnd" => "session_end",
+        _ => return None,
+    })
+}
 
 impl HookConfig {
     /// The hooks registered for `event` (one of [`HOOK_EVENTS`]).
@@ -825,7 +882,25 @@ impl HookConfig {
             "user_prompt_submit" => &self.user_prompt_submit,
             "stop" => &self.stop,
             "pre_compact" => &self.pre_compact,
-            _ => &[],
+            other => self.more.get(other).map(Vec::as_slice).unwrap_or(&[]),
+        }
+    }
+
+    /// The list for `event` (one of [`HOOK_EVENTS`]), to add to.
+    pub fn for_event_mut(&mut self, event: &str) -> &mut Vec<HookCommand> {
+        match event {
+            "session_start" => &mut self.session_start,
+            "session_end" => &mut self.session_end,
+            "pre_tool_use" => &mut self.pre_tool_use,
+            "post_tool_use" => &mut self.post_tool_use,
+            "post_tool_failure" => &mut self.post_tool_failure,
+            "approval_requested" => &mut self.approval_requested,
+            "subagent_start" => &mut self.subagent_start,
+            "subagent_stop" => &mut self.subagent_stop,
+            "user_prompt_submit" => &mut self.user_prompt_submit,
+            "stop" => &mut self.stop,
+            "pre_compact" => &mut self.pre_compact,
+            other => self.more.entry(other.to_string()).or_default(),
         }
     }
 }
@@ -956,6 +1031,10 @@ fn save_config_to_path(config: &DcodeAiConfig, path: &Path) -> Result<(), Config
     ] {
         list.retain(|h| h.origin.is_empty());
     }
+    for list in owned.hooks.more.values_mut() {
+        list.retain(|h| h.origin.is_empty());
+    }
+    owned.hooks.more.retain(|_, l| !l.is_empty());
     let config = &owned;
     let raw = toml::to_string_pretty(config).map_err(|source| ConfigError::SerializeToml {
         path: path.to_path_buf(),
@@ -1573,6 +1652,10 @@ pub struct ModelConfig {
     /// the parent's model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subagent_model: Option<String>,
+    /// `/advisor`: a stronger model the agent asks for advice at key
+    /// moments (a read-only sub-agent). Unset = off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advisor_model: Option<String>,
     /// Models tried in order (up to three) when the session's model is
     /// overloaded or unavailable (Claude Code's `fallbackModel`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1622,6 +1705,7 @@ impl Default for ModelConfig {
             recent_models: Vec::new(),
             compact_model: None,
             subagent_model: None,
+            advisor_model: None,
             fallback_models: Vec::new(),
             routing: ModelRouting::default(),
         }
@@ -1643,6 +1727,9 @@ impl ModelConfig {
                 .filter(|m| !m.is_empty())
                 .take(3)
                 .collect();
+        }
+        if let Some(m) = partial.advisor_model {
+            self.advisor_model = Some(m).filter(|m| !m.trim().is_empty());
         }
         if let Some(m) = partial.subagent_model {
             self.subagent_model = Some(m).filter(|m| !m.trim().is_empty());
@@ -2251,6 +2338,10 @@ pub struct HookConfig {
     /// Before the conversation is compacted.
     #[serde(default)]
     pub pre_compact: Vec<HookCommand>,
+    /// The other events (`post_compact`, `interrupt`, `cwd_changed`, … —
+    /// see [`HOOK_EVENTS`]), by name.
+    #[serde(flatten, default)]
+    pub more: std::collections::BTreeMap<String, Vec<HookCommand>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -2504,6 +2595,9 @@ impl HookConfig {
         if let Some(subagent_stop) = partial.subagent_stop {
             self.subagent_stop = subagent_stop;
         }
+        for (event, list) in partial.more {
+            self.more.insert(event, list);
+        }
     }
 }
 
@@ -2646,6 +2740,7 @@ struct PartialModelConfig {
     recent_models: Option<Vec<String>>,
     compact_model: Option<String>,
     subagent_model: Option<String>,
+    advisor_model: Option<String>,
     fallback_models: Option<Vec<String>>,
     routing: Option<ModelRouting>,
 }
@@ -2745,6 +2840,8 @@ struct PartialHookConfig {
     user_prompt_submit: Option<Vec<HookCommand>>,
     stop: Option<Vec<HookCommand>>,
     pre_compact: Option<Vec<HookCommand>>,
+    #[serde(flatten, default)]
+    more: std::collections::BTreeMap<String, Vec<HookCommand>>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -3223,5 +3320,57 @@ mod routing_tests {
         assert_eq!(config.model.subagent_model.as_deref(), Some("sonnet"));
         assert_eq!(config.session.max_cost_usd, 2.5);
         assert_eq!(config.model.resolve_alias("haiku"), "claude-haiku-5-5");
+    }
+}
+
+#[cfg(test)]
+mod more_hook_events_tests {
+    use super::*;
+
+    #[test]
+    fn new_hook_events_load_from_toml_and_merge() {
+        let partial: PartialHookConfig = toml::from_str(
+            r#"
+[[stop]]
+command = "echo stop"
+
+[[post_compact]]
+command = "echo compacted"
+matcher = ""
+
+[[cwd_changed]]
+command = "echo moved"
+"#,
+        )
+        .unwrap();
+        let mut hooks = HookConfig::default();
+        hooks.merge(partial);
+        assert_eq!(hooks.stop.len(), 1);
+        assert_eq!(hooks.for_event("post_compact")[0].command, "echo compacted");
+        assert_eq!(hooks.for_event("cwd_changed").len(), 1);
+        assert!(hooks.for_event("interrupt").is_empty());
+        // Written back the same way.
+        let text = toml::to_string_pretty(&hooks).unwrap();
+        assert!(text.contains("[[post_compact]]"), "{text}");
+        let back: HookConfig = toml::from_str(&text).unwrap();
+        assert_eq!(back.for_event("cwd_changed").len(), 1);
+        for e in HOOK_EVENTS {
+            assert!(
+                hook_event_key(
+                    &e.split('_')
+                        .map(|w| {
+                            let mut c = w.chars();
+                            c.next()
+                                .map(|f| f.to_ascii_uppercase().to_string() + c.as_str())
+                                .unwrap_or_default()
+                        })
+                        .collect::<String>()
+                )
+                .is_some()
+                    || *e == "approval_requested"
+                    || *e == "post_tool_failure",
+                "{e}"
+            );
+        }
     }
 }

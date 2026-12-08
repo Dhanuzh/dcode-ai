@@ -490,6 +490,23 @@ impl Supervisor {
             config.harness.skill_directories.clone(),
         )));
         let session_id = cfg.session_id.unwrap_or_else(generate_session_id);
+        // The agent's own session tools: only the interactive session
+        // carries out what they ask for between turns.
+        if cfg.interactive_approvals && !cfg.safe_mode {
+            use crate::session_tools as st;
+            tools.register(Box::new(st::MonitorTool::new(background_jobs.clone())));
+            tools.register(Box::new(st::PushNotificationTool::new(event_tx.clone())));
+            tools.register(Box::new(st::ScheduleTool::wakeup(event_tx.clone())));
+            tools.register(Box::new(st::ScheduleTool::task(event_tx.clone())));
+            for enter in [true, false] {
+                tools.register(Box::new(st::WorktreeTool::new(
+                    event_tx.clone(),
+                    workspace_root.clone(),
+                    session_id.clone(),
+                    enter,
+                )));
+            }
+        }
         // The swarm board this session leads (its sub-agents get their own
         // handles to the same board in `spawn_child_session`).
         if !cfg.safe_mode {
@@ -667,6 +684,15 @@ impl Supervisor {
         sup.attach_checkpoints();
         sup.run_session_hook(HookEventKind::SessionStart, json!(sup.snapshot()))
             .await;
+        let files: Vec<String> = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"]
+            .iter()
+            .filter(|n| sup.workspace_root.join(n).is_file())
+            .map(|n| n.to_string())
+            .collect();
+        if !files.is_empty() {
+            sup.fire_hook("instructions_loaded", json!({ "files": files }))
+                .await;
+        }
         Ok(sup)
     }
 
@@ -1121,6 +1147,15 @@ impl Supervisor {
             json!({ "session_id": self.session_id, "status": status }),
         )
         .await;
+        if let Err(e) = &result {
+            let text = e.to_string();
+            if text.ends_with("run cancelled") {
+                self.fire_hook("interrupt", json!({ "by": "user" })).await;
+            } else {
+                self.fire_hook("stop_failure", json!({ "error": text }))
+                    .await;
+            }
+        }
         result
     }
 
@@ -1616,6 +1651,20 @@ impl Supervisor {
     }
 
     async fn perform_auto_summarize(&mut self) -> Result<(), String> {
+        let before = self.agent.context_used();
+        let r = self.perform_auto_summarize_inner().await;
+        if r.is_ok() {
+            let after = self.agent.context_used();
+            self.fire_hook(
+                "post_compact",
+                json!({ "trigger": "auto", "tokens_before": before, "tokens_after": after }),
+            )
+            .await;
+        }
+        r
+    }
+
+    async fn perform_auto_summarize_inner(&mut self) -> Result<(), String> {
         self.run_pre_compact_hooks("auto").await;
         let messages_to_summarize = self
             .context_manager
@@ -1826,6 +1875,11 @@ impl Supervisor {
             .context_manager
             .stats(&self.agent.messages)
             .estimated_tokens;
+        self.fire_hook(
+            "post_compact",
+            json!({ "trigger": "manual", "tokens_before": before, "tokens_after": after }),
+        )
+        .await;
         // A manual compaction also resets the circuit breaker.
         self.compaction_failures
             .store(0, std::sync::atomic::Ordering::Relaxed);
@@ -2348,6 +2402,23 @@ impl Supervisor {
         self.set_session_summary(Some(self.compact_summary()));
     }
 
+    /// Run the hooks for a named event (`post_compact`, `cwd_changed`, …),
+    /// with the session id added to the payload. Best effort.
+    pub async fn fire_hook(&self, event: &'static str, mut payload: serde_json::Value) {
+        let Some(hooks) = &self.hooks else {
+            return;
+        };
+        let kind = HookEventKind::Named(event);
+        if !hooks.listens(kind) {
+            return;
+        }
+        if let Some(o) = payload.as_object_mut() {
+            o.insert("session_id".into(), json!(self.session_id));
+            o.insert("hook_event_name".into(), json!(event));
+        }
+        hooks.run_best_effort(kind, None, &payload).await;
+    }
+
     async fn run_session_hook(&self, event: HookEventKind, payload: serde_json::Value) {
         if let Some(hooks) = &self.hooks {
             hooks.run_best_effort(event, None, &payload).await;
@@ -2425,6 +2496,8 @@ impl Supervisor {
         let runner = HookRunner::new(self.config.hooks.clone());
         self.hooks = runner.has_any().then_some(runner);
         self.agent.set_hooks(self.hooks.clone());
+        self.fire_hook("config_change", json!({ "source": "reload" }))
+            .await;
 
         let mut parts = Vec::new();
         if !added.is_empty() {

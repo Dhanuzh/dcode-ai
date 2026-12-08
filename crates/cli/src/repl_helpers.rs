@@ -782,12 +782,26 @@ mod thinking_keyword_tests {
 /// The changelog shipped inside the binary, for `/release-notes`.
 pub(crate) const CHANGELOG: &str = include_str!("../../../CHANGELOG.md");
 
-/// The newest `versions` sections of a `## x.y.z` changelog, as lines.
+/// `/release-notes`: the newest `versions` of the changelog, laid out to
+/// read in the terminal — `v1.3.0 · 2026-12-08` over a rule, section names,
+/// one `•` per item (its wrapped lines joined, Markdown marks dropped)
+/// wrapped at `width` with a hanging indent.
 pub(crate) fn release_notes(changelog: &str, versions: usize) -> Vec<String> {
-    let mut out = Vec::new();
+    release_notes_width(changelog, versions, 76)
+}
+
+pub(crate) fn release_notes_width(changelog: &str, versions: usize, width: usize) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
     let mut seen = 0;
+    let mut item: Option<String> = None;
+    let flush = |item: &mut Option<String>, out: &mut Vec<String>| {
+        if let Some(text) = item.take() {
+            out.extend(wrap_hanging(&plain_markdown(&text), "  • ", "    ", width));
+        }
+    };
     for line in changelog.lines() {
-        if line.starts_with("## ") {
+        if let Some(head) = line.strip_prefix("## ") {
+            flush(&mut item, &mut out);
             seen += 1;
             if seen > versions {
                 break;
@@ -795,15 +809,69 @@ pub(crate) fn release_notes(changelog: &str, versions: usize) -> Vec<String> {
             if !out.is_empty() {
                 out.push(String::new());
             }
-            out.push(line.trim_start_matches("## ").to_string());
+            let head = head.replace(" — ", " · ");
+            let head = if head.starts_with(|c: char| c.is_ascii_digit()) {
+                format!("v{head}")
+            } else {
+                head
+            };
+            out.push(head.clone());
+            out.push("─".repeat(head.chars().count()));
             continue;
         }
-        if seen == 0 || line.trim().is_empty() {
+        if seen == 0 {
             continue;
         }
-        out.push(line.trim_start_matches("### ").to_string());
+        if let Some(section) = line.strip_prefix("### ") {
+            flush(&mut item, &mut out);
+            out.push(String::new());
+            out.push(section.trim().to_string());
+            continue;
+        }
+        let t = line.trim();
+        if t.is_empty() {
+            flush(&mut item, &mut out);
+        } else if let Some(rest) = t.strip_prefix("- ").or_else(|| t.strip_prefix("* ")) {
+            flush(&mut item, &mut out);
+            item = Some(rest.to_string());
+        } else if let Some(cur) = item.as_mut() {
+            cur.push(' ');
+            cur.push_str(t);
+        } else {
+            out.extend(wrap_hanging(&plain_markdown(t), "  ", "  ", width));
+        }
     }
+    flush(&mut item, &mut out);
     out
+}
+
+/// Markdown emphasis and code marks dropped: `**x**` → x, `` `x` `` → x.
+fn plain_markdown(text: &str) -> String {
+    text.replace("**", "").replace('`', "")
+}
+
+/// Word-wrap `text` to `width` columns: `first` before the first line,
+/// `rest` before the others.
+fn wrap_hanging(text: &str, first: &str, rest: &str, width: usize) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut cur = first.to_string();
+    let mut empty = true;
+    for word in text.split_whitespace() {
+        let fits = cur.chars().count() + 1 + word.chars().count() <= width;
+        if !empty && !fits {
+            lines.push(std::mem::replace(&mut cur, rest.to_string()));
+            empty = true;
+        }
+        if !empty {
+            cur.push(' ');
+        }
+        cur.push_str(word);
+        empty = false;
+    }
+    if !empty {
+        lines.push(cur);
+    }
+    lines
 }
 
 /// "What's new" after an update from `old`: the headline of each item in
@@ -890,11 +958,35 @@ mod release_notes_tests {
         let log = "# Changelog\n\n## 1.0.2\n### Fixes\n- b\n\n## 1.0.1\n- a\n\n## 1.0.0\n- z\n";
         assert_eq!(
             release_notes(log, 2),
-            vec!["1.0.2", "Fixes", "- b", "", "1.0.1", "- a"]
+            vec![
+                "v1.0.2",
+                "──────",
+                "",
+                "Fixes",
+                "  • b",
+                "",
+                "v1.0.1",
+                "──────",
+                "  • a"
+            ]
+        );
+        let log = "## 1.3.0 — 2026-12-08\n\n### New\n- **`/loop`.** Reruns a prompt\n  every interval.\n- Second\n";
+        assert_eq!(
+            release_notes_width(log, 1, 24),
+            vec![
+                "v1.3.0 · 2026-12-08",
+                "───────────────────",
+                "",
+                "New",
+                "  • /loop. Reruns a",
+                "    prompt every",
+                "    interval.",
+                "  • Second",
+            ]
         );
         let newest = &release_notes(CHANGELOG, 1)[0];
         assert!(
-            newest.starts_with("1.") || newest == "Unreleased",
+            newest.starts_with("v1.") || newest == "Unreleased",
             "{newest}"
         );
     }

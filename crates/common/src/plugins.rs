@@ -355,19 +355,12 @@ impl Plugin {
         let vars = self.vars();
         let origin = format!("plugin:{}", self.name());
         for (event, groups) in events {
-            let target = match event.as_str() {
-                "PreToolUse" => &mut out.pre_tool_use,
-                "PostToolUse" => &mut out.post_tool_use,
-                "SessionStart" => &mut out.session_start,
-                "SessionEnd" => &mut out.session_end,
-                "Stop" => &mut out.stop,
-                "UserPromptSubmit" => &mut out.user_prompt_submit,
-                "PreCompact" => &mut out.pre_compact,
-                "SubagentStart" => &mut out.subagent_start,
-                "SubagentStop" => &mut out.subagent_stop,
-                "Notification" => &mut out.approval_requested,
-                _ => continue,
+            // Every Claude Code event dcode-ai fires (`PostToolUseFailure`
+            // and `PermissionRequest` under dcode-ai's own names).
+            let Some(key) = crate::config::hook_event_key(event) else {
+                continue;
             };
+            let target = out.for_event_mut(key);
             let blocking = matches!(event.as_str(), "PreToolUse" | "UserPromptSubmit");
             for group in groups.as_array().into_iter().flatten() {
                 let matcher = group.get("matcher").and_then(Value::as_str).unwrap_or("");
@@ -469,6 +462,34 @@ mod tests {
         assert_eq!(matchers, vec!["edit_file", "write_file"]);
         assert!(hooks.pre_tool_use[0].blocking);
         assert_eq!(hooks.stop[0].command, "echo bye");
+    }
+
+    #[test]
+    fn claude_hook_names_all_land() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("demo");
+        write_plugin(&root, "demo");
+        std::fs::write(
+            root.join("hooks/hooks.json"),
+            r#"{"hooks":{
+              "PostToolUseFailure":[{"hooks":[{"type":"command","command":"a"}]}],
+              "PermissionRequest":[{"hooks":[{"type":"command","command":"b"}]}],
+              "PostCompact":[{"hooks":[{"type":"command","command":"c"}]}],
+              "Interrupt":[{"hooks":[{"type":"command","command":"d"}]}],
+              "MadeUp":[{"hooks":[{"type":"command","command":"e"}]}]}}"#,
+        )
+        .unwrap();
+        let plugin = Plugin {
+            manifest: read_manifest(&root).unwrap(),
+            root: root.clone(),
+            enabled: true,
+        };
+        let h = plugin.hooks();
+        assert_eq!(h.post_tool_failure[0].command, "a");
+        assert_eq!(h.approval_requested[0].command, "b");
+        assert_eq!(h.for_event("post_compact")[0].command, "c");
+        assert_eq!(h.for_event("interrupt")[0].command, "d");
+        assert_eq!(h.more.len(), 2);
     }
 
     #[test]

@@ -707,6 +707,8 @@ fn main() -> ExitCode {
     // configured via environment variables are available without requiring
     // users to `source` the file manually.
     load_dotenv();
+    // Windows: old copies a background update moved aside.
+    self_update::tidy_old_binaries();
     dcode_ai_cli::bugreport::install_crash_hook();
 
     // Run on a thread with an enlarged stack (32 MiB) to avoid stack overflows

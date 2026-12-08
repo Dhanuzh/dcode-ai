@@ -401,6 +401,13 @@ pub struct TuiSessionState {
     pub goal_label: Option<String>,
     /// Footer text while a `/loop` runs ("↻ loop · next 4m").
     pub loop_label: Option<String>,
+    /// `/focus`: hide tool calls, thinking and status lines.
+    pub focus_view: bool,
+    /// What the agent asked the session to do between turns
+    /// (`schedule_wakeup`, `schedule_task`, `enter_worktree`, …).
+    pub session_requests: Vec<dcode_ai_common::event::SessionRequest>,
+    /// `/color`: the composer border colour for this session.
+    pub prompt_color: Option<ratatui::style::Color>,
     /// A guess at the next message, shown dimmed in an empty composer
     /// (Tab takes it).
     pub prompt_suggestion: Option<String>,

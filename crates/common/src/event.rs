@@ -47,6 +47,33 @@ impl BusyState {
     }
 }
 
+/// What the agent asked the session to do between turns
+/// ([`AgentEvent::SessionRequest`]).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SessionRequest {
+    /// Run `prompt` again after `every_secs` (each time when `repeat`), or
+    /// when the model says (`every_secs` = None).
+    Loop {
+        prompt: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        every_secs: Option<u64>,
+    },
+    /// Stop the loop.
+    StopLoop,
+    /// A `/schedule` entry.
+    Schedule {
+        when: String,
+        prompt: String,
+        #[serde(default)]
+        auto: bool,
+    },
+    /// Move the session (with its conversation) into this worktree.
+    EnterWorktree { path: String, branch: String },
+    /// Back to the main checkout.
+    ExitWorktree,
+}
+
 /// Envelope for events written to disk, with stable id and timestamp for ordering.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EventEnvelope {
@@ -225,6 +252,18 @@ pub enum AgentEvent {
     /// Ends the turn like a cancel.
     PromptTakenBack {
         text: String,
+    },
+    /// The agent asks to ping the user (`push_notification`): a desktop
+    /// notification, and `[ui] push_url` when set.
+    PushNotification {
+        title: String,
+        body: String,
+    },
+    /// The agent asks for something the session does between turns: run a
+    /// prompt again (`schedule_wakeup`), add a scheduled run
+    /// (`schedule_task`), or move into / out of a worktree.
+    SessionRequest {
+        request: SessionRequest,
     },
     /// Someone is with this session: on `dcode-ai join` (`role: "join"`),
     /// on its `/watch` page (`"watch"`), or the one running it (`"owner"`).

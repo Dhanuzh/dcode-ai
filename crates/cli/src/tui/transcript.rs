@@ -776,6 +776,22 @@ pub(crate) fn strip_wrapper_lines(text: &str) -> std::borrow::Cow<'_, str> {
     std::borrow::Cow::Owned(kept.join("\n"))
 }
 
+/// `/focus`: only your prompts, the replies, and what needs you (approvals,
+/// questions, errors) stay; tool calls, thinking and status lines go.
+pub(crate) fn hidden_in_focus(block: &DisplayBlock) -> bool {
+    matches!(
+        block,
+        DisplayBlock::ToolRunning { .. }
+            | DisplayBlock::ToolDone { .. }
+            | DisplayBlock::Thinking(_)
+            | DisplayBlock::System(_)
+            | DisplayBlock::Notice { .. }
+            | DisplayBlock::TurnSummary(_)
+            | DisplayBlock::AgentsLaunched { .. }
+            | DisplayBlock::ApprovalResolved { .. }
+    )
+}
+
 fn render_block(
     block: &DisplayBlock,
     idx: usize,
@@ -784,6 +800,9 @@ fn render_block(
     lines: &mut Vec<Line<'static>>,
     hits: &mut Vec<LineAnswerHit>,
 ) {
+    if state.focus_view && hidden_in_focus(block) {
+        return;
+    }
     match block {
         DisplayBlock::User(content) => {
             // `> prompt`, muted, wrapped lines indented under the text.

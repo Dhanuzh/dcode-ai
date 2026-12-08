@@ -20,6 +20,7 @@ pub mod pty;
 pub mod sandbox;
 pub mod service;
 pub mod session_store;
+pub mod session_tools;
 pub mod supervisor;
 pub mod swarm_tool;
 pub mod tmux;

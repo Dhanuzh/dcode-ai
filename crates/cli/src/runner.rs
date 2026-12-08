@@ -490,6 +490,11 @@ impl SessionRuntime {
         self.supervisor.agent().event_sender()
     }
 
+    /// Run the hooks for a named event (`cwd_changed`, `setup`, …).
+    pub async fn fire_hook(&self, event: &'static str, payload: serde_json::Value) {
+        self.supervisor.fire_hook(event, payload).await
+    }
+
     /// Re-read MCP servers and hooks (plugins changed) into the live session.
     pub async fn reload_extensions(&mut self) -> Result<String, String> {
         self.supervisor.reload_extensions().await

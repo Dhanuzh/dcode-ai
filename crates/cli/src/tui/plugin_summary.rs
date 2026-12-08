@@ -50,7 +50,8 @@ pub fn contributions(plugin: &Plugin) -> String {
         + h.subagent_stop.len()
         + h.user_prompt_submit.len()
         + h.stop.len()
-        + h.pre_compact.len();
+        + h.pre_compact.len()
+        + h.more.values().map(Vec::len).sum::<usize>();
     let mut parts = Vec::new();
     let mut add = |n: usize, one: &str, many: &str| {
         if n > 0 {
@@ -87,6 +88,12 @@ pub fn what_it_runs(plugin: &Plugin) -> Vec<String> {
         ("after each turn", &h.stop),
         ("before compaction", &h.pre_compact),
     ] {
+        for hook in hooks {
+            out.push(format!("hook ({event}): {}", hook.command));
+        }
+    }
+    for (event, hooks) in &h.more {
+        let event = event.replace('_', " ");
         for hook in hooks {
             out.push(format!("hook ({event}): {}", hook.command));
         }

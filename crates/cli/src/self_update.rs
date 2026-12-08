@@ -7,6 +7,16 @@ use sha2::{Digest, Sha256};
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const LATEST_URL: &str = "https://api.github.com/repos/Dhanuzh/dcode-ai/releases/latest";
 
+/// What this process already installed (tag, path): the running program is
+/// still the old version, so without this a second update check would
+/// download and install the same release again — and on Windows fail with
+/// "Access is denied", the old exe being the running image.
+static INSTALLED: std::sync::Mutex<Option<(String, PathBuf)>> = std::sync::Mutex::new(None);
+
+fn installed() -> Option<(String, PathBuf)> {
+    INSTALLED.lock().ok().and_then(|g| g.clone())
+}
+
 /// The release asset name stem for this platform (`dcode-ai-<target>`).
 fn target() -> Option<&'static str> {
     if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
@@ -197,9 +207,12 @@ pub fn take_restart() -> Option<Option<String>> {
 /// process replaces itself (same terminal, same PID; also under `dcode-ai
 /// host`); elsewhere it runs the new one and waits. Returns only on failure.
 pub fn restart_into(session: Option<&str>) -> std::io::Error {
-    let exe = match std::env::current_exe() {
-        Ok(e) => e,
-        Err(e) => return e,
+    let exe = match installed()
+        .map(|(_, p)| p)
+        .or_else(|| std::env::current_exe().ok())
+    {
+        Some(e) => program_path(&e),
+        None => return std::io::Error::other("could not find the dcode-ai program"),
     };
     let mut cmd = std::process::Command::new(exe);
     if let Some(session) = session {
@@ -215,6 +228,51 @@ pub fn restart_into(session: Option<&str>) -> std::io::Error {
         match cmd.status() {
             Ok(status) => std::process::exit(status.code().unwrap_or(0)),
             Err(e) => e,
+        }
+    }
+}
+
+/// The program to start for `exe` as reported for the running process: after
+/// an update replaced it, Linux reports `…/dcode-ai (deleted)` and Windows
+/// follows the rename to `dcode-ai.old.exe`; the new program is at the
+/// original name.
+fn program_path(exe: &Path) -> PathBuf {
+    let text = exe.to_string_lossy();
+    if let Some(live) = text.strip_suffix(" (deleted)") {
+        return PathBuf::from(live);
+    }
+    let name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if name.starts_with("dcode-ai.old") && name.ends_with(".exe") {
+        let fresh = exe.with_file_name("dcode-ai.exe");
+        if fresh.exists() {
+            return fresh;
+        }
+    }
+    exe.to_path_buf()
+}
+
+/// Delete the copies Windows updates leave behind (`dcode-ai.old*.exe` next
+/// to the program); one still running is skipped. Best effort, at startup.
+pub fn tidy_old_binaries() {
+    if !cfg!(windows) {
+        return;
+    }
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|e| e.parent().map(Path::to_path_buf))
+    else {
+        return;
+    };
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with("dcode-ai.old") && name.ends_with(".exe") {
+            let _ = std::fs::remove_file(e.path());
         }
     }
 }
@@ -238,6 +296,13 @@ pub async fn update(
     let tag = release["tag_name"].as_str().unwrap_or_default().to_string();
     if tag.is_empty() {
         anyhow::bail!("could not read the latest release");
+    }
+    // Already installed by this process: say so again instead of
+    // installing it twice (it runs after /restart).
+    if let Some((done, path)) = installed()
+        && parse_ver(&tag) <= parse_ver(&done)
+    {
+        return Ok(Outcome::Updated { tag: done, path });
     }
     let newer = parse_ver(&tag) > parse_ver(CURRENT);
     if !newer && !force {
@@ -323,6 +388,7 @@ pub async fn update(
     match replace_binary(&new_bin, &exe) {
         Ok(()) => {
             let _ = std::fs::remove_dir_all(&work);
+            mark_installed(&tag, &exe);
             Ok(Outcome::Updated { tag, path: exe })
         }
         // A system folder (/usr/local/bin): keep the verified binary for a
@@ -343,6 +409,13 @@ pub async fn update(
             let _ = std::fs::remove_dir_all(&work);
             Err(e)
         }
+    }
+}
+
+/// Remember that `tag` is now on disk at `exe` (also after a sudo install).
+pub fn mark_installed(tag: &str, exe: &Path) {
+    if let Ok(mut g) = INSTALLED.lock() {
+        *g = Some((tag.to_string(), program_path(exe)));
     }
 }
 
@@ -400,10 +473,23 @@ fn replace_binary(new: &Path, exe: &Path) -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o755))?;
     }
-    // Windows can't overwrite a running exe, but it can rename it.
+    // Windows can't overwrite a running exe, but it can rename it. The
+    // usual name may still be taken by a copy that is running (an earlier
+    // update in a session still open); then use a fresh name.
     if cfg!(windows) {
-        let old = exe.with_extension("old.exe");
-        let _ = std::fs::remove_file(&old);
+        let old = (0..100)
+            .map(|n| {
+                exe.with_extension(if n == 0 {
+                    "old.exe".to_string()
+                } else {
+                    format!("old-{n}.exe")
+                })
+            })
+            .find(|p| {
+                let _ = std::fs::remove_file(p);
+                !p.exists()
+            })
+            .ok_or_else(|| anyhow::anyhow!("could not move the running dcode-ai aside"))?;
         std::fs::rename(exe, &old)?;
     }
     std::fs::rename(&staged, exe)?;
@@ -449,5 +535,25 @@ mod tests {
         replace_binary(&new, &exe).unwrap();
         assert_eq!(std::fs::read_to_string(&exe).unwrap(), "new");
         assert!(!exe.with_extension("new").exists());
+    }
+
+    #[test]
+    fn restart_finds_the_program_after_an_update() {
+        assert_eq!(
+            program_path(Path::new("/usr/local/bin/dcode-ai (deleted)")),
+            PathBuf::from("/usr/local/bin/dcode-ai")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let old = dir.path().join("dcode-ai.old.exe");
+        // No new program next to it: keep what we have.
+        assert_eq!(program_path(&old), old);
+        std::fs::write(dir.path().join("dcode-ai.exe"), "new").unwrap();
+        assert_eq!(program_path(&old), dir.path().join("dcode-ai.exe"));
+        assert_eq!(
+            program_path(&dir.path().join("dcode-ai.old-3.exe")),
+            dir.path().join("dcode-ai.exe")
+        );
+        let plain = dir.path().join("dcode-ai");
+        assert_eq!(program_path(&plain), plain);
     }
 }
