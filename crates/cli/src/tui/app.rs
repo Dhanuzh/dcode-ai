@@ -639,6 +639,9 @@ struct TranscriptRenderCache {
 /// that knows a wide character (an emoji, CJK) covers two columns: the
 /// blank cell after it would be written too, pushing the rest of the line
 /// one column right. An empty symbol writes nothing there.
+/// Shortest time between two frames (120 a second).
+const FRAME_INTERVAL: Duration = Duration::from_nanos(8_333_334);
+
 fn blank_wide_tails(buf: &mut ratatui::buffer::Buffer) {
     use unicode_width::UnicodeWidthStr;
     let area = buf.area;
@@ -837,6 +840,15 @@ pub fn run_blocking(
     // Debounce terminal resizes: reflow once after the drag settles (~120ms of
     // quiet) instead of purge+reflushing on every intermediate resize event.
     let mut pending_resize_at: Option<std::time::Instant> = None;
+    // Frames are drawn only when something changed (Codex's frame
+    // requester): what the last frame showed, when, and whether input came
+    // since.
+    let mut drawn_key: Option<(u64, u64, u16, u16)> = None;
+    let mut last_draw = std::time::Instant::now();
+    let mut input_since_draw = true;
+    // The width changed while a reply streamed: what was flushed mid-drag
+    // is reflowed once more when the turn ends (Codex's stream-time repair).
+    let mut reflow_after_turn = false;
     // Events read ahead while checking for a paste burst.
     let mut pending_events: std::collections::VecDeque<Event> = Default::default();
     // Last terminal width we reflowed at. A resize only needs a full purge +
@@ -955,6 +967,9 @@ pub fn run_blocking(
                     // Width changed → wrapped scrollback is stale; full reflow.
                     last_term_width = cur_w;
                     g.request_clear = true;
+                    if g.busy {
+                        reflow_after_turn = true;
+                    }
                 }
                 // Height-only changes fall through to a normal live-pane repaint
                 // (touch_transcript) without purging/re-flushing scrollback.
@@ -1172,6 +1187,9 @@ pub fn run_blocking(
             if !was_busy && g.busy {
                 busy_since = Some(std::time::Instant::now());
             }
+            if was_busy && !g.busy && std::mem::take(&mut reflow_after_turn) && !in_dashboard {
+                g.request_clear = true;
+            }
             g.sync_prompt_draft();
             had_active_question = g.active_question.is_some();
             was_busy = g.busy;
@@ -1373,6 +1391,7 @@ pub fn run_blocking(
                     );
                     let n = flush_lines.len() as u16;
                     if n > 0 {
+                        let ws = g.workspace_root.clone();
                         let _ = terminal.insert_before(n, |buf| {
                             let area = buf.area;
                             // Fill with solid theme bg so terminal wallpaper
@@ -1382,6 +1401,7 @@ pub fn run_blocking(
                                 .render(area, buf);
                             Paragraph::new(Text::from(flush_lines)).render(area, buf);
                             blank_wide_tails(buf);
+                            crate::tui::hyperlinks::link_buffer(buf, &ws);
                         });
                     }
                     g.flushed_block_count = flush_target;
@@ -1389,7 +1409,42 @@ pub fn run_blocking(
                 }
             }
 
-            if let Some(dt) = dash_terminal.as_mut() {
+            // The streamed reply's finished lines, at an adaptive pace.
+            if g.streaming_assistant.is_some() {
+                g.tick_stream_pacing(std::time::Instant::now());
+            }
+            // ── Draw only when it would show something new ──
+            let size = crossterm::terminal::size().unwrap_or((0, 0));
+            let key = (g.transcript_rev, g.ui_rev, size.0, size.1);
+            let reduced = crate::tui::motion::reduced();
+            let animating = g.toast.is_some()
+                || pending_resize_at.is_some()
+                || (!reduced
+                    && (g.busy
+                        || g.current_busy_state.is_active()
+                        || g.connect_modal_open
+                        || (in_dashboard && g.split.term.is_some())
+                        || crate::tui::transcript::has_running_tool(&g)));
+            let heartbeat = last_draw.elapsed()
+                >= if g.busy || g.current_busy_state.is_active() {
+                    Duration::from_millis(250)
+                } else {
+                    Duration::from_secs(1)
+                };
+            let mut want_draw =
+                input_since_draw || drawn_key != Some(key) || animating || heartbeat;
+            // A burst of input (typing fast, a paste without bracketed
+            // paste): handle what's waiting first, at most 120 frames a second.
+            if want_draw
+                && input_since_draw
+                && last_draw.elapsed() < FRAME_INTERVAL
+                && (!pending_events.is_empty() || poll(Duration::ZERO).unwrap_or(false))
+            {
+                want_draw = false;
+            }
+            if !want_draw {
+                // Nothing new to show.
+            } else if let Some(dt) = dash_terminal.as_mut() {
                 dt.draw(|frame| {
                     draw_dashboard_frame(
                         frame,
@@ -1411,6 +1466,11 @@ pub fn run_blocking(
                         &mut transcript_cache,
                     );
                 })?;
+            }
+            if want_draw {
+                last_draw = std::time::Instant::now();
+                input_since_draw = false;
+                drawn_key = Some((g.transcript_rev, g.ui_rev, size.0, size.1));
             }
         }
 
@@ -1437,6 +1497,7 @@ pub fn run_blocking(
         };
 
         if !pending_events.is_empty() || poll(poll_timeout)? {
+            input_since_draw = true;
             let ev = match pending_events.pop_front() {
                 Some(ev) => ev,
                 None => match read().ok() {

@@ -710,6 +710,9 @@ pub struct Repl {
     call_hub: dcode_ai_cli::invite::CallHubHandle,
     /// Sent as soon as the TUI is up (`--ask`, `dcode-ai fix`).
     pub startup_prompt: Option<String>,
+    /// Typed while the session started (`startup_draft`): in the prompt, or
+    /// sent when Enter was pressed.
+    pub startup_draft: Option<crate::startup_draft::Draft>,
 }
 
 impl Repl {
@@ -770,6 +773,7 @@ impl Repl {
             local_invite: None,
             call_hub: dcode_ai_cli::invite::new_call_hub(),
             startup_prompt: None,
+            startup_draft: None,
         }
     }
 
@@ -1334,8 +1338,8 @@ impl Repl {
                 return self.cmd_team(input, command, rest, parts, out).await;
             }
             "/loop" => self.cmd_loop(rest, &out),
-            "/focus" | "/brief" | "/color" | "/subtask" | "/advisor" | "/autofix-pr"
-            | "/auto-mode-setup" | "/team-onboarding" | "/skill-doctor" => {
+            "/focus" | "/brief" | "/color" | "/motion" | "/subtask" | "/advisor"
+            | "/autofix-pr" | "/auto-mode-setup" | "/team-onboarding" | "/skill-doctor" => {
                 return self.cmd_more(command, rest, out).await;
             }
             "/btw" => {
@@ -1717,6 +1721,23 @@ impl Repl {
             g.working_style = self.runtime.config().ui.working_style.clone();
             g.shimmer = self.runtime.config().ui.shimmer;
             g.sounds = self.runtime.config().ui.sounds;
+            crate::tui::hyperlinks::set_enabled(self.runtime.config().ui.hyperlinks);
+            crate::tui::motion::set_reduced(!self.runtime.config().ui.animations);
+            if self.runtime.config().ui.animations {
+                // A screen reader re-reads what changes: no animation for it.
+                let st = tui_state.clone();
+                std::thread::spawn(move || {
+                    if crate::tui::motion::screen_reader_running() {
+                        crate::tui::motion::set_reduced(true);
+                        if let Ok(mut g) = st.lock() {
+                            g.push_block(DisplayBlock::System(
+                                "Screen reader found: animations are off (/motion on turns them back on)".into(),
+                            ));
+                            g.touch_transcript();
+                        }
+                    }
+                });
+            }
             g.office.set_owner(&dcode_ai_cli::people::my_name(
                 self.runtime.workspace_root(),
             ));
@@ -2045,6 +2066,13 @@ impl Repl {
         let mut idle_compacted = false;
         if let Some(p) = self.startup_prompt.take() {
             pending_cmds.push_back(TuiCmd::Submit(p));
+        }
+        if let Some(d) = self.startup_draft.take() {
+            if d.send {
+                pending_cmds.push_back(TuiCmd::Submit(d.text));
+            } else if let Ok(mut g) = tui_state.lock() {
+                g.set_input_text(d.text);
+            }
         }
         let mut mcp_auth: Option<cmd_mcp::McpAuthTask> = None;
 

@@ -94,7 +94,13 @@ pub(super) fn spinner_line(g: &TuiSessionState) -> Option<Line<'static>> {
     };
     let muted = Style::default().fg(theme::muted());
     let anim = now_ms as u128;
-    let mut spans = match g.working_style.as_str() {
+    let reduced = crate::tui::motion::reduced();
+    let style = if reduced {
+        "plain"
+    } else {
+        g.working_style.as_str()
+    };
+    let mut spans = match style {
         "plain" => vec![Span::styled("● ", Style::default().fg(theme::accent()))],
         "dots" => vec![Span::styled(
             format!("{} ", working_dots(anim)),
@@ -106,7 +112,7 @@ pub(super) fn spinner_line(g: &TuiSessionState) -> Option<Line<'static>> {
         ],
     };
     let label = working_label(g);
-    if g.shimmer && g.working_style != "plain" {
+    if g.shimmer && style != "plain" {
         spans.extend(shimmer(&label, anim));
     } else {
         spans.push(Span::styled(label, Style::default().fg(theme::accent())));

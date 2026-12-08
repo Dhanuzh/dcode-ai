@@ -271,4 +271,6 @@ code_line_numbers = true
 scroll_speed      = 3
 hide_tips         = false
 prompt_suggestions = true     # after a turn, a cheap model guesses your next message (dimmed; Tab takes it)
+animations        = true      # spinners, shimmer, replies line by line; false = reduced motion (/motion; auto with a screen reader)
+hyperlinks        = true      # clickable URLs and file paths in the scrollback (OSC 8)
 ```

@@ -144,6 +144,7 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/focus",
     "/brief",
     "/color",
+    "/motion",
     "/subtask",
     "/advisor",
     "/autofix-pr",
@@ -372,6 +373,7 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/focus" | "/brief" => {
             "show only your prompts and the replies (hide tool calls, thinking, notes) · again to show all"
         }
+        "/motion" => "animations on or off (off suits screen readers): /motion [on|off]",
         "/color" => "colour of the prompt box for this session: /color <name|#rrggbb|off>",
         "/subtask" => {
             "a background agent with this conversation does a task while you keep going: /subtask <task>"

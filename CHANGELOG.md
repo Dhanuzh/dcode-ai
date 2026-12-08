@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.2 — 2026-12-08
+
+### New
+- **Frames only when something changed.** The UI drew a frame every 40–120 ms;
+  now it draws when input arrives or the screen would change (a heartbeat
+  each second for clocks), at most 120 a second, and handles a burst of
+  keys before drawing.
+- **Streamed replies render at line ends.** Finished lines are rendered once
+  each (cached), the unfinished line on its own, so a long reply isn't
+  re-parsed every frame. Lines appear one per tick and catch up at once
+  when the model sends a burst (Codex's adaptive pacing).
+- **Clickable links** (OSC 8) for URLs and existing file paths in the
+  scrollback. `[ui] hyperlinks = false` turns them off.
+- **Reduced motion for screen readers:** found at start (Windows, macOS,
+  Linux) or `/motion off` / `[ui] animations = false`.
+- **Type while the session starts;** Enter sends it once it's ready.
+- **`[permissions] sandbox_allowed_domains`:** sandboxed commands reach only
+  these hosts, through a local proxy; Landlock (Linux 6.7+) and Seatbelt
+  (macOS) block direct connections.
+
+### Fixed
+- **A resize while a reply streamed** left lines flushed during the drag at
+  the old width; the scrollback is reflowed once more when the reply ends.
+
 ## 1.3.1 — 2026-12-08
 
 ### New

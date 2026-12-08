@@ -324,11 +324,14 @@ impl Supervisor {
             mcp_wait_until = Some(tokio::time::Instant::now() + MCP_STARTUP_WAIT);
         }
 
-        let pty = Arc::new(PtyManager::with_sandbox(
-            &workspace_root,
-            config.permissions.sandbox_bash,
-            crate::sandbox::expand_writable_roots(&config.permissions.sandbox_writable_roots),
-        ));
+        let pty = Arc::new(
+            PtyManager::with_sandbox(
+                &workspace_root,
+                config.permissions.sandbox_bash,
+                crate::sandbox::expand_writable_roots(&config.permissions.sandbox_writable_roots),
+            )
+            .with_allowed_domains(config.permissions.sandbox_allowed_domains.clone()),
+        );
         // RuntimeBashTool is registered after event_tx is created (below)
         // so it can stream ToolOutputDelta events.
 

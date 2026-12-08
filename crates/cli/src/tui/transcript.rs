@@ -406,9 +406,10 @@ pub(crate) fn transcript_lines_and_hits_from(
         && !strip_wrapper_lines(stream).trim().is_empty()
     {
         let stream = strip_wrapper_lines(stream);
-        push_transcript_line(&mut lines, &mut hits, Line::default(), None);
-        let (md_lines, md_hits) =
-            render_markdown_lines_with_hits(&stream, state.code_line_numbers, w.saturating_sub(3));
+        let (md_lines, md_hits) = streaming_lines(state, &stream, w.saturating_sub(3));
+        if !md_lines.is_empty() {
+            push_transcript_line(&mut lines, &mut hits, Line::default(), None);
+        }
         for (i, (md_line, md_hit)) in md_lines.into_iter().zip(md_hits).enumerate() {
             let prefix = if i == 0 {
                 bullet(theme::text())
@@ -542,10 +543,74 @@ fn bullet(color: Color) -> Span<'static> {
     Span::styled("● ", Style::default().fg(color))
 }
 
+thread_local! {
+    /// The streamed reply's finished part, rendered: (source, width, line
+    /// numbers) → lines. Re-rendered only when a finished line is added.
+    #[allow(clippy::type_complexity)]
+    static STREAM_CACHE: std::cell::RefCell<Option<(String, usize, bool, Vec<Line<'static>>, Vec<LineAnswerHit>)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The streamed reply as shown: its finished lines (as many as the pacing
+/// reveals) rendered as Markdown once each time one is added, then the
+/// unfinished line on its own — plain inside an open code block — so it
+/// isn't re-parsed with everything before it on every frame.
+fn streaming_lines(
+    state: &TuiSessionState,
+    stream: &str,
+    width: usize,
+) -> (Vec<Line<'static>>, Vec<LineAnswerHit>) {
+    let shown = match &state.stream_pacer {
+        Some(p) if !crate::tui::motion::reduced() => p.shown,
+        _ => usize::MAX,
+    };
+    let (done, partial) = crate::tui::stream_pacing::split_shown(stream, shown);
+    let numbers = state.code_line_numbers;
+    let (mut lines, mut hits) = if done.trim().is_empty() {
+        (Vec::new(), Vec::new())
+    } else {
+        STREAM_CACHE.with(|c| {
+            let mut c = c.borrow_mut();
+            if let Some((src, w, n, l, h)) = c.as_ref()
+                && src == done
+                && *w == width
+                && *n == numbers
+            {
+                return (l.clone(), h.clone());
+            }
+            let (l, h) = render_markdown_lines_with_hits(done, numbers, width);
+            *c = Some((done.to_string(), width, numbers, l.clone(), h.clone()));
+            (l, h)
+        })
+    };
+    if let Some(partial) = partial.filter(|p| !p.trim().is_empty()) {
+        let open_fence = done
+            .lines()
+            .filter(|l| l.trim_start().starts_with("```"))
+            .count()
+            % 2
+            == 1;
+        if open_fence {
+            for row in wrap_text(partial, width.max(1)) {
+                lines.push(Line::from(Span::styled(
+                    row,
+                    Style::default().fg(theme::text()),
+                )));
+                hits.push(None);
+            }
+        } else {
+            let (l, h) = render_markdown_lines_with_hits(partial, numbers, width);
+            lines.extend(l);
+            hits.extend(h);
+        }
+    }
+    (lines, hits)
+}
+
 /// Blink phase for a running tool's bullet (Claude's ● flashes while a tool
 /// works): on for 600 ms, off for 600 ms. Always on in tests.
 pub(crate) fn tool_blink_on() -> bool {
-    if cfg!(test) {
+    if cfg!(test) || crate::tui::motion::reduced() {
         return true;
     }
     let ms = std::time::SystemTime::now()
@@ -900,8 +965,10 @@ fn render_block(
                 .get(call_id)
                 .map(|t| t.elapsed().as_secs())
                 .unwrap_or(0);
-            let spin = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
-                [(crate::tui::app::office_tick() as usize) % 10];
+            let spin = crate::tui::motion::frame(
+                &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"],
+                crate::tui::app::office_tick() as usize,
+            );
             let keys = if name == "execute_bash" {
                 " · esc stop · ctrl+b background"
             } else {

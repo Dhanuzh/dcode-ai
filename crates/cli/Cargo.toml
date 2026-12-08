@@ -71,6 +71,7 @@ candle-transformers = { version = "0.11", default-features = false, optional = t
 # last screenful). The portable path (real newlines at the bottom row)
 # reaches the scrollback on every terminal.
 [target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
 [target.'cfg(not(windows))'.dependencies]

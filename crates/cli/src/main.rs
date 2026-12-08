@@ -17,6 +17,7 @@ mod security_findings;
 mod self_update;
 mod session_share_cli;
 mod setup_cli;
+mod startup_draft;
 mod terminal_setup;
 mod web_server;
 
@@ -1715,7 +1716,10 @@ async fn try_main() -> anyhow::Result<()> {
                     } else {
                         Some(InteractiveIpcApprovalHandler::new())
                     };
-                    let mut runtime = build_interactive_runtime_or_pick_provider(
+                    if use_tui && cli.ask.is_none() {
+                        startup_draft::start();
+                    }
+                    let built = build_interactive_runtime_or_pick_provider(
                         &mut config,
                         &workspace_root,
                         cli.safe,
@@ -1724,7 +1728,9 @@ async fn try_main() -> anyhow::Result<()> {
                         orchestration_context.clone(),
                         use_tui,
                     )
-                    .await?;
+                    .await;
+                    let draft = startup_draft::take();
+                    let mut runtime = built?;
                     if !use_tui && let Some(rx) = runtime.take_event_rx() {
                         let ipc_handle = runtime.take_ipc_handle();
                         let approval_pending = runtime.take_ipc_approval_pending();
@@ -1740,6 +1746,7 @@ async fn try_main() -> anyhow::Result<()> {
                     }
                     let mut repl = Repl::new(runtime, cli.safe, cli.run);
                     repl.startup_prompt = cli.ask.clone();
+                    repl.startup_draft = draft;
                     if use_tui {
                         repl.run_with_tui().await?;
                     } else {
@@ -1763,7 +1770,10 @@ async fn try_main() -> anyhow::Result<()> {
                     } else {
                         Some(InteractiveIpcApprovalHandler::new())
                     };
-                    let mut runtime = build_interactive_runtime_or_pick_provider(
+                    if use_tui && cli.ask.is_none() {
+                        startup_draft::start();
+                    }
+                    let built = build_interactive_runtime_or_pick_provider(
                         &mut config,
                         &workspace_root,
                         cli.safe,
@@ -1772,7 +1782,9 @@ async fn try_main() -> anyhow::Result<()> {
                         orchestration_context.clone(),
                         use_tui,
                     )
-                    .await?;
+                    .await;
+                    let draft = startup_draft::take();
+                    let mut runtime = built?;
                     if !use_tui && let Some(rx) = runtime.take_event_rx() {
                         let ipc_handle = runtime.take_ipc_handle();
                         let approval_pending = runtime.take_ipc_approval_pending();
@@ -1788,6 +1800,7 @@ async fn try_main() -> anyhow::Result<()> {
                     }
                     let mut repl = Repl::new(runtime, cli.safe, cli.run);
                     repl.startup_prompt = cli.ask.clone();
+                    repl.startup_draft = draft;
                     if use_tui {
                         repl.run_with_tui().await?;
                     } else {
@@ -1830,6 +1843,8 @@ async fn build_interactive_runtime_or_pick_provider(
     match first {
         Ok(runtime) => Ok(runtime),
         Err(err @ ProviderError::Configuration(_)) if onboarding_ui => {
+            // The picker takes the keyboard now.
+            startup_draft::stop();
             eprintln!("{err}");
             eprintln!("The configured provider is not ready — pick a provider to continue.");
             *config = crate::tui::onboarding::run_onboarding(config.clone()).await?;

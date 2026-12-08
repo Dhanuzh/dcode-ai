@@ -1314,3 +1314,45 @@ fn a_message_taken_back_gets_its_images_back() {
     assert_eq!(st.input_buffer, text);
     assert_eq!(st.take_images_for_message(&text).len(), 1);
 }
+
+#[test]
+fn streamed_reply_shows_finished_lines_at_the_pacers_pace() {
+    let text = |st: &TuiSessionState| -> String {
+        crate::tui::transcript::transcript_lines_and_hits(st, 80)
+            .0
+            .iter()
+            .map(|l| {
+                l.spans
+                    .iter()
+                    .map(|s| s.content.as_ref())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let mut st = test_state();
+    st.streaming_assistant = Some("first line\nsecond line\nthird par".into());
+    // Not paced yet: everything, the unfinished line too.
+    let all = text(&st);
+    assert!(
+        all.contains("first line") && all.contains("third par"),
+        "{all}"
+    );
+    // Paced: one finished line so far, nothing after it.
+    let t0 = std::time::Instant::now();
+    st.tick_stream_pacing(t0);
+    let one = text(&st);
+    assert!(one.contains("first line"), "{one}");
+    assert!(
+        !one.contains("second line") && !one.contains("third par"),
+        "{one}"
+    );
+    // The rest arrives a tick later; the unfinished line shows once every
+    // finished one does.
+    st.tick_stream_pacing(t0 + crate::tui::stream_pacing::SMOOTH_TICK);
+    let two = text(&st);
+    assert!(
+        two.contains("second line") && two.contains("third par"),
+        "{two}"
+    );
+}

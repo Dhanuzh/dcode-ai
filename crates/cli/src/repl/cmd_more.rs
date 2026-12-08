@@ -158,6 +158,22 @@ impl Repl {
                     g.touch_transcript();
                 }
             }
+            "/motion" => {
+                let on = match rest.trim() {
+                    "on" => true,
+                    "off" => false,
+                    _ => crate::tui::motion::reduced(),
+                };
+                crate::tui::motion::set_reduced(!on);
+                say(
+                    &out,
+                    if on {
+                        "Animations on: spinners, and replies line by line".into()
+                    } else {
+                        "Animations off (reduced motion): still markers, replies shown at once · keep it with [ui] animations = false".into()
+                    },
+                );
+            }
             "/color" => {
                 let ReplOutput::Tui(st) = &out else {
                     out.eprintln("/color needs the interactive TUI");

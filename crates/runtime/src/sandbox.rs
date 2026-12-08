@@ -14,10 +14,11 @@
 pub fn apply_workspace_sandbox(
     workspace_root: &std::path::Path,
     extra_writable: &[std::path::PathBuf],
+    proxy_port: Option<u16>,
 ) -> std::io::Result<()> {
     use landlock::{
-        ABI, Access, AccessFs, CompatLevel, Compatible, Ruleset, RulesetAttr, RulesetCreatedAttr,
-        path_beneath_rules,
+        ABI, Access, AccessFs, AccessNet, CompatLevel, Compatible, NetPort, Ruleset, RulesetAttr,
+        RulesetCreatedAttr, path_beneath_rules,
     };
 
     let abi = ABI::V2;
@@ -38,18 +39,30 @@ pub fn apply_workspace_sandbox(
     .filter(|p| p.exists())
     .collect();
 
-    Ruleset::default()
+    let mut ruleset = Ruleset::default()
         .set_compatibility(CompatLevel::BestEffort)
         .handle_access(AccessFs::from_all(abi))
-        .map_err(to_io)?
+        .map_err(to_io)?;
+    // A network allowlist: TCP connections only to the proxy (Landlock ABI
+    // v4; older kernels drop this rule, best effort).
+    if proxy_port.is_some() {
+        ruleset = ruleset
+            .handle_access(AccessNet::ConnectTcp)
+            .map_err(to_io)?;
+    }
+    let mut created = ruleset
         .create()
         .map_err(to_io)?
         .add_rules(path_beneath_rules(["/"], AccessFs::from_read(abi)))
         .map_err(to_io)?
         .add_rules(path_beneath_rules(&write_roots, AccessFs::from_all(abi)))
-        .map_err(to_io)?
-        .restrict_self()
         .map_err(to_io)?;
+    if let Some(port) = proxy_port {
+        created = created
+            .add_rule(NetPort::new(port, AccessNet::ConnectTcp))
+            .map_err(to_io)?;
+    }
+    created.restrict_self().map_err(to_io)?;
     Ok(())
 }
 
@@ -57,6 +70,7 @@ pub fn apply_workspace_sandbox(
 pub fn apply_workspace_sandbox(
     _workspace_root: &std::path::Path,
     _extra_writable: &[std::path::PathBuf],
+    _proxy_port: Option<u16>,
 ) -> std::io::Result<()> {
     // No kernel sandbox on this platform yet (macOS seatbelt / Windows
     // AppContainer are future work). The config flag is Linux-only.
@@ -65,10 +79,12 @@ pub fn apply_workspace_sandbox(
 
 /// Seatbelt profile: read and execute anywhere, write only beneath the
 /// workspace, temp directories and `extra_writable`; network allowed (like
-/// the Linux sandbox, this confines files, not the network).
+/// the Linux sandbox, this confines files, not the network) — unless a
+/// network allowlist is on: then only the proxy and unix sockets.
 pub fn seatbelt_profile(
     workspace_root: &std::path::Path,
     extra_writable: &[std::path::PathBuf],
+    proxy_port: Option<u16>,
 ) -> String {
     let quote = |p: &std::path::Path| {
         let s = p.display().to_string();
@@ -85,11 +101,19 @@ pub fn seatbelt_profile(
         .iter()
         .map(|r| format!("    (subpath {r})\n"))
         .collect();
+    let network = match proxy_port {
+        Some(port) => format!(
+            "(deny network-outbound)\n\
+             (allow network-outbound (remote ip \"localhost:{port}\"))\n\
+             (allow network-outbound (remote unix-socket))\n"
+        ),
+        None => String::new(),
+    };
     format!(
         "(version 1)\n\
          (allow default)\n\
          (deny file-write*)\n\
-         (allow file-write*\n{subpaths}    (literal \"/dev/null\")\n    (literal \"/dev/zero\")\n    (regex #\"^/dev/tty\")\n    (regex #\"^/dev/fd/\"))\n"
+         (allow file-write*\n{subpaths}    (literal \"/dev/null\")\n    (literal \"/dev/zero\")\n    (regex #\"^/dev/tty\")\n    (regex #\"^/dev/fd/\"))\n{network}"
     )
 }
 
@@ -98,10 +122,11 @@ pub fn seatbelt_command(
     command: &str,
     workspace_root: &std::path::Path,
     extra_writable: &[std::path::PathBuf],
+    proxy_port: Option<u16>,
 ) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("/usr/bin/sandbox-exec");
     cmd.arg("-p")
-        .arg(seatbelt_profile(workspace_root, extra_writable))
+        .arg(seatbelt_profile(workspace_root, extra_writable, proxy_port))
         .arg("/bin/sh")
         .arg("-c")
         .arg(command);
@@ -138,7 +163,12 @@ mod seatbelt_tests {
         let p = seatbelt_profile(
             std::path::Path::new("/work/my \"repo\""),
             &[std::path::PathBuf::from("/Users/me/.cargo")],
+            None,
         );
+        assert!(!p.contains("network"));
+        let net = seatbelt_profile(std::path::Path::new("/w"), &[], Some(4321));
+        assert!(net.contains("(deny network-outbound)"), "{net}");
+        assert!(net.contains("(remote ip \"localhost:4321\")"), "{net}");
         assert!(p.starts_with("(version 1)\n(allow default)\n(deny file-write*)"));
         assert!(p.contains("(subpath \"/work/my \\\"repo\\\"\")"), "{p}");
         assert!(p.contains("(subpath \"/Users/me/.cargo\")"));
@@ -186,7 +216,7 @@ mod tests {
         let mut cmd = Command::new("sh");
         cmd.arg("-c").arg(script);
         unsafe {
-            cmd.pre_exec(move || super::apply_workspace_sandbox(&ws, &[]));
+            cmd.pre_exec(move || super::apply_workspace_sandbox(&ws, &[], None));
         }
         let status = cmd.status().expect("spawn sandboxed child");
 
@@ -199,6 +229,36 @@ mod tests {
         }
         assert!(inside_file.exists(), "workspace write should succeed");
         assert!(!status.success(), "outside write should have failed");
+    }
+
+    /// With a proxy port, a sandboxed child can connect to it and nowhere
+    /// else (Landlock ABI v4).
+    #[test]
+    fn sandboxed_child_reaches_only_the_proxy_port() {
+        use std::os::unix::process::CommandExt;
+        if !crate::net_proxy::kernel_enforces() || !std::path::Path::new("/bin/bash").exists() {
+            eprintln!("no Landlock network rules or no bash; skipping");
+            return;
+        }
+        let proxy = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let (pp, op) = (
+            proxy.local_addr().unwrap().port(),
+            other.local_addr().unwrap().port(),
+        );
+        let ws = tempfile::tempdir().unwrap();
+        let try_port = |port: u16| {
+            let ws = ws.path().to_path_buf();
+            let mut cmd = Command::new("/bin/bash");
+            cmd.arg("-c")
+                .arg(format!("exec 3<>/dev/tcp/127.0.0.1/{port}"));
+            unsafe {
+                cmd.pre_exec(move || super::apply_workspace_sandbox(&ws, &[], Some(pp)));
+            }
+            cmd.status().unwrap().success()
+        };
+        assert!(try_port(pp), "the proxy port is allowed");
+        assert!(!try_port(op), "any other port is blocked");
     }
 }
 
@@ -220,7 +280,7 @@ mod macos_tests {
         let ws = dcode_ai_common::config::canonicalize_simplified(workspace.path()).unwrap();
         let status = Command::new("/usr/bin/sandbox-exec")
             .arg("-p")
-            .arg(super::seatbelt_profile(&ws, &[]))
+            .arg(super::seatbelt_profile(&ws, &[], None))
             .arg("/bin/sh")
             .arg("-c")
             .arg(format!(

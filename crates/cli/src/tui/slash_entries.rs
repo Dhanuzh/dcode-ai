@@ -922,6 +922,7 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
                 "/focus",
                 "/brief",
                 "/color",
+                "/motion",
                 "/tour",
                 "/bashes",
                 "/tasks",

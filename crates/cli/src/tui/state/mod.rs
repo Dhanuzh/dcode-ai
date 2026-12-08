@@ -90,6 +90,7 @@ impl TuiSessionState {
         Self {
             blocks: Vec::new(),
             streaming_assistant: None,
+            stream_pacer: None,
             streaming_thinking: None,
             composer: crate::tui::composer::TextArea::default(),
             input_buffer: String::new(),
@@ -214,6 +215,7 @@ impl TuiSessionState {
             vim_normal: false,
             vim_pending: None,
             transcript_rev: 0,
+            ui_rev: 0,
             paste_store: HashMap::new(),
             paste_counter: 0,
             mouse_capture_on: true,
@@ -322,6 +324,7 @@ impl TuiSessionState {
     /// Push a `DisplayBlock`, recording the current wall-clock time in
     /// `block_timestamps` so transcript headers can show `HH:MM` labels.
     pub fn push_block(&mut self, block: DisplayBlock) {
+        self.ui_rev = self.ui_rev.wrapping_add(1);
         use std::time::{SystemTime, UNIX_EPOCH};
         let secs = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -665,6 +668,7 @@ impl TuiSessionState {
     }
 
     pub fn show_toast(&mut self, message: impl Into<String>, kind: ToastKind) {
+        self.ui_rev = self.ui_rev.wrapping_add(1);
         self.toast = Some(Toast {
             message: message.into(),
             kind,
@@ -865,6 +869,7 @@ impl TuiSessionState {
     }
 
     pub fn set_busy(&mut self, busy: bool) {
+        self.ui_rev = self.ui_rev.wrapping_add(1);
         self.busy = busy;
         if busy {
             self.prompt_suggestion = None;
@@ -1140,6 +1145,7 @@ impl TuiSessionState {
     }
 
     pub fn set_busy_state(&mut self, new_state: BusyState) {
+        self.ui_rev = self.ui_rev.wrapping_add(1);
         self.busy = new_state != BusyState::Idle;
         if self.current_busy_state != new_state {
             use std::time::{SystemTime, UNIX_EPOCH};
@@ -1178,7 +1184,26 @@ impl TuiSessionState {
         self.touch_transcript();
     }
 
+    /// Reveal the streamed reply's finished lines at the pace
+    /// [`StreamPacer`](crate::tui::stream_pacing::StreamPacer) picks.
+    pub fn tick_stream_pacing(&mut self, now: std::time::Instant) {
+        let finished = self
+            .streaming_assistant
+            .as_deref()
+            .map(|s| {
+                crate::tui::stream_pacing::finished_lines(
+                    &crate::tui::transcript::strip_wrapper_lines(s),
+                )
+            })
+            .unwrap_or(0);
+        let pacer = self.stream_pacer.get_or_insert_with(Default::default);
+        if pacer.tick(finished, now) {
+            self.touch_transcript();
+        }
+    }
+
     pub fn touch_transcript(&mut self) {
+        self.ui_rev = self.ui_rev.wrapping_add(1);
         self.transcript_rev = self.transcript_rev.wrapping_add(1);
     }
 
@@ -1300,6 +1325,7 @@ impl TuiSessionState {
     }
 
     pub fn apply_event(&mut self, e: &AgentEvent) {
+        self.ui_rev = self.ui_rev.wrapping_add(1);
         let mut transcript_dirty = false;
         let at = self.event_time.unwrap_or_else(jiff::Timestamp::now);
         self.timeline.apply(e, at);

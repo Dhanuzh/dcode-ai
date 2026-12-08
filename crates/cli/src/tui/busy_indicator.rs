@@ -44,6 +44,9 @@ pub fn frame_for_state(state: BusyState, elapsed_ms: u128) -> &'static str {
         _ => return "●",
     };
 
+    if crate::tui::motion::reduced() {
+        return "●";
+    }
     let interval = frame_interval_ms(state);
     let frame_idx = (elapsed_ms / interval) as usize % frames.len();
     frames[frame_idx]

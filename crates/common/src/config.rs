@@ -454,6 +454,13 @@ pub struct UiConfig {
     /// Sweep a highlight across the working label.
     #[serde(default = "default_true")]
     pub shimmer: bool,
+    /// Spinners, blinking and shimmer, and replies revealed line by line.
+    /// `false` = reduced motion (also chosen when a screen reader runs).
+    #[serde(default = "default_true")]
+    pub animations: bool,
+    /// Clickable links (OSC 8) for URLs and file paths in the scrollback.
+    #[serde(default = "default_true")]
+    pub hyperlinks: bool,
     /// After a turn, a cheap model guesses your next message; it shows
     /// dimmed in the empty prompt and Tab takes it.
     #[serde(default = "default_true")]
@@ -509,6 +516,8 @@ impl Default for UiConfig {
             warm_stt_model: true,
             working_style: default_working_style(),
             shimmer: true,
+            animations: true,
+            hyperlinks: true,
             prompt_suggestions: true,
             sounds: false,
         }
@@ -567,6 +576,12 @@ impl UiConfig {
         }
         if let Some(sounds) = partial.sounds {
             self.sounds = sounds;
+        }
+        if let Some(v) = partial.animations {
+            self.animations = v;
+        }
+        if let Some(v) = partial.hyperlinks {
+            self.hyperlinks = v;
         }
         if let Some(shimmer) = partial.shimmer {
             self.shimmer = shimmer;
@@ -1816,6 +1831,11 @@ pub struct PermissionConfig {
     /// so `cargo build` can use its registry cache). `~` expands to $HOME.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sandbox_writable_roots: Vec<String>,
+    /// With `sandbox_bash`: the only hosts sandboxed commands may reach
+    /// (`github.com` = it and its subdomains, `*.npmjs.org`, `localhost`,
+    /// `*`). Unset = network as is; `[]` = none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_allowed_domains: Option<Vec<String>>,
     /// Extra folders the agent may read and edit besides the workspace
     /// (Claude Code's `additionalDirectories`; also `/add-dir`, `--add-dir`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1888,6 +1908,7 @@ impl Default for PermissionConfig {
             startup_approve_all: false,
             sandbox_bash: false,
             sandbox_writable_roots: Vec::new(),
+            sandbox_allowed_domains: None,
             additional_directories: Vec::new(),
             policy: PolicyRules::default(),
         }
@@ -1916,6 +1937,9 @@ impl PermissionConfig {
         }
         if let Some(dirs) = partial.additional_directories {
             self.additional_directories = dirs;
+        }
+        if let Some(d) = partial.sandbox_allowed_domains {
+            self.sandbox_allowed_domains = Some(d);
         }
         if let Some(sandbox_writable_roots) = partial.sandbox_writable_roots {
             self.sandbox_writable_roots = sandbox_writable_roots;
@@ -2682,6 +2706,8 @@ struct PartialUiConfig {
     warm_stt_model: Option<bool>,
     working_style: Option<String>,
     shimmer: Option<bool>,
+    animations: Option<bool>,
+    hyperlinks: Option<bool>,
     prompt_suggestions: Option<bool>,
     sounds: Option<bool>,
 }
@@ -2754,6 +2780,7 @@ struct PartialPermissionConfig {
     startup_approve_all: Option<bool>,
     sandbox_bash: Option<bool>,
     sandbox_writable_roots: Option<Vec<String>>,
+    sandbox_allowed_domains: Option<Vec<String>>,
     additional_directories: Option<Vec<String>>,
 }
 

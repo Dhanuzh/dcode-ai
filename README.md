@@ -372,6 +372,11 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **`/goal <objective>`** keeps working across turns until it's done, within a budget you set. **`/loop 5m <prompt>`** reruns a prompt every interval in the session (watch CI, a deploy); **`/loop <prompt>`** lets the model say when to look again, or that it's done; `/loop stop` ends it. **`/autofix-pr`** is a loop that looks after this branch's PR: fixes failing checks and review comments, pushes, stops when green.
 - **`/subtask <task>`** hands a task to a background agent that has the whole conversation; you keep going. **`/advisor <model>`** lets the agent ask a stronger model for advice before big or hard-to-undo changes.
 - **The agent paces itself:** it can wait on a background job until its output shows something (`monitor`), come back later (`schedule_wakeup`, shown as the session's loop) or add a `/schedule` run (`schedule_task`), ping you (`push_notification`: desktop and `[ui] push_url`), and move the session, conversation and all, into a fresh worktree and back (`enter_worktree` / `exit_worktree`).
+- **Smooth and light on the terminal:** a frame is drawn only when something changed (none at all while idle, at most 120 a second while typing); a streamed reply is re-rendered only when a line finishes, and appears line by line, catching up at once when the model sends a burst. Resizing mid-reply reflows the scrollback once more when the reply ends.
+- **Clickable links:** URLs and file paths (`src/main.rs:42`) in the scrollback open on click in terminals with OSC 8 links (`[ui] hyperlinks`).
+- **Screen readers:** a running screen reader is found at start (Narrator/NVDA/JAWS, VoiceOver, Orca) and animation turns off: still markers instead of spinners, replies shown at once. `/motion off` or `[ui] animations = false` does it by hand.
+- **Type while it starts:** keys typed while the session comes up go into the prompt; Enter sends it as soon as it's ready.
+- **Network allowlist for sandboxed commands:** with `sandbox_bash`, `sandbox_allowed_domains` sends commands through a local proxy that lets only those hosts through; Landlock (Linux 6.7+) or Seatbelt (macOS) blocks going around it.
 - **`/focus`** (or `/brief`) shows only your prompts and the replies; **`/color <name>`** colours this session's prompt box. **`/auto-mode-setup`** proposes permission rules from the project; **`/team-onboarding`** writes a guide for teammates from how dcode-ai is used here; **`/skill-doctor`** shows each skill's prompt cost and use.
 - **Fallback models** take over when the main one is overloaded. **`/btw`** answers a side question without derailing the turn.
 - **Browser and app control:** a real Chrome or Edge window (or the dsurf browser when it's running — no debug port), or a desktop app (`/app open <name> [--new]`, `/app connect <name> <port>`, or the agent opens it itself). The agent waits for text to appear, takes screenshots it can see, and records steps you replay with `/browser save`.
@@ -462,6 +467,7 @@ model = "claude-sonnet-5-5"    # or "auto": cheap model for quick ones, strong f
 [permissions]
 mode = "default"               # plan | default | accept-edits | auto | dont-ask | bypass-permissions
 sandbox_bash = true
+# sandbox_allowed_domains = ["github.com", "*.npmjs.org", "localhost"]   # sandboxed commands reach only these
 
 [memory.context]
 max_window = "full"            # the model's whole window; or "200k", or tokens

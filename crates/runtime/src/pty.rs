@@ -17,6 +17,9 @@ pub struct PtyManager {
     /// from `[permissions] sandbox_writable_roots`.
     #[cfg_attr(not(unix), allow(dead_code))]
     sandbox_writable_roots: Vec<std::path::PathBuf>,
+    /// `[permissions] sandbox_allowed_domains`: with the sandbox on,
+    /// commands reach the network only through the allowlist proxy.
+    allowed_domains: Option<Vec<String>>,
     /// The session is rooted at the process's directory, so commands follow
     /// it (`/cd`). A session rooted elsewhere (a sub-agent's worktree) always
     /// runs in its own root.
@@ -55,8 +58,15 @@ impl PtyManager {
             workspace_root,
             sandbox,
             sandbox_writable_roots,
+            allowed_domains: None,
             follow_process_cwd,
         }
+    }
+
+    /// Only these hosts for sandboxed commands (`None`: network as is).
+    pub fn with_allowed_domains(mut self, domains: Option<Vec<String>>) -> Self {
+        self.allowed_domains = domains;
+        self
     }
 
     /// Spawn a command, capture output, and return it (non-streaming).
@@ -82,11 +92,38 @@ impl PtyManager {
         };
         // macOS: confine through Seatbelt (`sandbox-exec`); Linux uses Landlock
         // in `pre_exec` below.
+        // A network allowlist: the proxy, and the sandbox keeps commands to it.
+        let mut note = None;
+        let proxy_port = match (&self.allowed_domains, self.sandbox) {
+            (Some(domains), true) => match crate::net_proxy::ensure(domains).await {
+                Ok(port) => {
+                    static NOTED: std::sync::Once = std::sync::Once::new();
+                    if !crate::net_proxy::kernel_enforces() {
+                        NOTED.call_once(|| {
+                            note = Some(
+                                "[sandbox] this system can't block direct connections (Linux 6.7+ or macOS can); the domain allowlist covers programs that use HTTP(S)_PROXY".to_string(),
+                            );
+                        });
+                    }
+                    Some(port)
+                }
+                Err(e) => return Err(PtyError::SpawnFailed(format!("network proxy: {e}"))),
+            },
+            _ => None,
+        };
         let mut cmd = if cfg!(target_os = "macos") && self.sandbox {
-            crate::sandbox::seatbelt_command(command, &effective_root, &self.writable_roots())
+            crate::sandbox::seatbelt_command(
+                command,
+                &effective_root,
+                &self.writable_roots(),
+                proxy_port,
+            )
         } else {
             shell_command(command)
         };
+        if let Some(port) = proxy_port {
+            cmd.envs(crate::net_proxy::proxy_env(port));
+        }
         dcode_ai_common::shell::prepare_agent_command(&mut cmd);
         cmd.current_dir(&effective_root)
             // Detach stdin so an interactive command (e.g. `sudo`) fails fast
@@ -105,7 +142,9 @@ impl PtyManager {
             let extra = self.writable_roots();
             // Applied between fork and exec: confines only the child.
             unsafe {
-                cmd.pre_exec(move || crate::sandbox::apply_workspace_sandbox(&ws, &extra));
+                cmd.pre_exec(move || {
+                    crate::sandbox::apply_workspace_sandbox(&ws, &extra, proxy_port)
+                });
             }
         }
 
@@ -195,7 +234,8 @@ impl PtyManager {
                 let (stdout_lines, stderr_lines, status) = inner;
                 let exit_code = status.map(|s| s.code().unwrap_or(-1)).unwrap_or(-1);
 
-                let mut text = stdout_lines.join("\n");
+                let mut text = note.map(|n| n + "\n").unwrap_or_default();
+                text.push_str(&stdout_lines.join("\n"));
                 if !stderr_lines.is_empty() {
                     if !text.is_empty() {
                         text.push('\n');

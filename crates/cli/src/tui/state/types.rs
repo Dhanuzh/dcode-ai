@@ -428,6 +428,9 @@ pub struct TuiSessionState {
     pub blocks: Vec<DisplayBlock>,
     /// In-progress assistant text (shown below committed blocks until finalized).
     pub streaming_assistant: Option<String>,
+    /// How many of the streamed reply's finished lines are shown (adaptive
+    /// pacing); `None` until the UI loop paces it (then everything shows).
+    pub stream_pacer: Option<crate::tui::stream_pacing::StreamPacer>,
     /// In-progress thinking/reasoning tokens from the model.
     pub streaming_thinking: Option<String>,
     /// Composer input engine (Koda-style textarea state object).
@@ -668,6 +671,10 @@ pub struct TuiSessionState {
     pub vim_pending: Option<char>,
     /// Monotonic revision for transcript render caching.
     pub transcript_rev: u64,
+    /// Bumped by anything else that changes what's on screen (agent events,
+    /// busy, toasts): the UI draws a frame only when this, the transcript or
+    /// the size changed, something animates, or its heartbeat is due.
+    pub ui_rev: u64,
     /// Maps paste placeholder tokens (e.g. `[Pasted text #1 +5 lines]`) to their real content.
     /// Cleared when the input buffer is submitted or cleared.
     pub paste_store: HashMap<String, String>,
