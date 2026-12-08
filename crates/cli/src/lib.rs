@@ -17,6 +17,7 @@ pub mod image_attach;
 pub mod invite;
 pub mod ipc_pending;
 pub mod jira_sync;
+pub mod loop_task;
 pub mod oauth_login;
 #[cfg(feature = "p2p")]
 pub mod p2p;

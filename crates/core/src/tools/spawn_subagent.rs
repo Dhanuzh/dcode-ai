@@ -73,6 +73,8 @@ pub struct SpawnRequest {
     pub resume: Option<String>,
     /// Start with a copy of the parent's conversation, not a summary.
     pub fork: bool,
+    /// The model to run it on (alias or id), e.g. for best-of-N attempts.
+    pub model: Option<String>,
     /// The parent's conversation now (for the summary, or the fork).
     pub parent_messages: Option<Vec<dcode_ai_common::message::Message>>,
     pub agents: BackgroundAgents,
@@ -253,6 +255,10 @@ impl SpawnSubagentTool {
                     "fork": {
                         "type": "boolean",
                         "description": "Start the agent with a copy of this whole conversation instead of a summary — for side work that needs everything discussed so far. Costs more; use only when a summary won't do."
+                    },
+                    "model": {
+                        "type": "string",
+                        "description": "Run it on this model (alias like opus, sonnet, haiku, or a model id) instead of the default sub-agent model. For comparing attempts across models; usually leave it out."
                     }
                 },
                 "required": ["task"]
@@ -288,6 +294,11 @@ impl SpawnSubagentTool {
 
         let explore = call.input["explore"].as_bool().unwrap_or(false);
         let fork = !explore && call.input["fork"].as_bool().unwrap_or(false);
+        let model = call.input["model"]
+            .as_str()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .map(str::to_string);
         // Explorers only read: no worktree to create and clean up.
         let use_worktree = !explore && call.input["use_worktree"].as_bool().unwrap_or(true);
         let background = call.input["run_in_background"]
@@ -313,6 +324,7 @@ impl SpawnSubagentTool {
             browser_task: false,
             resume: None,
             fork,
+            model,
             parent_messages: self
                 .mirror
                 .as_ref()
@@ -572,6 +584,7 @@ The page or app stays open afterwards."
             browser_task: true,
             resume: None,
             fork: false,
+            model: None,
             parent_messages: None,
             agents: self.registry.clone(),
             approval: self.approval.clone(),
@@ -801,6 +814,7 @@ same tools) and replies. Cheaper and better than starting a new agent and re-exp
             browser_task: false,
             resume: Some(id),
             fork: false,
+            model: None,
             parent_messages: None,
             agents: self.registry.clone(),
             approval: self.approval.clone(),

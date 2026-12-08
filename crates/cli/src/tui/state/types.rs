@@ -355,6 +355,9 @@ pub struct TuiSessionState {
     pub rail_tab: RailTab,
     /// Keys go to the changes tab instead of the composer.
     pub rail_focus: bool,
+    /// A file opened from a path in the transcript, shown in the rail
+    /// instead of its tab (Esc closes it).
+    pub file_view: Option<Box<crate::tui::file_view::FileView>>,
     /// The user is around: the terminal has focus, or a key was pressed in
     /// the last 10 minutes (keep the prompt cache warm only then).
     pub user_present: bool,
@@ -370,6 +373,12 @@ pub struct TuiSessionState {
     pub theme_picker_original: Option<String>,
     /// Plugins changed: rebuild the slash-command list.
     pub reload_slash_entries: bool,
+    /// Values offered after `/command ` that come from the session (model
+    /// names, MCP servers): (command, value, what it is). Set with
+    /// `reload_slash_entries`.
+    pub slash_values: Vec<(String, String, String)>,
+    /// Prompts the MCP servers offer, run as `/server:name`.
+    pub mcp_prompts: Vec<dcode_ai_core::tools::mcp::McpPrompt>,
     /// `/plugins` browser, when open.
     pub plugin_browser: Option<Box<crate::tui::plugin_browser::PluginBrowser>>,
     /// `/mcp` panel, when open.
@@ -390,6 +399,11 @@ pub struct TuiSessionState {
     pub pasting: bool,
     /// Footer marker while a `/goal` is active.
     pub goal_label: Option<String>,
+    /// Footer text while a `/loop` runs ("↻ loop · next 4m").
+    pub loop_label: Option<String>,
+    /// A guess at the next message, shown dimmed in an empty composer
+    /// (Tab takes it).
+    pub prompt_suggestion: Option<String>,
     /// Masked sudo password popup (an update install, or a command's sudo).
     pub sudo_prompt: Option<Box<crate::tui::sudo_prompt::SudoPrompt>>,
     /// Where the popup's answer goes when a command's sudo asked (askpass).
@@ -432,6 +446,8 @@ pub struct TuiSessionState {
     pub pending_job_notifications: Vec<String>,
     /// Images to send on the next user message (TUI only).
     pub staged_image_attachments: Vec<StagedImage>,
+    /// The images sent with the latest message, for a take-back.
+    pub last_sent_images: Vec<StagedImage>,
     /// Extra context blocks (from `/web` or `/run`) to prepend to the next
     /// outgoing user message and then clear.
     pub pending_context: Vec<String>,
@@ -779,6 +795,8 @@ pub struct TuiSessionState {
     /// Where the `Ctrl+F` results were last drawn (dashboard): the rows and
     /// the index of the match on the first one, for clicks.
     pub find_hits: Option<(ratatui::layout::Rect, usize)>,
+    /// The transcript row of the picked `Ctrl+F` match (dashboard).
+    pub find_current_row: Option<usize>,
     /// Full-screen diff view (changes tab Enter / `/diff`).
     pub diff_overlay_open: bool,
     pub diff_overlay_scroll: usize,

@@ -407,6 +407,10 @@ pub(super) fn handle_key_event(
     {
         return KeyFlow::Continue;
     }
+    // A file opened from the transcript, in the rail.
+    if dashboard_free && g.rail_focus && g.file_view.is_some() && handle_file_view_key(key, g) {
+        return KeyFlow::Continue;
+    }
     // The files tab's explorer, focused.
     if dashboard_free
         && g.rail_focus
@@ -1087,6 +1091,14 @@ pub(super) fn handle_key_event(
             composer_history_draft.clear();
             g.followup_queue.push_back(expanded);
         }
+        // Tab on an empty prompt takes the suggested next message.
+        (KeyCode::Tab, KeyModifiers::NONE)
+            if g.input_buffer.is_empty() && g.prompt_suggestion.is_some() =>
+        {
+            if let Some(s) = g.prompt_suggestion.take() {
+                g.set_input_text(&s);
+            }
+        }
         (KeyCode::Tab, _) => {
             // A completed file ends with a space (folders stay open), so the
             // next Enter sends instead of completing again.
@@ -1381,7 +1393,7 @@ pub(super) fn handle_key_event(
                     let filtered: Vec<_> = filtered
                         .into_iter()
                         .filter(|e| {
-                            !matches!(e, SlashEntry::Option { .. })
+                            !matches!(e, SlashEntry::Option { .. } | SlashEntry::Value { .. })
                                 || typed_raw.ends_with(' ')
                                 || e.command_str()
                                     .to_lowercase()
@@ -1592,6 +1604,7 @@ pub(super) fn handle_key_event(
             }
             // A new message ends the `Ctrl+F` highlight.
             g.transcript_find = None;
+            g.find_current_row = None;
             let _ = cmd_tx.send(TuiCmd::Submit(expanded));
         }
         (KeyCode::Char('j'), KeyModifiers::CONTROL) => {
@@ -2003,6 +2016,40 @@ fn handle_scratch_key(key: KeyEvent, g: &mut TuiSessionState) -> bool {
 }
 
 /// Keys for the files tab's explorer. False = not ours.
+/// Keys for a file shown in the rail. False = not ours (focus goes back
+/// to the prompt; the file stays until Esc).
+pub(super) fn handle_file_view_key(key: KeyEvent, g: &mut TuiSessionState) -> bool {
+    let plain = key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT;
+    let Some(view) = g.file_view.as_mut() else {
+        return false;
+    };
+    match key.code {
+        KeyCode::Down | KeyCode::Char('j') if plain => view.scroll_by(1),
+        KeyCode::Up | KeyCode::Char('k') if plain => view.scroll_by(-1),
+        KeyCode::PageDown | KeyCode::Char(' ') if plain => view.scroll_by(20),
+        KeyCode::PageUp if plain => view.scroll_by(-20),
+        KeyCode::Home | KeyCode::Char('g') if plain => view.scroll = Some(0),
+        KeyCode::End | KeyCode::Char('G') if plain => view.scroll = Some(usize::MAX),
+        KeyCode::Char('e') if plain => {
+            let (path, line) = (view.path.clone(), view.line);
+            if let Err(e) = crate::tui::app::open_file_in_editor(&path, line) {
+                g.show_toast(
+                    format!("✗ Couldn't open the editor: {e}"),
+                    crate::tui::state::ToastKind::Error,
+                );
+            }
+        }
+        KeyCode::Esc => {
+            g.file_view = None;
+        }
+        _ => {
+            g.rail_focus = false;
+            return false;
+        }
+    }
+    true
+}
+
 fn handle_explorer_key(key: KeyEvent, g: &mut TuiSessionState) -> bool {
     let plain = key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT;
     if !plain {

@@ -928,6 +928,89 @@ async fn compacts_mid_turn_when_the_prompt_fills_up() {
     assert_eq!(agent.last_prompt_tokens, 0, "reset by compaction");
 }
 
+/// A summary request that breaks off part-way: the partial summary is not
+/// used (the extract is), and the conversation says so.
+#[tokio::test]
+async fn a_failed_mid_turn_summary_is_said_and_not_used() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = dcode_ai_common::config::canonicalize_simplified(temp.path()).expect("canonical");
+    std::fs::write(root.join("a.txt"), "hi").unwrap();
+    let provider = Box::new(ChunkProvider {
+        chunks: Mutex::new(VecDeque::from([
+            vec![
+                StreamChunk::ToolUse(ToolCall {
+                    id: "r1".into(),
+                    name: "read_file".into(),
+                    input: serde_json::json!({"path": "a.txt"}),
+                }),
+                StreamChunk::Usage {
+                    input_tokens: 9_000,
+                    output_tokens: 10,
+                },
+                StreamChunk::Done,
+            ],
+            // The summary request, cut off.
+            vec![
+                StreamChunk::TextDelta("PARTIAL".into()),
+                StreamChunk::Error("connection reset".into()),
+            ],
+            vec![StreamChunk::TextDelta("done".into()), StreamChunk::Done],
+        ])),
+    });
+    let mut tools = ToolRegistry::new();
+    tools.register(Box::new(crate::tools::filesystem::ReadFileTool::new(
+        root.clone(),
+    )));
+    let (event_tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let mut agent = AgentLoop::new(
+        provider,
+        tools,
+        ApprovalPolicy::new(PermissionConfig::default()),
+        "test-model".into(),
+        event_tx,
+        5,
+        5,
+        0,
+        None,
+    );
+    agent.messages = vec![
+        Message::system("sys"),
+        Message::user("old question"),
+        Message::assistant(format!("old answer {}", "detail ".repeat(2_000))),
+    ];
+    let summaries: Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+    let seen = summaries.clone();
+    agent.compactor = Some(Compactor {
+        prune_at: 8_000,
+        compact_at: 8_000,
+        prune: None,
+        failures: Default::default(),
+        pruned: Default::default(),
+        estimate: Arc::new(|m: &[Message]| {
+            m.iter().map(|x| x.content.approx_chars()).sum::<usize>() / 4
+        }),
+        model: "cheap".into(),
+        prompt: Arc::new(|_m: &[Message]| Some("summarize".into())),
+        apply: Arc::new(move |m: &[Message], summary: &str| {
+            seen.lock().unwrap().push(summary.to_string());
+            let mut out = vec![m[0].clone(), Message::system("extract")];
+            out.extend_from_slice(&m[3..]);
+            out
+        }),
+    });
+    let reply = agent.run_turn("go", &root, &[]).await.expect("turn");
+    assert_eq!(reply, "done");
+    // An empty summary tells `apply` to build the extract.
+    assert_eq!(summaries.lock().unwrap().as_slice(), [""]);
+    let mut said = false;
+    while let Ok(ev) = rx.try_recv() {
+        if let AgentEvent::Notice { message } = ev {
+            said |= message.contains("summary model failed (connection reset)");
+        }
+    }
+    assert!(said, "the failure is shown");
+}
+
 /// Every step reports a prompt past the compaction point, but the turn
 /// compacts at most once (even when that compaction is refused), and
 /// not at all below the point.
@@ -1186,4 +1269,204 @@ async fn compact_messages_replaces_history_and_returns_count() {
         dcode_ai_common::message::Role::System
     );
     assert_eq!(agent.messages[2].content.event_preview(), "I'm fine.");
+}
+
+/// Streams `first`, then nothing until the run is stopped.
+struct StallProvider {
+    first: Vec<StreamChunk>,
+}
+
+#[async_trait]
+impl Provider for StallProvider {
+    async fn chat(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _model: &str,
+        _workspace_root: &Path,
+    ) -> Result<tokio::sync::mpsc::Receiver<StreamChunk>, ProviderError> {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let first = self.first.clone();
+        tokio::spawn(async move {
+            for chunk in first {
+                let _ = tx.send(chunk).await;
+            }
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            drop(tx);
+        });
+        Ok(rx)
+    }
+}
+
+/// Esc before the model shows anything: the message leaves the
+/// conversation and comes back as typed. Once text has streamed, it stays.
+#[tokio::test]
+async fn stopping_before_the_reply_takes_the_message_back() {
+    for (first, taken_back) in [
+        (vec![StreamChunk::InternalDelta("hmm".into())], true),
+        (vec![StreamChunk::TextDelta("Sure".into())], false),
+    ] {
+        let root = tempfile::tempdir().expect("tempdir");
+        let (event_tx, mut rx) = tokio::sync::mpsc::channel(256);
+        let mut agent = AgentLoop::new(
+            Box::new(StallProvider { first }),
+            ToolRegistry::new(),
+            ApprovalPolicy::new(PermissionConfig::default()),
+            "test-model".into(),
+            event_tx,
+            5,
+            5,
+            0,
+            None,
+        );
+        agent.messages = vec![Message::system("sys")];
+        let cancel = agent.cancel_handle();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            cancel.store(true, Ordering::SeqCst);
+        });
+        let typed = "explain @a.rs#2-3";
+        let expanded = "explain \n\n```file:a.rs#2-3\n2  x\n```\n\n".to_string();
+        let err = agent.run_turn(&expanded, root.path(), &[]).await;
+        assert!(err.is_err());
+        let mut back = None;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::PromptTakenBack { text } = ev {
+                back = Some(text);
+            }
+        }
+        if taken_back {
+            assert_eq!(back.as_deref(), Some(typed));
+            assert_eq!(agent.messages.len(), 1, "only the system prompt is left");
+        } else {
+            assert_eq!(back, None);
+            assert!(
+                agent
+                    .messages
+                    .iter()
+                    .any(|m| m.role == dcode_ai_common::message::Role::User)
+            );
+        }
+    }
+}
+
+/// A tool that takes ten (virtual) minutes.
+struct SlowTool;
+
+#[async_trait]
+impl crate::tools::ToolExecutor for SlowTool {
+    fn definition(&self) -> ToolDefinition {
+        ToolDefinition {
+            name: "read_file".into(),
+            description: "slow".into(),
+            parameters: serde_json::json!({"type": "object"}),
+        }
+    }
+
+    async fn execute(&self, call: &ToolCall) -> dcode_ai_common::tool::ToolResult {
+        tokio::time::sleep(Duration::from_secs(600)).await;
+        dcode_ai_common::tool::ToolResult {
+            call_id: call.id.clone(),
+            success: true,
+            output: "built".into(),
+            error: None,
+        }
+    }
+}
+
+/// Scripted replies; counts keep-warm pings and the prompt each was given.
+struct WarmProvider {
+    chunks: Mutex<VecDeque<Vec<StreamChunk>>>,
+    pings: Arc<Mutex<Vec<usize>>>,
+}
+
+#[async_trait]
+impl Provider for WarmProvider {
+    async fn chat(
+        &self,
+        _messages: &[Message],
+        _tools: &[ToolDefinition],
+        _model: &str,
+        _workspace_root: &Path,
+    ) -> Result<tokio::sync::mpsc::Receiver<StreamChunk>, ProviderError> {
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let chunks = self.chunks.lock().unwrap().pop_front().unwrap_or_default();
+        tokio::spawn(async move {
+            for chunk in chunks {
+                let _ = tx.send(chunk).await;
+            }
+        });
+        Ok(rx)
+    }
+
+    async fn keep_warm(
+        &self,
+        messages: &[Message],
+        _tools: &[ToolDefinition],
+        _model: &str,
+        _workspace_root: &Path,
+    ) -> Result<Option<crate::provider::KeepWarm>, ProviderError> {
+        self.pings.lock().unwrap().push(messages.len());
+        Ok(Some(crate::provider::KeepWarm {
+            cache_read: 20_000,
+            cache_write: 0,
+            input: 5,
+        }))
+    }
+}
+
+/// A ten-minute tool run keeps the prompt cache warm: pings at 4½ and 9
+/// minutes, with the prompt the last request sent, counted in the cost.
+#[tokio::test(start_paused = true)]
+async fn a_long_tool_run_keeps_the_prompt_cache_warm() {
+    for (on, expected) in [(true, 2usize), (false, 0)] {
+        let root = tempfile::tempdir().expect("tempdir");
+        let pings: Arc<Mutex<Vec<usize>>> = Default::default();
+        let provider = Box::new(WarmProvider {
+            chunks: Mutex::new(VecDeque::from([
+                vec![
+                    StreamChunk::ToolUse(ToolCall {
+                        id: "b1".into(),
+                        name: "read_file".into(),
+                        input: serde_json::json!({}),
+                    }),
+                    StreamChunk::Usage {
+                        input_tokens: 20_000,
+                        output_tokens: 10,
+                    },
+                    StreamChunk::Done,
+                ],
+                vec![StreamChunk::TextDelta("done".into()), StreamChunk::Done],
+            ])),
+            pings: pings.clone(),
+        });
+        let mut tools = ToolRegistry::new();
+        tools.register(Box::new(SlowTool));
+        let (event_tx, _rx) = tokio::sync::mpsc::channel(256);
+        let mut agent = AgentLoop::new(
+            provider,
+            tools,
+            ApprovalPolicy::new(PermissionConfig::default()),
+            "test-model".into(),
+            event_tx,
+            5,
+            5,
+            0,
+            None,
+        );
+        agent.messages = vec![Message::system("sys")];
+        agent.keep_warm_during_tools = on;
+        let reply = agent
+            .run_turn("build it", root.path(), &[])
+            .await
+            .expect("turn");
+        assert_eq!(reply, "done");
+        let pings = pings.lock().unwrap().clone();
+        assert_eq!(pings.len(), expected, "on={on}");
+        // system + user: no assistant call without its result.
+        assert!(pings.iter().all(|&n| n == 2), "{pings:?}");
+        if on {
+            assert!(agent.cost_tracker.cache_read_tokens >= 40_000);
+        }
+    }
 }

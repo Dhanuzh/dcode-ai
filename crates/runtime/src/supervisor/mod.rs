@@ -1167,6 +1167,7 @@ impl Supervisor {
         }));
 
         self.agent.compactor = self.mid_turn_compactor();
+        self.agent.keep_warm_during_tools = self.keep_warm_on();
 
         let mut output = self
             .agent
@@ -1418,6 +1419,38 @@ impl Supervisor {
         }
         if let Err(e) = self.perform_auto_summarize().await {
             tracing::warn!("compaction failed: {e}");
+            self.compaction_failed_notice(&e).await;
+        }
+    }
+
+    /// Say that an automatic compaction failed (it used to go to the log
+    /// only). "Wouldn't free enough room" has its own notice already.
+    async fn compaction_failed_notice(&self, error: &str) {
+        if error.contains("would not free enough room") || error == "nothing to compact" {
+            return;
+        }
+        if let Some(tx) = self.agent.event_sender() {
+            let _ = tx
+                .send(AgentEvent::Notice {
+                    message: format!(
+                        "Automatic compaction failed: {error} — the conversation was kept as it was; /compact tries again"
+                    ),
+                })
+                .await;
+        }
+    }
+
+    /// The summary model failed, so a plainer extract of the messages was
+    /// used instead: say so, once per compaction.
+    async fn extract_summary_notice(&self, why: &str) {
+        if let Some(tx) = self.agent.event_sender() {
+            let _ = tx
+                .send(AgentEvent::Notice {
+                    message: format!(
+                        "The summary model failed ({why}); compacted with a plain extract of the messages instead"
+                    ),
+                })
+                .await;
         }
     }
 
@@ -1468,6 +1501,7 @@ impl Supervisor {
         }
         if let Err(e) = self.perform_auto_summarize().await {
             tracing::warn!("idle compaction failed: {e}");
+            self.compaction_failed_notice(&e).await;
             return None;
         }
         let after = self.agent.context_used() as usize;
@@ -1621,8 +1655,14 @@ impl Supervisor {
         // Try AI summarization first, fall back to extractive
         let summary_text = match self.summarize_with_ai(&summary_prompt).await {
             Ok(s) if !s.trim().is_empty() => s,
-            Ok(_) | Err(_) => {
+            Ok(_) => {
                 tracing::warn!("AI summarization returned empty, using extractive fallback");
+                self.extract_summary_notice("it returned nothing").await;
+                build_compaction_fallback_summary(&messages_to_summarize)
+            }
+            Err(e) => {
+                tracing::warn!("AI summarization failed ({e}), using extractive fallback");
+                self.extract_summary_notice(&e).await;
                 build_compaction_fallback_summary(&messages_to_summarize)
             }
         };
@@ -1771,6 +1811,7 @@ impl Supervisor {
             Ok(_) => build_compaction_fallback_summary(&conversation),
             Err(e) => {
                 tracing::warn!("compaction summary failed ({e}); using extractive summary");
+                self.extract_summary_notice(&e).await;
                 build_compaction_fallback_summary(&conversation)
             }
         };

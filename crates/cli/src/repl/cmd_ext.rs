@@ -474,6 +474,13 @@ impl Repl {
                 let mut parts = rest.split_whitespace();
                 let action = parts.next().unwrap_or("");
                 let name = parts.next().unwrap_or("");
+                // `/plugin install <folder | owner/repo | git URL | name@market> [plugin]`
+                if action == "install" && !name.is_empty() {
+                    let source = name.to_string();
+                    let pick = parts.next().map(str::to_string);
+                    self.install_plugin_in_background(source, pick, &out);
+                    return Ok(true);
+                }
                 let lines = match (action, name) {
                     ("enable" | "disable", n) if !n.is_empty() => {
                         let enable = action == "enable";
@@ -490,7 +497,10 @@ impl Repl {
                         }
                     }
                     ("", _) => crate::plugin_cli::overview_lines(),
-                    _ => vec!["usage: /plugins [enable|disable <name>]".into()],
+                    _ => vec![
+                        "usage: /plugins [enable|disable <name>] · /plugin install <folder | owner/repo | git URL | name@market> [plugin]"
+                            .into(),
+                    ],
                 };
                 if let ReplOutput::Tui(st) = &out {
                     if let Ok(mut g) = st.lock() {
@@ -500,6 +510,32 @@ impl Repl {
                     for l in &lines {
                         out.println(l);
                     }
+                }
+            }
+            "/mcp" if rest.trim_start().starts_with("reconnect") => {
+                let name = rest.trim_start()["reconnect".len()..].trim();
+                if name.is_empty() {
+                    out.println("usage: /mcp reconnect <server>");
+                    return Ok(true);
+                }
+                if !self
+                    .runtime
+                    .config()
+                    .mcp
+                    .servers
+                    .iter()
+                    .any(|s| s.name == name)
+                {
+                    out.eprintln(&format!("[mcp] Server '{name}' not found"));
+                    return Ok(true);
+                }
+                out.println(&format!("[mcp] Reconnecting {name}…"));
+                match self.runtime.reconnect_mcp_server(name).await {
+                    Ok(n) => out.println(&format!(
+                        "[mcp] ✓ {name} connected · {n} tool{}",
+                        if n == 1 { "" } else { "s" }
+                    )),
+                    Err(e) => out.eprintln(&format!("[mcp] ✗ {name} failed: {e}")),
                 }
             }
             "/mcp" => {
@@ -681,6 +717,35 @@ impl Repl {
                         def.model.as_deref().unwrap_or("inherit"),
                     )),
                     Err(e) => out.eprintln(&format!("[agents] {e}")),
+                }
+            }
+            "/agents" if !rest.trim().is_empty() => {
+                let name = rest.trim();
+                let defs = dcode_ai_core::agent_defs::discover(
+                    self.runtime.workspace_root(),
+                    &dcode_ai_common::plugins::enabled_plugins(),
+                );
+                let Some(d) = dcode_ai_core::agent_defs::find(&defs, name) else {
+                    let names: Vec<_> = defs.iter().map(|d| d.name.as_str()).collect();
+                    out.eprintln(&format!(
+                        "no agent `{name}`; defined: {}",
+                        if names.is_empty() {
+                            "none".to_string()
+                        } else {
+                            names.join(", ")
+                        }
+                    ));
+                    return Ok(true);
+                };
+                let lines = agent_detail_lines(d);
+                if let ReplOutput::Tui(st) = &out {
+                    if let Ok(mut g) = st.lock() {
+                        g.open_info_modal(format!("@{}", d.name), lines);
+                    }
+                } else {
+                    for l in &lines {
+                        out.println(l);
+                    }
                 }
             }
             "/agents" => {
@@ -967,5 +1032,195 @@ impl Repl {
             _ => {}
         }
         Ok(true)
+    }
+
+    /// `/plugin install <source> [plugin]`: clone/copy it off the UI thread,
+    /// then say what it adds, what it will run here and the commit it was
+    /// installed at, and load it into this session.
+    fn install_plugin_in_background(
+        &self,
+        source: String,
+        pick: Option<String>,
+        out: &ReplOutput<'_>,
+    ) {
+        let work = move || -> Result<Vec<String>, String> {
+            let dir = dcode_ai_common::plugins::plugins_dir().ok_or("no home directory")?;
+            let entry = dcode_ai_core::plugin_installer::install(&dir, &source, pick.as_deref())?;
+            Ok(plugin_install_report(&dir, &entry))
+        };
+        match out {
+            ReplOutput::Tui(st) => {
+                let state = Arc::clone(st);
+                let reload_tx = self.self_cmd_tx.clone();
+                if let Ok(mut g) = state.lock() {
+                    g.show_toast("Installing plugin…", crate::tui::state::ToastKind::Info);
+                }
+                tokio::spawn(async move {
+                    let result = tokio::task::spawn_blocking(work)
+                        .await
+                        .unwrap_or_else(|e| Err(format!("plugin task failed: {e}")));
+                    if result.is_ok()
+                        && let Some(tx) = &reload_tx
+                    {
+                        let _ = tx.send(TuiCmd::ReloadExtensions);
+                    }
+                    if let Ok(mut g) = state.lock() {
+                        g.reload_slash_entries = true;
+                        match result {
+                            Ok(lines) => g.push_block(DisplayBlock::System(lines.join("\n"))),
+                            Err(e) => g.push_error(format!("[plugin] {e}")),
+                        }
+                        g.touch_transcript();
+                    }
+                });
+            }
+            _ => match work() {
+                Ok(lines) => {
+                    for l in lines {
+                        out.println(&l);
+                    }
+                    out.println("Start a new session (/new) or /reload to use it.");
+                }
+                Err(e) => out.eprintln(&format!("[plugin] {e}")),
+            },
+        }
+    }
+}
+
+/// What an install says: name, version, commit, what it adds and runs.
+fn plugin_install_report(
+    dir: &std::path::Path,
+    entry: &dcode_ai_common::plugins::InstalledPlugin,
+) -> Vec<String> {
+    let mut lines = vec![format!(
+        "Installed plugin `{}`{}{} from {}",
+        entry.name,
+        entry
+            .version
+            .as_deref()
+            .map(|v| format!(" v{v}"))
+            .unwrap_or_default(),
+        entry
+            .commit
+            .as_deref()
+            .map(|c| format!(" at commit {}", &c[..c.len().min(12)]))
+            .unwrap_or_default(),
+        entry.source
+    )];
+    let installed = dcode_ai_common::plugins::installed_in(dir);
+    if let Some(p) = installed.iter().find(|p| p.name() == entry.name) {
+        lines.push(format!(
+            "  adds: {}",
+            crate::tui::plugin_summary::contributions(p)
+        ));
+        let runs = crate::tui::plugin_summary::what_it_runs(p);
+        if runs.is_empty() {
+            lines.push("  runs: nothing on its own".into());
+        } else {
+            lines.push("  runs on this machine:".into());
+            lines.extend(runs.into_iter().map(|r| format!("    {r}")));
+            lines.push(
+                "  (/plugins disable <name> turns it off · `dcode-ai plugin update` shows old → new commit)"
+                    .into(),
+            );
+        }
+    }
+    lines
+}
+
+/// `/agents <name>`: what one agent file says.
+fn agent_detail_lines(d: &dcode_ai_core::agent_defs::AgentDef) -> Vec<String> {
+    let mut lines = vec![d.name.clone()];
+    if !d.description.is_empty() {
+        lines.push(format!("  {}", d.description));
+    }
+    lines.push(String::new());
+    let or = |v: Option<String>, dflt: &str| v.unwrap_or_else(|| dflt.to_string());
+    lines.push(format!(
+        "Model:       {}",
+        or(d.model.clone(), "the session's")
+    ));
+    lines.push(format!(
+        "Tools:       {}",
+        or(d.tools.as_ref().map(|t| t.join(", ")), "all")
+    ));
+    if !d.disallowed_tools.is_empty() {
+        lines.push(format!("Not:         {}", d.disallowed_tools.join(", ")));
+    }
+    if let Some(m) = d.permission_mode {
+        lines.push(format!("Mode:        {m:?} (capped by yours)"));
+    }
+    if let Some(n) = d.max_turns {
+        lines.push(format!("Max turns:   {n}"));
+    }
+    if let Some(e) = &d.effort {
+        lines.push(format!("Effort:      {e}"));
+    }
+    if !d.skills.is_empty() {
+        lines.push(format!("Skills:      {}", d.skills.join(", ")));
+    }
+    match d.worktree {
+        Some(true) => lines.push("Isolation:   its own worktree".into()),
+        Some(false) => lines.push("Isolation:   works in your checkout".into()),
+        None => {}
+    }
+    if d.background {
+        lines.push("Runs:        always in the background".into());
+    }
+    lines.push(format!("File:        {}", d.path.display()));
+    lines.push(String::new());
+    lines.push("Instructions:".into());
+    let body: Vec<&str> = d.prompt.lines().collect();
+    for l in body.iter().take(20) {
+        lines.push(format!("  {l}"));
+    }
+    if body.len() > 20 {
+        lines.push(format!("  … {} more lines", body.len() - 20));
+    }
+    lines
+}
+
+#[cfg(test)]
+mod install_report_tests {
+    /// The report names the version, what the plugin adds and every
+    /// command it will run (hooks, MCP servers).
+    #[test]
+    fn an_install_says_what_the_plugin_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(src.join(".claude-plugin")).unwrap();
+        std::fs::write(
+            src.join(".claude-plugin/plugin.json"),
+            r#"{"name":"demo","version":"1.2.0"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            src.join(".mcp.json"),
+            r#"{"mcpServers":{"srv":{"command":"node","args":["server.js"]}}}"#,
+        )
+        .unwrap();
+        std::fs::create_dir_all(src.join("hooks")).unwrap();
+        std::fs::write(
+            src.join("hooks/hooks.json"),
+            r#"{"hooks":{"Stop":[{"hooks":[{"type":"command","command":"echo bye"}]}]}}"#,
+        )
+        .unwrap();
+        let dir = tmp.path().join("plugins");
+        let entry =
+            dcode_ai_core::plugin_installer::install(&dir, src.to_str().unwrap(), None).unwrap();
+        let report = super::plugin_install_report(&dir, &entry).join("\n");
+        assert!(
+            report.starts_with("Installed plugin `demo` v1.2.0"),
+            "{report}"
+        );
+        assert!(report.contains("adds: 1 MCP server · 1 hook"), "{report}");
+        assert!(
+            report.contains("hook (after each turn): echo bye"),
+            "{report}"
+        );
+        assert!(
+            report.contains("MCP server demo_srv: node server.js"),
+            "{report}"
+        );
     }
 }

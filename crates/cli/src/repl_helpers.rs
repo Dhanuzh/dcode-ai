@@ -993,3 +993,61 @@ pub(crate) fn session_files_touched(messages: &[dcode_ai_common::message::Messag
     }
     out
 }
+
+/// Values the `/` menu offers after `/models ` and `/mcp test `: the
+/// models you can switch to (the current one first) and the MCP servers.
+pub(crate) fn slash_values(
+    config: &dcode_ai_common::config::DcodeAiConfig,
+    current: &str,
+    workspace: &std::path::Path,
+) -> Vec<(String, String, String)> {
+    let mut out: Vec<(String, String, String)> = Vec::new();
+    let mut model = |name: &str, what: String| {
+        let name = name.trim();
+        if !name.is_empty() && !out.iter().any(|(c, v, _)| c == "/models" && v == name) {
+            out.push(("/models".into(), name.to_string(), what));
+        }
+    };
+    model(current, "current model".into());
+    for m in config.model.recent_models.iter().rev() {
+        model(m, "used lately".into());
+    }
+    for p in ProviderKind::ALL {
+        model(
+            config.provider.model_for(p),
+            format!("{} default", provider_label(config, p)),
+        );
+    }
+    for (alias, target) in &config.model.aliases {
+        model(alias, format!("alias → {target}"));
+    }
+    model(
+        "auto",
+        "cheap model for easy turns, strong for hard ones".into(),
+    );
+    for s in &config.mcp.servers {
+        out.push((
+            "/mcp".into(),
+            format!("test {}", s.name),
+            if s.enabled {
+                "check this server answers".into()
+            } else {
+                "check this server answers (disabled)".into()
+            },
+        ));
+        out.push((
+            "/mcp".into(),
+            format!("reconnect {}", s.name),
+            "stop it and connect again".into(),
+        ));
+    }
+    let defs = dcode_ai_core::agent_defs::discover(
+        workspace,
+        &dcode_ai_common::plugins::enabled_plugins(),
+    );
+    for d in defs {
+        let what: String = d.description.chars().take(70).collect();
+        out.push(("/agents".into(), d.name, what));
+    }
+    out
+}

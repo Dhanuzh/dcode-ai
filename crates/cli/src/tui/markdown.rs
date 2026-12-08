@@ -477,6 +477,83 @@ fn wrap_cell(text: &str, width: usize) -> Vec<String> {
     lines
 }
 
+/// pulldown-cmark knows only `$…$` and `$$…$$`; models also write LaTeX's
+/// `\\(…\\)` and `\\[…\\]`. Rewrite those to dollars outside code (fenced
+/// blocks and backtick spans), so they are drawn as math too.
+fn tex_delimiters(md: &str) -> std::borrow::Cow<'_, str> {
+    if !md.contains("\\(") && !md.contains("\\[") {
+        return std::borrow::Cow::Borrowed(md);
+    }
+    let chars: Vec<char> = md.chars().collect();
+    let mut s = String::with_capacity(md.len());
+    let mut i = 0;
+    let mut in_fence = false;
+    let mut at_line_start = true;
+    while i < chars.len() {
+        let c = chars[i];
+        if at_line_start {
+            // A fence line (opening or closing) is copied whole.
+            let j = i + chars[i..].iter().take_while(|&&c| c == ' ').count();
+            if chars
+                .get(j..j + 3)
+                .is_some_and(|w| w == ['`'; 3] || w == ['~'; 3])
+            {
+                in_fence = !in_fence;
+                let end = (i..chars.len())
+                    .find(|&k| chars[k] == '\n')
+                    .map_or(chars.len(), |k| k + 1);
+                s.extend(&chars[i..end]);
+                i = end;
+                continue;
+            }
+        }
+        at_line_start = c == '\n';
+        if in_fence {
+            s.push(c);
+            i += 1;
+            continue;
+        }
+        if c == '`' {
+            // An inline code span: copy through its closing run.
+            let run = chars[i..].iter().take_while(|&&c| c == '`').count();
+            let close = (i + run..chars.len()).find(|&k| {
+                chars[k..].iter().take_while(|&&c| c == '`').count() == run
+                    && (k == 0 || chars[k - 1] != '`')
+            });
+            let end = close.map(|k| k + run).unwrap_or(i + run);
+            s.extend(&chars[i..end]);
+            i = end;
+            continue;
+        }
+        if c == '\\' && matches!(chars.get(i + 1), Some('(') | Some('[')) {
+            let display = chars[i + 1] == '[';
+            let close = if display { ']' } else { ')' };
+            let found = (i + 2..chars.len().saturating_sub(1))
+                .find(|&k| chars[k] == '\\' && chars[k + 1] == close);
+            if let Some(k) = found {
+                let inner: String = chars[i + 2..k].iter().collect();
+                let one_line = !inner.contains('\n');
+                if !inner.trim().is_empty() && (display || one_line) {
+                    if display {
+                        s.push_str("$$");
+                        s.push_str(inner.trim());
+                        s.push_str("$$");
+                    } else {
+                        s.push('$');
+                        s.push_str(inner.trim());
+                        s.push('$');
+                    }
+                    i = k + 2;
+                    continue;
+                }
+            }
+        }
+        s.push(c);
+        i += 1;
+    }
+    std::borrow::Cow::Owned(s)
+}
+
 pub(crate) fn render_markdown_lines_with_hits(
     markdown: &str,
     code_line_numbers: bool,
@@ -496,6 +573,7 @@ pub(crate) fn render_markdown_lines_with_hits(
     // Code blocks and tables are laid out already; everything else wraps.
     let mut no_wrap: Vec<std::ops::Range<usize>> = Vec::new();
 
+    let markdown = &*tex_delimiters(markdown);
     let parser = Parser::new_ext(markdown, Options::all());
 
     for ev in parser {
@@ -734,6 +812,28 @@ pub(crate) fn render_markdown_lines_with_hits(
                 let style = Style::default().fg(theme::tool()).bg(theme::surface());
                 current.push(Span::styled(code.to_string(), style));
             }
+            // `$…$`: TeX drawn as Unicode, italic (it used to vanish).
+            MdEvent::InlineMath(tex) => {
+                let style = md_current_style(&open, quote_depth, active_link_url.as_deref())
+                    .add_modifier(Modifier::ITALIC);
+                current.push(Span::styled(crate::tui::math::to_unicode(&tex), style));
+            }
+            // `$$…$$`: on its own lines, indented.
+            MdEvent::DisplayMath(tex) => {
+                if !current.is_empty() {
+                    flush_md_render_line(&mut out, &mut hits, &mut current);
+                }
+                let style = Style::default()
+                    .fg(theme::assistant())
+                    .add_modifier(Modifier::ITALIC);
+                for line in crate::tui::math::to_unicode(&tex).lines() {
+                    let line = line.trim();
+                    if !line.is_empty() {
+                        current.push(Span::styled(format!("    {line}"), style));
+                        flush_md_render_line(&mut out, &mut hits, &mut current);
+                    }
+                }
+            }
             MdEvent::SoftBreak | MdEvent::HardBreak => {
                 flush_md_render_line(&mut out, &mut hits, &mut current);
             }
@@ -766,7 +866,6 @@ pub(crate) fn render_markdown_lines_with_hits(
                     Style::default().fg(theme::assistant()),
                 ));
             }
-            _ => {}
         }
     }
 
@@ -1292,6 +1391,40 @@ mod wrap_tests {
         assert!(
             t.iter().any(|l| l.contains(&code)),
             "code keeps its width: {t:#?}"
+        );
+    }
+
+    #[test]
+    fn math_is_drawn_and_money_is_not_math() {
+        let text = |md: &str| -> Vec<String> {
+            render_markdown_lines(md)
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+                .collect()
+        };
+        let lines = text("The area is $\\pi r^2$ here.");
+        assert_eq!(lines, ["The area is π r² here."]);
+        let lines = text("It costs $5 and $10 today.");
+        assert_eq!(lines, ["It costs $5 and $10 today."]);
+        let lines = text("Sum:\n\n$$\\sum_{i=1}^n i$$\n\nend");
+        assert!(lines.iter().any(|l| l == "    ∑ᵢ₌₁ⁿ i"), "{lines:?}");
+    }
+
+    #[test]
+    fn latex_parens_and_brackets_are_math_too() {
+        let text = |md: &str| -> Vec<String> {
+            render_markdown_lines(md)
+                .iter()
+                .map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect())
+                .collect()
+        };
+        assert_eq!(text("Area \\( \\pi r^2 \\) here."), ["Area π r² here."]);
+        let lines = text("Sum:\n\n\\[\n\\sum_{i=1}^n i\n\\]\n\nend");
+        assert!(lines.iter().any(|l| l == "    ∑ᵢ₌₁ⁿ i"), "{lines:?}");
+        // Code is left alone.
+        assert_eq!(
+            tex_delimiters("`\\(x\\)` and\n```\n\\(y\\)\n```\n\\(z\\)"),
+            "`\\(x\\)` and\n```\n\\(y\\)\n```\n$z$"
         );
     }
 

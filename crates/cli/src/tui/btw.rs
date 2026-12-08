@@ -222,6 +222,60 @@ pub async fn suggest_title(ctx: BtwContext) -> Result<String, String> {
     clean_title(&text).ok_or_else(|| "the model gave no usable title".to_string())
 }
 
+/// Clean a guessed next message: one short line, or nothing.
+pub fn clean_suggestion(raw: &str) -> Option<String> {
+    let line = raw.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let line = line
+        .trim_start_matches(|c: char| c == '>' || c == '*' || c.is_whitespace())
+        .trim()
+        .trim_matches(|c: char| c == '"' || c == '\'' || c == '`' || c == '*')
+        .trim();
+    let lower = line.to_ascii_lowercase();
+    if line.chars().count() < 2
+        || line.chars().count() > 100
+        || lower.trim_end_matches('.') == "none"
+        || lower.starts_with("user:")
+        || lower.starts_with("assistant:")
+    {
+        return None;
+    }
+    Some(line.to_string())
+}
+
+/// A guess at the developer's next message, from a cheap model.
+pub async fn suggest_next_prompt(ctx: BtwContext) -> Result<Option<String>, String> {
+    let convo = conversation_text(&ctx.messages);
+    let start = convo.len().saturating_sub(8_000);
+    let start = (start..=convo.len())
+        .find(|&i| convo.is_char_boundary(i))
+        .unwrap_or(0);
+    let prompt = format!(
+        "A developer is working with a coding agent. From the conversation below, guess \
+         the message they will most likely send next: a short instruction or reply in \
+         their own words (at most 12 words), like \"run the tests\" or \"yes, commit it\". \
+         Reply with the message only, or NONE if there is no clear next step.\n\n\
+         <conversation>\n{}\n</conversation>",
+        &convo[start..]
+    );
+    let model = small_model(&ctx);
+    let provider =
+        dcode_ai_core::provider::factory::build_provider(&ctx.config).map_err(|e| e.to_string())?;
+    let mut stream = provider
+        .chat(&[Message::user(prompt)], &[], &model, &ctx.workspace)
+        .await
+        .map_err(|e| e.to_string())?;
+    let mut text = String::new();
+    while let Some(chunk) = stream.recv().await {
+        match chunk {
+            StreamChunk::TextDelta(t) => text.push_str(&t),
+            StreamChunk::Error(e) | StreamChunk::FatalError(e) => return Err(e),
+            StreamChunk::Done => break,
+            _ => {}
+        }
+    }
+    Ok(clean_suggestion(&text))
+}
+
 /// Start the worker that answers side questions sent on the returned channel.
 pub fn spawn_btw_worker(
     handle: BtwHandle,
@@ -247,6 +301,17 @@ pub fn spawn_btw_worker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn suggestions_are_cleaned_up() {
+        assert_eq!(
+            clean_suggestion("\"run the tests\"\n").as_deref(),
+            Some("run the tests")
+        );
+        assert_eq!(clean_suggestion("NONE."), None);
+        assert_eq!(clean_suggestion("User: do it"), None);
+        assert_eq!(clean_suggestion(&"x".repeat(200)), None);
+    }
 
     #[test]
     fn titles_are_cleaned_up() {

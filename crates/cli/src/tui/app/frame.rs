@@ -114,6 +114,7 @@ pub(super) fn draw_session_pane(
         && let Some(b) = g.transcript_jump.take()
     {
         let row = find_row(g, lines, inner_w, b);
+        g.find_current_row = Some(row);
         g.scroll_lines = row.saturating_sub(avail_for_live / 3);
         g.transcript_follow_tail = false;
     }
@@ -142,10 +143,21 @@ pub(super) fn draw_session_pane(
     } else {
         lines[start..].to_vec()
     };
-    // The `Ctrl+F` query, highlighted where it shows (dashboard).
-    if dashboard && let Some(f) = g.transcript_find.as_deref() {
-        for l in &mut visible {
-            crate::tui::transcript_overlay::highlight(l, f);
+    // The `Ctrl+F` query, highlighted where it shows (dashboard): live while
+    // typing, then the kept query with the picked match in the accent colour.
+    if dashboard {
+        let typing = g
+            .transcript_search_open
+            .then(|| g.transcript_search_query.trim().to_lowercase());
+        let current = if typing.is_some() {
+            None
+        } else {
+            g.find_current_row
+        };
+        if let Some(f) = typing.or_else(|| g.transcript_find.clone()) {
+            for (i, l) in visible.iter_mut().enumerate() {
+                crate::tui::transcript_overlay::highlight(l, &f, current == Some(start + i));
+            }
         }
     }
     // Paint the in-progress drag highlight. `mouse_selection`'s
@@ -359,7 +371,27 @@ fn draw_composer(frame: &mut ratatui::Frame<'_>, inp_r: Rect, g: &TuiSessionStat
     } else {
         theme::muted()
     };
-    let input_line = composer_line(&g.input_buffer, g.cursor_char_idx);
+    let mut input_line = composer_line(&g.input_buffer, g.cursor_char_idx);
+    // A guess at the next message, dimmed after the cursor (Tab takes it).
+    if g.input_buffer.is_empty()
+        && let Some(s) = &g.prompt_suggestion
+    {
+        let room = (inp_r.width as usize).saturating_sub(4 + 8);
+        let mut text: String = s.chars().take(room).collect();
+        if s.chars().count() > room {
+            text.pop();
+            text.push('…');
+        }
+        input_line
+            .spans
+            .push(Span::styled(text, Style::default().fg(theme::muted())));
+        input_line.spans.push(Span::styled(
+            "  tab",
+            Style::default()
+                .fg(theme::border())
+                .add_modifier(Modifier::ITALIC),
+        ));
+    }
     // Char-wrap at the box's inner width (borders 2 + h-padding 2 = 4)
     // so long unbroken tokens wrap instead of overflowing the box.
     // This matches the height math (`input_h`, which counts wrapped

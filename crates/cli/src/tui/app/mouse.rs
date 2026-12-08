@@ -256,7 +256,7 @@ pub(super) fn handle_mouse_event(
 }
 
 /// Run the action behind a clicked transcript line.
-fn activate_line_hit(hit: LineClickHit, g: &mut TuiSessionState) {
+pub(super) fn activate_line_hit(hit: LineClickHit, g: &mut TuiSessionState) {
     match hit {
         LineClickHit::CopyText(text) => match copy_to_clipboard(&text) {
             Ok(_) => g.show_toast(
@@ -279,6 +279,21 @@ fn activate_line_hit(hit: LineClickHit, g: &mut TuiSessionState) {
                 g.collapsed_assistant_blocks.insert(block_idx);
             }
             g.touch_transcript();
+        }
+        // The dashboard shows it beside the conversation.
+        LineClickHit::OpenFile(path, line)
+            if g.view_mode == crate::tui::state::ViewMode::Dashboard && !g.dash_hits.hide_right =>
+        {
+            match crate::tui::file_view::FileView::open(&path, &g.workspace_root, line) {
+                Ok(view) => {
+                    g.file_view = Some(Box::new(view));
+                    g.rail_focus = true;
+                }
+                Err(e) => g.show_toast(
+                    format!("✗ Couldn't show {}: {e}", path.display()),
+                    crate::tui::state::ToastKind::Error,
+                ),
+            }
         }
         LineClickHit::OpenFile(path, line) => {
             let name = path
@@ -485,7 +500,20 @@ pub(super) fn handle_dashboard_mouse(
                 && rect_contains(*r, m.column, m.row)
         })
     });
+    let over_file_view = g.file_view.is_some()
+        && g.dash_hits
+            .right_rail
+            .is_some_and(|r| rect_contains(r, m.column, m.row));
     match m.kind {
+        MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if over_file_view => {
+            if let Some(v) = g.file_view.as_mut() {
+                v.scroll_by(if m.kind == MouseEventKind::ScrollUp {
+                    -3
+                } else {
+                    3
+                });
+            }
+        }
         MouseEventKind::ScrollUp | MouseEventKind::ScrollDown if over_term.is_some() => {
             if let Some(t) = over_term {
                 t.scroll_by(if m.kind == MouseEventKind::ScrollUp {

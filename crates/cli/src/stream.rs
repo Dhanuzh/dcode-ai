@@ -537,6 +537,13 @@ fn render_event(event: &AgentEvent, stats: &StreamStats) {
             print!("{}", theme::CLEAR_LINE);
             println!("  {}", message.dimmed());
         }
+        AgentEvent::PromptTakenBack { .. } => {
+            print!("{}", theme::CLEAR_LINE);
+            println!(
+                "  {}",
+                "Interrupted before the reply · the message was not sent".dimmed()
+            );
+        }
         AgentEvent::Error { message } => {
             print!("{}", theme::CLEAR_LINE);
             println!();

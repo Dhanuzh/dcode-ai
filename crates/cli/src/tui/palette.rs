@@ -488,6 +488,22 @@ pub(crate) fn palette_command_for_label(label: &str) -> &'static str {
     }
 }
 
+/// `query` as a session reference: `session-…`, a `dcode-ai://session/…`
+/// link, or a run of 6+ digits (the id's end; `/resume` takes a unique
+/// suffix).
+fn session_ref(query: &str) -> Option<&str> {
+    let q = query
+        .strip_prefix("dcode-ai://session/")
+        .unwrap_or(query)
+        .trim_end_matches('/');
+    let ok = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    if q.strip_prefix("session-").is_some_and(|r| !r.is_empty()) && q.chars().all(ok) {
+        return Some(q);
+    }
+    let digits = q.chars().filter(char::is_ascii_digit).count();
+    (digits >= 6 && q.chars().all(|c| c.is_ascii_digit() || c == '-')).then_some(q)
+}
+
 pub(crate) fn filter_palette_rows(query: &str, src: &PaletteSources) -> Vec<PaletteRow> {
     // Prefix modes, as in editors: > commands, @ files, # text in files,
     // : settings, ! history (sessions, checkpoints, videos).
@@ -537,6 +553,19 @@ pub(crate) fn filter_palette_rows(query: &str, src: &PaletteSources) -> Vec<Pale
         section("Recent", rows, &mut result);
         result.extend(PALETTE_CATALOG.iter().cloned());
         return result;
+    }
+    // A pasted session id (or a `dcode-ai://session/<id>` link, or 6+ of
+    // its digits): go straight there.
+    if matches!(mode, None | Some('!'))
+        && let Some(id) = session_ref(rest.trim())
+    {
+        result.push(PaletteRow::Section("Go to session"));
+        result.push(PaletteRow::found(
+            format!("Resume {id}"),
+            "a session by its id (or the end of it)",
+            format!("/resume {id}"),
+            true,
+        ));
     }
     if mode.is_none() {
         let mut pending_section: Option<&'static PaletteRow> = None;
@@ -771,6 +800,33 @@ mod search_tests {
         );
         assert_eq!(jump_target("/resume x"), None);
         assert_eq!(snippet("aaaa needle bbbb", "needle", 8), "…a needle…");
+    }
+
+    #[test]
+    fn a_pasted_session_id_resumes_it() {
+        let src = PaletteSources::default();
+        for (q, id) in [
+            ("session-1733650000123456-0", "session-1733650000123456-0"),
+            ("dcode-ai://session/session-17336-2", "session-17336-2"),
+            ("!123456-0", "123456-0"),
+        ] {
+            let rows = filter_palette_rows(q, &src);
+            assert!(
+                rows.iter()
+                    .any(|r| matches!(r, PaletteRow::Found { insert, run: true, .. }
+                    if *insert == format!("/resume {id}"))),
+                "{q}"
+            );
+        }
+        for q in ["12345", "fix 123456", "session-", ">session-1"] {
+            let rows = filter_palette_rows(q, &src);
+            assert!(
+                !rows
+                    .iter()
+                    .any(|r| matches!(r, PaletteRow::Section("Go to session"))),
+                "{q}"
+            );
+        }
     }
 
     #[test]

@@ -273,6 +273,7 @@ impl TuiSessionState {
             view_mode: ViewMode::Inline,
             rail_tab: RailTab::Context,
             rail_focus: false,
+            file_view: None,
             user_present: true,
             last_key_at: None,
             diff_review: Default::default(),
@@ -294,7 +295,12 @@ impl TuiSessionState {
             paste_request: None,
             pasting: false,
             goal_label: None,
+            loop_label: None,
+            prompt_suggestion: None,
+            last_sent_images: Vec::new(),
             reload_slash_entries: false,
+            slash_values: Vec::new(),
+            mcp_prompts: Vec::new(),
             theme_picker_original: None,
             statusline_text: None,
             transcript_overlay_scroll: 0,
@@ -302,6 +308,7 @@ impl TuiSessionState {
             transcript_jump_nth: 0,
             transcript_find: None,
             find_hits: None,
+            find_current_row: None,
             diff_overlay_open: false,
             diff_overlay_scroll: 0,
             transcript_overlay_raw: false,
@@ -337,6 +344,42 @@ impl TuiSessionState {
             }
         }
         None
+    }
+
+    /// The run stopped before the model answered: the message is gone
+    /// from the conversation, so remove it from the transcript too and put
+    /// it back in the prompt (unless something new was typed meanwhile).
+    pub fn take_back_prompt(&mut self, text: &str) {
+        self.streaming_assistant = None;
+        self.streaming_thinking = None;
+        if let Some(idx) = self
+            .blocks
+            .iter()
+            .rposition(|b| matches!(b, DisplayBlock::User(_)))
+        {
+            self.blocks.truncate(idx);
+            self.block_timestamps.truncate(idx);
+            if idx < self.flushed_block_count {
+                // Already in the terminal's scrollback: redraw it without.
+                self.flushed_block_count = 0;
+                self.request_clear = true;
+            }
+        }
+        let restored = self.input_buffer.trim().is_empty();
+        let images = std::mem::take(&mut self.last_sent_images);
+        if restored {
+            self.set_input_text(text);
+            self.staged_image_attachments.extend(images);
+        }
+        self.push_block(DisplayBlock::System(if restored {
+            "Stopped before the reply · your message is back in the prompt".into()
+        } else {
+            "Stopped before the reply · your message was not sent".into()
+        }));
+        self.set_busy(false);
+        self.set_process("interrupted", "");
+        self.set_busy_state(BusyState::Idle);
+        self.touch_transcript();
     }
 
     /// Remove blocks matching `predicate`, keeping `block_timestamps` in sync.
@@ -542,11 +585,13 @@ impl TuiSessionState {
         &mut self,
         text: &str,
     ) -> Vec<dcode_ai_common::message::ImageAttachment> {
-        std::mem::take(&mut self.staged_image_attachments)
+        let sent: Vec<StagedImage> = std::mem::take(&mut self.staged_image_attachments)
             .into_iter()
             .filter(|s| s.token.as_deref().is_none_or(|t| text.contains(t)))
-            .map(|s| s.attachment)
-            .collect()
+            .collect();
+        // Kept so a message taken back (Esc before the reply) gets them back.
+        self.last_sent_images = sent.clone();
+        sent.into_iter().map(|s| s.attachment).collect()
     }
 
     pub fn move_input_left(&mut self) {
@@ -818,6 +863,9 @@ impl TuiSessionState {
 
     pub fn set_busy(&mut self, busy: bool) {
         self.busy = busy;
+        if busy {
+            self.prompt_suggestion = None;
+        }
     }
 
     /// Open the `/btw` panel and send the question to the worker.
@@ -1751,6 +1799,10 @@ impl TuiSessionState {
             }
             AgentEvent::Notice { message } => {
                 self.push_block(DisplayBlock::System(message.clone()));
+                transcript_dirty = true;
+            }
+            AgentEvent::PromptTakenBack { text } => {
+                self.take_back_prompt(text);
                 transcript_dirty = true;
             }
             AgentEvent::Error { message } => {

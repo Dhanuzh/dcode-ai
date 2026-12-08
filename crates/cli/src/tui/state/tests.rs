@@ -1251,3 +1251,66 @@ fn a_session_found_by_its_title_does_not_jump() {
     st.apply_session_picker_key(SessionPickerKey::Accept);
     assert!(st.find_after_resume.is_none());
 }
+
+#[test]
+fn a_message_taken_back_leaves_the_transcript_and_refills_the_prompt() {
+    let mut st = test_state();
+    st.push_block(DisplayBlock::User("first".into()));
+    st.push_block(DisplayBlock::Assistant("ok".into()));
+    st.apply_event(&AgentEvent::MessageReceived {
+        role: "user".into(),
+        content: "fix @a.rs#2-4".into(),
+    });
+    st.apply_event(&AgentEvent::Notice {
+        message: "auto → cheap".into(),
+    });
+    st.apply_event(&AgentEvent::PromptTakenBack {
+        text: "fix @a.rs#2-4".into(),
+    });
+    assert_eq!(st.input_buffer, "fix @a.rs#2-4");
+    let users: Vec<_> = st
+        .blocks
+        .iter()
+        .filter_map(|b| match b {
+            DisplayBlock::User(t) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(users, ["first"]);
+    assert_eq!(st.blocks.len(), st.block_timestamps.len());
+    assert!(
+        matches!(st.blocks.last(), Some(DisplayBlock::System(t)) if t.contains("back in the prompt"))
+    );
+
+    // Something typed meanwhile is kept.
+    st.apply_event(&AgentEvent::MessageReceived {
+        role: "user".into(),
+        content: "again".into(),
+    });
+    st.set_input_text("new idea");
+    st.apply_event(&AgentEvent::PromptTakenBack {
+        text: "again".into(),
+    });
+    assert_eq!(st.input_buffer, "new idea");
+}
+
+#[test]
+fn a_message_taken_back_gets_its_images_back() {
+    let mut st = test_state();
+    let token = st.attach_image_inline(dcode_ai_common::message::ImageAttachment {
+        media_type: "image/png".into(),
+        path: "shot.png".into(),
+    });
+    let text = format!("look at {token}");
+    let sent = st.take_images_for_message(&text);
+    assert_eq!(sent.len(), 1);
+    assert!(st.staged_image_attachments.is_empty());
+    st.clear_input();
+    st.apply_event(&AgentEvent::MessageReceived {
+        role: "user".into(),
+        content: text.clone(),
+    });
+    st.apply_event(&AgentEvent::PromptTakenBack { text: text.clone() });
+    assert_eq!(st.input_buffer, text);
+    assert_eq!(st.take_images_for_message(&text).len(), 1);
+}

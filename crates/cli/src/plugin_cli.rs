@@ -259,22 +259,69 @@ pub fn run(command: Option<PluginCommand>) -> anyhow::Result<()> {
             }
         }
         PluginCommand::Update { name } => {
+            // The commit each was at, to show what changed.
+            let before = dcode_ai_common::plugins::Registry::load_from(&dir);
             let updated =
                 plugin_installer::update(&dir, name.as_deref()).map_err(anyhow::Error::msg)?;
             if updated.is_empty() {
                 println!("No plugins installed.");
             }
+            let short = |c: Option<&str>| c.map(|c| c[..c.len().min(8)].to_string());
             for p in updated {
-                println!(
-                    "Updated `{}`{}",
-                    p.name,
-                    p.commit
-                        .as_deref()
-                        .map(|c| format!(" @ {}", &c[..c.len().min(8)]))
-                        .unwrap_or_default()
-                );
+                let old = short(before.get(&p.name).and_then(|e| e.commit.as_deref()));
+                let new = short(p.commit.as_deref());
+                match (old, new) {
+                    (Some(o), Some(n)) if o == n => println!("`{}` is current @ {n}", p.name),
+                    (Some(o), Some(n)) => println!(
+                        "Updated `{}` {o} → {n}{}",
+                        p.name,
+                        github_repo(&p.source)
+                            .map(|r| format!(
+                                " — what changed: https://github.com/{r}/compare/{o}...{n}"
+                            ))
+                            .unwrap_or_default()
+                    ),
+                    (_, Some(n)) => println!("Updated `{}` @ {n}", p.name),
+                    _ => println!("Updated `{}`", p.name),
+                }
             }
         }
     }
     Ok(())
+}
+
+/// `owner/repo` of a GitHub source (`owner/repo`, an https or `git@` URL).
+fn github_repo(source: &str) -> Option<String> {
+    let s = source.trim().trim_end_matches('/').trim_end_matches(".git");
+    let rest = s
+        .strip_prefix("https://github.com/")
+        .or_else(|| s.strip_prefix("http://github.com/"))
+        .or_else(|| s.strip_prefix("git@github.com:"))
+        .unwrap_or(s);
+    let parts: Vec<&str> = rest.split('/').collect();
+    (parts.len() == 2
+        && parts
+            .iter()
+            .all(|p| !p.is_empty() && !p.contains(':') && !p.contains('@')))
+    .then(|| rest.to_string())
+}
+
+#[cfg(test)]
+mod github_repo_tests {
+    use super::github_repo;
+
+    #[test]
+    fn finds_the_repo_of_a_github_source() {
+        for s in [
+            "acme/tools",
+            "https://github.com/acme/tools.git",
+            "git@github.com:acme/tools.git",
+            "https://github.com/acme/tools/",
+        ] {
+            assert_eq!(github_repo(s).as_deref(), Some("acme/tools"), "{s}");
+        }
+        assert_eq!(github_repo("https://gitlab.com/acme/tools"), None);
+        assert_eq!(github_repo("tool@market"), None);
+        assert_eq!(github_repo("/home/me/plugin"), None);
+    }
 }

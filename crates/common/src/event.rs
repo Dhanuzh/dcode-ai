@@ -219,6 +219,13 @@ pub enum AgentEvent {
     Notice {
         message: String,
     },
+    /// The run was stopped before the model wrote anything or called a
+    /// tool: the user message was taken out of the conversation, and `text`
+    /// (as typed, `@path` mentions collapsed back) goes back into the prompt.
+    /// Ends the turn like a cancel.
+    PromptTakenBack {
+        text: String,
+    },
     /// Someone is with this session: on `dcode-ai join` (`role: "join"`),
     /// on its `/watch` page (`"watch"`), or the one running it (`"owner"`).
     PersonJoined {

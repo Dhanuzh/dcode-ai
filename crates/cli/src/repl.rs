@@ -129,6 +129,155 @@ impl Repl {
             }
         });
     }
+
+    /// Guess the next message with a cheap model, in the background
+    /// (`[ui] prompt_suggestions`); it comes back as `TuiCmd::PromptSuggestion`.
+    fn spawn_prompt_suggestion(&self, st: &Arc<Mutex<TuiSessionState>>) {
+        if !self.runtime.config().ui.prompt_suggestions || self.safe_mode {
+            return;
+        }
+        let ctx = st
+            .lock()
+            .ok()
+            .and_then(|g| g.btw_ctx.lock().ok().and_then(|c| c.clone()));
+        let (Some(mut ctx), Some(tx)) = (ctx, self.self_cmd_tx.clone()) else {
+            return;
+        };
+        // The conversation as it is now (the slot may lag a turn).
+        ctx.messages = self.runtime.messages().to_vec();
+        let session_id = self.runtime.session_id().to_string();
+        let turn = self.turns_done;
+        tokio::spawn(async move {
+            match crate::tui::btw::suggest_next_prompt(ctx).await {
+                Ok(Some(text)) => {
+                    let _ = tx.send(TuiCmd::PromptSuggestion {
+                        session_id,
+                        turn,
+                        text,
+                    });
+                }
+                Ok(None) => {}
+                Err(e) => tracing::info!("next-prompt suggestion: {e}"),
+            }
+        });
+    }
+
+    /// `/loop [interval] <prompt>` · `/loop` · `/loop stop`.
+    fn cmd_loop(&mut self, rest: &str, out: &ReplOutput<'_>) {
+        use dcode_ai_cli::loop_task::{LoopTask, fmt_duration, parse_args};
+        let ReplOutput::Tui(st) = out else {
+            out.eprintln("/loop needs the interactive TUI");
+            return;
+        };
+        let say = |s: String| {
+            if let Ok(mut g) = st.lock() {
+                g.push_block(DisplayBlock::System(s));
+                g.touch_transcript();
+            }
+        };
+        match rest.trim() {
+            "" => say(match &self.loop_task {
+                Some(t) => format!(
+                    "↻ loop: {} · {} · {} run{} so far · /loop stop ends it",
+                    t.prompt,
+                    t.every
+                        .map(|d| format!("every {}", fmt_duration(d)))
+                        .unwrap_or_else(|| "it picks when".into()),
+                    t.runs,
+                    if t.runs == 1 { "" } else { "s" }
+                ),
+                None => "No loop. /loop 5m <prompt> runs it every 5 minutes; /loop <prompt> lets the model pick when to look again.".into(),
+            }),
+            "stop" | "off" | "end" => {
+                let line = match self.loop_task.take() {
+                    Some(t) => format!("↻ loop stopped after {} run{}", t.runs, if t.runs == 1 { "" } else { "s" }),
+                    None => "No loop to stop.".into(),
+                };
+                if let Ok(mut g) = st.lock() {
+                    g.loop_label = None;
+                }
+                say(line);
+            }
+            args => match parse_args(args) {
+                Ok((every, prompt)) => {
+                    let how = every
+                        .map(|d| format!("every {}", fmt_duration(d)))
+                        .unwrap_or_else(|| "when the model says to look again".into());
+                    say(format!("↻ loop started: {prompt} · {how} · /loop stop ends it"));
+                    self.loop_task = Some(LoopTask::new(prompt, every));
+                }
+                Err(e) => say(e),
+            },
+        }
+    }
+
+    /// Start the loop's next run when it's due and the session is idle.
+    fn tick_loop(&mut self, st: &Arc<Mutex<TuiSessionState>>, pending: &mut VecDeque<TuiCmd>) {
+        let Some(task) = self.loop_task.as_mut() else {
+            return;
+        };
+        let now = std::time::Instant::now();
+        let Ok(mut g) = st.lock() else {
+            return;
+        };
+        let idle = !g.busy
+            && g.active_approval.is_none()
+            && g.active_question.is_none()
+            && g.followup_queue.is_empty();
+        if idle && task.is_due(now) {
+            task.awaiting_reply = true;
+            g.push_block(DisplayBlock::System(format!(
+                "↻ loop run {}: {}",
+                task.runs + 1,
+                task.prompt
+            )));
+            g.suppress_next_user_block = true;
+            pending.push_back(TuiCmd::Submit(task.message()));
+        }
+        let label = Some(task.label(now));
+        if g.loop_label != label {
+            g.loop_label = label;
+            g.touch_transcript();
+        }
+    }
+
+    /// After a turn: if it was the loop's run, schedule the next (or end).
+    fn loop_after_turn(&mut self, st: &Arc<Mutex<TuiSessionState>>, cancelled: bool) {
+        let Some(task) = self.loop_task.as_mut().filter(|t| t.awaiting_reply) else {
+            return;
+        };
+        let reply = self
+            .runtime
+            .messages()
+            .iter()
+            .rev()
+            .find(|m| m.role == dcode_ai_common::message::Role::Assistant)
+            .map(|m| m.content.to_summary_text())
+            .unwrap_or_default();
+        let runs = task.runs + 1;
+        let note = if cancelled {
+            Some(format!("↻ loop stopped: run {runs} was cancelled"))
+        } else if !task.after_run(&reply, std::time::Instant::now()) {
+            Some(if runs >= dcode_ai_cli::loop_task::MAX_RUNS {
+                format!("↻ loop ended after {runs} runs (the most it does)")
+            } else {
+                format!(
+                    "↻ loop done after {runs} run{}",
+                    if runs == 1 { "" } else { "s" }
+                )
+            })
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            self.loop_task = None;
+            if let Ok(mut g) = st.lock() {
+                g.loop_label = None;
+                g.push_block(DisplayBlock::System(note));
+                g.touch_transcript();
+            }
+        }
+    }
 }
 
 /// After a resume: say that the session's goal is back, paused.
@@ -458,6 +607,10 @@ pub struct Repl {
     self_cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<TuiCmd>>,
     /// A verified update waiting for a sudo password.
     pending_sudo: Option<PendingSudo>,
+    /// `/loop`: a prompt run again and again.
+    loop_task: Option<dcode_ai_cli::loop_task::LoopTask>,
+    /// Turns finished in this TUI (a stale next-prompt guess is dropped).
+    turns_done: u64,
     /// `/watch`: the live read-only page for this session.
     watch: Option<crate::watch::WatchHandle>,
     /// `/invite`: people on other computers may knock and join.
@@ -468,6 +621,33 @@ pub struct Repl {
     call_hub: dcode_ai_cli::invite::CallHubHandle,
     /// Sent as soon as the TUI is up (`--ask`, `dcode-ai fix`).
     pub startup_prompt: Option<String>,
+}
+
+impl Repl {
+    /// List the MCP servers' prompts in the background (servers may still
+    /// be starting) and offer them in the `/` menu.
+    fn refresh_mcp_prompts(&self, tui_state: &Arc<Mutex<TuiSessionState>>) {
+        let config = self.runtime.config();
+        // Safe mode keeps MCP servers out unless the config lets them in.
+        if self.safe_mode && !config.mcp.expose_in_safe_mode {
+            return;
+        }
+        let servers = config.mcp.servers.clone();
+        if servers.iter().all(|s| !s.enabled) {
+            return;
+        }
+        let manager = Arc::clone(self.runtime.mcp_manager());
+        let state = Arc::clone(tui_state);
+        tokio::spawn(async move {
+            let prompts = dcode_ai_core::tools::mcp::list_mcp_prompts(&manager, &servers).await;
+            if let Ok(mut g) = state.lock()
+                && g.mcp_prompts != prompts
+            {
+                g.mcp_prompts = prompts;
+                g.reload_slash_entries = true;
+            }
+        });
+    }
 }
 
 impl Repl {
@@ -493,6 +673,8 @@ impl Repl {
             self_cmd_tx: None,
             titled_session: None,
             pending_sudo: None,
+            loop_task: None,
+            turns_done: 0,
             watch: None,
             invite: None,
             local_invite: None,
@@ -1038,8 +1220,9 @@ impl Repl {
             }
             "/help" | "/keymaps" | "/status" | "/context" | "/diff" | "/copy" | "/dashboard"
             | "/split" | "/term" | "/terminal" | "/dash" | "/transcript" | "/cost" | "/usage"
-            | "/release-notes" | "/goals" | "/todos" | "/stats" | "/doctor" | "/map"
-            | "/feedback" | "/bugreport" | "/budget" | "/pin" | "/pins" | "/unpin" | "/recap" => {
+            | "/release-notes" | "/goals" | "/todos" | "/stats" | "/insights" | "/doctor"
+            | "/map" | "/feedback" | "/bugreport" | "/budget" | "/pin" | "/pins" | "/unpin"
+            | "/recap" => {
                 return self.cmd_info(input, command, rest, parts, out).await;
             }
             "/agent" | "/update" | "/vim" | "/permissions" | "/permission-bypass" | "/models"
@@ -1060,6 +1243,7 @@ impl Repl {
             | "/chat" | "/todo" | "/people" | "/kick" | "/call" | "/mute" | "/hangup" => {
                 return self.cmd_team(input, command, rest, parts, out).await;
             }
+            "/loop" => self.cmd_loop(rest, &out),
             "/btw" => {
                 if let ReplOutput::Tui(st) = &out {
                     if let Ok(mut g) = st.lock() {
@@ -1081,7 +1265,8 @@ impl Repl {
             }
             "/verify" | "/second-opinion" | "/security-review" | "/pr-comments" | "/goal"
             | "/plan" | "/review" | "/fix" | "/test" | "/image" | "/run" | "/web" | "/commit"
-            | "/board" | "/schedule" | "/fleet" | "/tour" | "/replay" | "/record" | "/video" => {
+            | "/board" | "/schedule" | "/fleet" | "/bestof" | "/tour" | "/replay" | "/record"
+            | "/video" => {
                 return self.cmd_work(input, command, rest, parts, out).await;
             }
             _ => {
@@ -1213,6 +1398,7 @@ impl Repl {
             browser_task: false,
             resume: false,
             fork_messages: None,
+            model: None,
             registry: None,
         };
         let result =
@@ -1497,7 +1683,14 @@ impl Repl {
             )));
             g.touch_transcript();
         }
+        self.refresh_mcp_prompts(&tui_state);
         if let Ok(mut g) = tui_state.lock() {
+            g.slash_values = slash_values(
+                self.runtime.config(),
+                self.runtime.model(),
+                self.runtime.workspace_root(),
+            );
+            g.reload_slash_entries = true;
             g.mcp_server_count = self
                 .runtime
                 .config()
@@ -1850,6 +2043,11 @@ impl Repl {
                 }
             }
 
+            // `/loop`: the next run when it's due and nothing else is going on.
+            if pending_cmds.is_empty() {
+                self.tick_loop(&tui_state, &mut pending_cmds);
+            }
+
             // Scheduled runs: start what's due, report what finished.
             if pending_cmds.is_empty() {
                 self.tick_schedules(&tui_state);
@@ -2113,6 +2311,22 @@ impl Repl {
                         }
                     }
                 }
+                TuiCmd::PromptSuggestion {
+                    session_id,
+                    turn,
+                    text,
+                } => {
+                    // Only for this session, before anything else was sent.
+                    if session_id == self.runtime.session_id()
+                        && turn == self.turns_done
+                        && let Ok(mut g) = tui_state.lock()
+                        && !g.busy
+                        && g.input_buffer.is_empty()
+                    {
+                        g.prompt_suggestion = Some(text);
+                        g.touch_transcript();
+                    }
+                }
                 TuiCmd::SessionTitle {
                     session_id,
                     title,
@@ -2156,8 +2370,14 @@ impl Repl {
                         .iter()
                         .filter(|s| s.enabled)
                         .count();
+                    self.refresh_mcp_prompts(&tui_state);
                     if let Ok(mut g) = tui_state.lock() {
                         g.mcp_server_count = count;
+                        g.slash_values = slash_values(
+                            self.runtime.config(),
+                            self.runtime.model(),
+                            self.runtime.workspace_root(),
+                        );
                         g.reload_slash_entries = true;
                         g.push_block(DisplayBlock::System(msg));
                         g.touch_transcript();
@@ -2224,6 +2444,12 @@ impl Repl {
                                 }
                             } else if let Ok(mut g) = tui_state.lock() {
                                 g.model = self.runtime.model().to_string();
+                                g.slash_values = slash_values(
+                                    self.runtime.config(),
+                                    self.runtime.model(),
+                                    self.runtime.workspace_root(),
+                                );
+                                g.reload_slash_entries = true;
                                 g.blocks.push(DisplayBlock::System(format!(
                                     "[model] switched to {} (saved)",
                                     self.runtime.model()
@@ -2343,10 +2569,63 @@ impl Repl {
                 // `/resume` opens the picker; `/resume <id>` (or its last
                 // digits) switches straight to that session — Claude Code's
                 // `/resume`.
+                // `/server:prompt [arguments]`: an MCP server's prompt, sent
+                // as the message.
+                TuiCmd::Submit(line)
+                    if line.trim().starts_with('/')
+                        && let Some(prompt) = tui_state.lock().ok().and_then(|g| {
+                            let cmd = line.trim()[1..].split_whitespace().next()?.to_string();
+                            g.mcp_prompts.iter().find(|p| p.command() == cmd).cloned()
+                        }) =>
+                {
+                    let typed = line.trim()[1 + prompt.command().len()..].trim();
+                    let server = self
+                        .runtime
+                        .config()
+                        .mcp
+                        .servers
+                        .iter()
+                        .find(|s| s.name == prompt.server)
+                        .cloned();
+                    let text = match (prompt.arguments_from(typed), server) {
+                        (Err(e), _) => Err(e),
+                        (_, None) => Err(format!("MCP server `{}` is gone", prompt.server)),
+                        (Ok(args), Some(server)) => {
+                            dcode_ai_core::tools::mcp::get_mcp_prompt(
+                                self.runtime.mcp_manager(),
+                                &server,
+                                &prompt.name,
+                                args,
+                            )
+                            .await
+                        }
+                    };
+                    match text {
+                        Ok(text) => pending_cmds.push_front(TuiCmd::Submit(text)),
+                        Err(e) => {
+                            if let Ok(mut g) = tui_state.lock() {
+                                g.push_error(format!("[/{}] {e}", prompt.command()));
+                            }
+                        }
+                    }
+                }
+                // `/models <name>`: switch to it (the bare command opens the picker).
+                TuiCmd::Submit(line)
+                    if line.trim().starts_with("/models ")
+                        && !line.trim()["/models".len()..].trim().is_empty() =>
+                {
+                    let name = line.trim()["/models".len()..].trim().to_string();
+                    pending_cmds.push_front(TuiCmd::ApplyModel(name));
+                }
                 TuiCmd::Submit(line)
                     if line.trim() == "/resume" || line.trim().starts_with("/resume ") =>
                 {
                     let query = line.trim().trim_start_matches("/resume").trim();
+                    // A `dcode-ai://session/<id>` link works too.
+                    let query = query
+                        .strip_prefix("dcode-ai://session/")
+                        .unwrap_or(query)
+                        .trim_end_matches('/');
                     if query.is_empty() {
                         self.handle_command("/sessions", ReplOutput::Tui(&tui_state))
                             .await?;
@@ -2856,6 +3135,11 @@ impl Repl {
                         g.push_block(DisplayBlock::System(note));
                         g.goal_label = goal_footer_label(&self.runtime.goal_cell());
                     }
+                    let cancelled = turn
+                        .as_ref()
+                        .err()
+                        .is_some_and(|e| e.to_string().ends_with("run cancelled"));
+                    self.loop_after_turn(&tui_state, cancelled);
                     if let Err(e) = turn
                         // The agent already reported a cancelled run.
                         && !e.to_string().ends_with("run cancelled")
@@ -2896,6 +3180,10 @@ impl Repl {
                             g.push_block(DisplayBlock::TurnSummary(line));
                             g.touch_transcript();
                         }
+                    }
+                    self.turns_done += 1;
+                    if turn_ok && self.loop_task.is_none() {
+                        self.spawn_prompt_suggestion(&tui_state);
                     }
                     // Name an unnamed session after its first turn, so
                     // `/resume` reads well.

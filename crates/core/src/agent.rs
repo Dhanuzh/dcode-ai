@@ -71,6 +71,94 @@ pub struct Compactor {
     pub pruned: Arc<std::sync::atomic::AtomicBool>,
 }
 
+/// Keep-warm pings sent while one tool batch runs, at most.
+const MAX_WARMS_PER_BATCH: u32 = 3;
+
+/// The prompt-cache refresh during a tool batch: due 4½ minutes after the
+/// last request (the cache lives 5), at most `MAX_WARMS_PER_BATCH` times.
+struct WarmDuringTools {
+    /// When the next ping is due; `None` = off (unsupported, failed, done).
+    next: Option<tokio::time::Instant>,
+    left: u32,
+    prompt_len: usize,
+    tools: Vec<ToolDefinition>,
+    model: String,
+    root: std::path::PathBuf,
+    got: Vec<crate::provider::KeepWarm>,
+    last_at: Option<std::time::Instant>,
+}
+
+impl WarmDuringTools {
+    const AFTER: Duration = Duration::from_secs(270);
+
+    fn new(agent: &AgentLoop, root: &Path) -> Self {
+        // Not worth it for a short prompt (as for the idle refresh).
+        let on = agent.keep_warm_during_tools && agent.last_prompt_tokens >= 8_000;
+        let next = agent
+            .last_request_at
+            .filter(|_| on)
+            .map(|t| tokio::time::Instant::from_std(t + Self::AFTER));
+        Self {
+            next,
+            left: MAX_WARMS_PER_BATCH,
+            prompt_len: agent.last_prompt_len.min(agent.messages.len()),
+            tools: if next.is_some() {
+                agent.tool_definitions()
+            } else {
+                Vec::new()
+            },
+            model: agent.current_model(),
+            root: root.to_path_buf(),
+            got: Vec::new(),
+            last_at: None,
+        }
+    }
+
+    /// Resolves when a ping is due; never while off.
+    async fn due(&self) {
+        match self.next {
+            Some(at) => tokio::time::sleep_until(at).await,
+            None => std::future::pending().await,
+        }
+    }
+
+    async fn ping(&mut self, agent: &AgentLoop) {
+        let sent = agent
+            .provider
+            .keep_warm(
+                &agent.messages[..self.prompt_len],
+                &self.tools,
+                &self.model,
+                &self.root,
+            )
+            .await;
+        self.left = self.left.saturating_sub(1);
+        self.next = match sent {
+            Ok(Some(k)) => {
+                self.got.push(k);
+                self.last_at = Some(std::time::Instant::now());
+                (self.left > 0).then(|| tokio::time::Instant::now() + Self::AFTER)
+            }
+            Ok(None) => None,
+            Err(e) => {
+                tracing::debug!("keep-warm during tools failed: {e}");
+                None
+            }
+        };
+    }
+
+    /// Count what the pings cost, after the batch.
+    fn settle(self, agent: &mut AgentLoop) {
+        for k in &self.got {
+            agent.cost_tracker.add(k.input, 0);
+            agent.cost_tracker.add_cache(k.cache_read, k.cache_write);
+        }
+        if let Some(at) = self.last_at {
+            agent.last_request_at = Some(at);
+        }
+    }
+}
+
 /// Failed compactions in a row after which automatic compaction stops.
 pub const MAX_COMPACTION_FAILURES: u32 = 3;
 
@@ -129,6 +217,9 @@ pub struct AgentLoop {
     /// The browser page open when the user message at each history index
     /// was sent (for `/rewind`).
     page_at_message: std::collections::BTreeMap<usize, String>,
+    /// Refresh the prompt cache while a long tool batch runs (set by the
+    /// supervisor from `[memory.context] keep_warm`).
+    pub keep_warm_during_tools: bool,
     /// Requests that found nothing in the provider's cache (cache writes, no
     /// cache reads) and the tokens they wrote: the whole prompt re-sent at
     /// full price.
@@ -197,6 +288,7 @@ impl AgentLoop {
             last_request_at: None,
             compacted_this_turn: None,
             page_at_message: Default::default(),
+            keep_warm_during_tools: false,
             cold_requests: 0,
             cold_tokens: 0,
             hooks,
@@ -435,6 +527,9 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                 self.take_steering().await;
             }
             if self.is_cancelled() {
+                if turn == 0 {
+                    return Err(self.take_back_prompt(user_input).await);
+                }
                 self.emit(AgentEvent::Error {
                     message: "Run cancelled".into(),
                 })
@@ -599,6 +694,11 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                     let chunk = tokio::select! {
                         _ = cancel_poll.tick() => {
                             if self.is_cancelled() {
+                                // Nothing came back yet (thinking aside):
+                                // the message goes back to the prompt.
+                                if turn == 1 && assistant_text.is_empty() && tool_calls.is_empty() {
+                                    return Err(self.take_back_prompt(user_input).await);
+                                }
                                 self.emit(AgentEvent::Error {
                                     message: "Run cancelled while streaming model output".into(),
                                 })
@@ -1101,6 +1201,10 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
             let parallel = to_execute
                 .iter()
                 .all(|(_, call)| concurrency_safe(&call.name));
+            // A long batch (a build, the tests) would let the prompt cache
+            // expire: refresh it just before, with the prompt the last
+            // request sent (later messages hold calls without results yet).
+            let mut warm = WarmDuringTools::new(self, workspace_root);
             if parallel && !to_execute.is_empty() {
                 let mut futures: FuturesUnordered<_> = to_execute
                     .iter()
@@ -1119,6 +1223,7 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                             None => break,
                         },
                         _ = self.cancelled() => break,
+                        _ = warm.due() => warm.ping(self).await,
                     }
                 }
             } else {
@@ -1132,12 +1237,28 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                         }
                         continue;
                     }
-                    tokio::select! {
-                        result = self.tools.execute(call) => results[*i] = Some(result),
-                        _ = self.cancelled() => break,
+                    let run = self.tools.execute(call);
+                    tokio::pin!(run);
+                    let mut stop = false;
+                    loop {
+                        tokio::select! {
+                            result = &mut run => {
+                                results[*i] = Some(result);
+                                break;
+                            }
+                            _ = self.cancelled() => {
+                                stop = true;
+                                break;
+                            }
+                            _ = warm.due() => warm.ping(self).await,
+                        }
+                    }
+                    if stop {
+                        break;
                     }
                 }
             }
+            warm.settle(self);
 
             // Fill pre-resolved slots
             for (i, ticket) in tickets.into_iter().enumerate() {
@@ -1425,6 +1546,37 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
     /// the whole prompt without its cache, so neither runs earlier. A
     /// compaction that doesn't shrink the history by 30% is thrown away and
     /// counts as a failure; after three in a row automatic compaction stops.
+    /// Stopped before the first reply showed anything: take the user
+    /// message out of the conversation (it's the last one) and hand its
+    /// text back to the prompt.
+    async fn take_back_prompt(&mut self, user_input: &str) -> ProviderError {
+        if self
+            .messages
+            .last()
+            .is_some_and(|m| m.role == dcode_ai_common::message::Role::User)
+        {
+            let at = self.messages.len() - 1;
+            self.messages.pop();
+            self.page_at_message.remove(&at);
+        }
+        self.undo.abort_turn();
+        let text = dcode_ai_common::message::MessageContent::Text(user_input.to_string())
+            .user_event_preview();
+        self.emit(AgentEvent::PromptTakenBack { text }).await;
+        ProviderError::Other("run cancelled".into())
+    }
+
+    /// The summary model failed mid-turn; the compaction goes on with a
+    /// plain extract of the messages.
+    async fn extract_summary_notice(&self, why: &str) {
+        self.emit(AgentEvent::Notice {
+            message: format!(
+                "The summary model failed ({why}); compacted with a plain extract of the messages instead"
+            ),
+        })
+        .await;
+    }
+
     async fn maybe_compact(&mut self, workspace_root: &Path) {
         use std::sync::atomic::Ordering;
         let Some(c) = self.compactor.clone() else {
@@ -1474,19 +1626,32 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
         {
             Ok(mut stream) => {
                 let mut text = String::new();
+                let mut failed = None;
                 while let Some(chunk) = stream.recv().await {
                     match chunk {
                         StreamChunk::TextDelta(d) => text.push_str(&d),
-                        StreamChunk::Done | StreamChunk::Error(_) | StreamChunk::FatalError(_) => {
+                        StreamChunk::Done => break,
+                        // A summary cut off part-way is worse than the
+                        // extract: drop it.
+                        StreamChunk::Error(e) | StreamChunk::FatalError(e) => {
+                            failed = Some(e);
                             break;
                         }
                         _ => {}
                     }
                 }
-                text
+                match failed {
+                    Some(e) => {
+                        tracing::warn!("mid-turn compaction summary failed: {e}");
+                        self.extract_summary_notice(&e).await;
+                        String::new()
+                    }
+                    None => text,
+                }
             }
             Err(e) => {
                 tracing::warn!("mid-turn compaction summary failed: {e}");
+                self.extract_summary_notice(&e.to_string()).await;
                 String::new()
             }
         };

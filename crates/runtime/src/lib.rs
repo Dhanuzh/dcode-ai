@@ -5,6 +5,7 @@ pub mod bash_tool;
 pub mod board_tool;
 pub mod context_manager;
 pub mod goal;
+pub mod insights;
 pub mod interactive_exec;
 pub mod ipc;
 pub mod last_session;

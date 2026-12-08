@@ -77,6 +77,79 @@ The task:
     )
 }
 
+/// `/bestof [n] [--models a,b,c] <task>` → (attempts, models, task).
+pub(crate) fn bestof_args(rest: &str) -> Result<(usize, Vec<String>, String), String> {
+    let mut n: Option<usize> = None;
+    let mut models: Vec<String> = Vec::new();
+    let mut words: Vec<&str> = Vec::new();
+    let mut it = rest.split_whitespace().peekable();
+    let mut first = true;
+    while let Some(w) = it.next() {
+        if let Some(list) = w.strip_prefix("--models=") {
+            models.extend(
+                list.split(',')
+                    .filter(|m| !m.is_empty())
+                    .map(str::to_string),
+            );
+        } else if w == "--models" {
+            if let Some(list) = it.next() {
+                models.extend(
+                    list.split(',')
+                        .filter(|m| !m.is_empty())
+                        .map(str::to_string),
+                );
+            }
+        } else if first && words.is_empty() && w.parse::<usize>().is_ok() {
+            n = w.parse().ok();
+        } else {
+            words.push(w);
+        }
+        first = false;
+    }
+    let task = words.join(" ");
+    if task.is_empty() {
+        return Err("usage: /bestof [n] [--models a,b,c] <task> — n attempts (2–4) in separate worktrees, compared, one kept".into());
+    }
+    let n = n.unwrap_or(if models.is_empty() { 2 } else { models.len() });
+    if !(2..=4).contains(&n) {
+        return Err("best of 2 to 4 attempts".into());
+    }
+    if models.len() > n {
+        return Err(format!("{} models for {n} attempts", models.len()));
+    }
+    Ok((n, models, task))
+}
+
+/// The head agent's instructions for `/bestof`.
+pub(crate) fn bestof_prompt(n: usize, models: &[String]) -> String {
+    let models = if models.is_empty() {
+        String::new()
+    } else {
+        let list: Vec<String> = (0..n)
+            .map(|i| match models.get(i) {
+                Some(m) => format!("attempt {} on `{m}`", i + 1),
+                None => format!("attempt {} on the default model", i + 1),
+            })
+            .collect();
+        format!(
+            " Pass `model` to `spawn_subagent` for each: {}.",
+            list.join(", ")
+        )
+    };
+    format!(
+        "Best of {n}: get the task below done {n} separate ways and keep the best one.
+1. Note the current branch and commit (`git rev-parse --abbrev-ref HEAD`, `git rev-parse HEAD`). Don't explore much yourself — each attempt does its own work.
+2. In ONE turn start {n} background sub-agents (`spawn_subagent` with run_in_background true and use_worktree true), each given the same complete task: the goal, what done means, and to run the project's checks before reporting. Tell each to commit its work on its branch and to report its branch, what it changed and how it checked it. Do not split the task between them; each does all of it.{models}
+3. Wait for all {n} (`agent_output` with wait). For each finished attempt look at its diff against the starting commit (`git diff <commit>...<branch> --stat`, then the full diff) and whether its checks passed.
+4. Compare them in a short table: approach, files and lines changed, checks, risks. Recommend one and say why in two or three sentences.
+5. Ask which to keep with `ask_question` (one option per attempt, plus \"none\"). Merge the chosen branch into the starting branch (`git merge --no-ff <branch>`). Leave the other branches alone and list them so the user can delete them.
+If an attempt fails, compare the rest. Finish with what was merged.
+
+The task:
+"
+    )
+}
+
 impl Repl {
     #[allow(unused_variables, unused_mut)]
     pub(super) async fn cmd_work(
@@ -830,6 +903,13 @@ impl Repl {
                 let prompt = fleet_prompt(n.clamp(1, 8));
                 self.run_preset(&prompt, task, out).await?;
             }
+            "/bestof" => match bestof_args(rest) {
+                Ok((n, models, task)) => {
+                    let prompt = bestof_prompt(n, &models);
+                    self.run_preset(&prompt, &task, out).await?;
+                }
+                Err(e) => out.println(&e),
+            },
             "/schedule" => {
                 use dcode_ai_cli::schedule::Schedules;
                 let ws = self.runtime.workspace_root().to_path_buf();
@@ -2777,4 +2857,36 @@ fn add_note(dir: &std::path::Path, line: &str, text: &str) -> Result<usize, Stri
         .lines()
         .filter(|l| l.starts_with("- "))
         .count())
+}
+
+#[cfg(test)]
+mod bestof_tests {
+    use super::*;
+
+    #[test]
+    fn bestof_arguments() {
+        let (n, m, t) = bestof_args("fix the flaky test").unwrap();
+        assert_eq!((n, m.len(), t.as_str()), (2, 0, "fix the flaky test"));
+        let (n, m, t) = bestof_args("3 --models opus,sonnet add retries").unwrap();
+        assert_eq!(
+            (n, m, t.as_str()),
+            (
+                3,
+                vec!["opus".to_string(), "sonnet".to_string()],
+                "add retries"
+            )
+        );
+        let (n, ..) = bestof_args("--models=opus,sonnet,haiku speed it up").unwrap();
+        assert_eq!(n, 3);
+        assert!(bestof_args("5 do it").is_err());
+        assert!(bestof_args("2 --models a,b,c do it").is_err());
+        assert!(bestof_args("").is_err());
+        // A number later in the task is part of it.
+        assert_eq!(
+            bestof_args("bump to 2 workers").unwrap().2,
+            "bump to 2 workers"
+        );
+        let p = bestof_prompt(3, &["opus".into()]);
+        assert!(p.contains("attempt 1 on `opus`, attempt 2 on the default model"));
+    }
 }

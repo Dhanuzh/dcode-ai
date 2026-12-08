@@ -264,6 +264,17 @@ pub(crate) fn render_blocks_range(
     end: usize,
     width: u16,
 ) -> Vec<Line<'static>> {
+    render_blocks_range_with_hits(state, start, end, width).0
+}
+
+/// `render_blocks_range`, with each row's click action (code blocks carry
+/// their source to copy).
+pub(crate) fn render_blocks_range_with_hits(
+    state: &TuiSessionState,
+    start: usize,
+    end: usize,
+    width: u16,
+) -> (Vec<Line<'static>>, Vec<LineAnswerHit>) {
     let w = width.max(20) as usize;
     let mut lines: Vec<Line<'static>> = Vec::new();
     let mut hits: Vec<LineAnswerHit> = Vec::new();
@@ -304,8 +315,7 @@ pub(crate) fn render_blocks_range(
             render_block_cached(block, idx, state, w, &mut lines, &mut hits);
         }
     }
-    let (lines, _) = collapse_blank_runs(lines, hits);
-    lines
+    collapse_blank_runs(lines, hits)
 }
 
 /// For a width-resize reflow, return the first block index to re-emit so the

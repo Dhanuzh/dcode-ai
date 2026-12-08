@@ -237,6 +237,7 @@ spawn_subagent for one or two tasks."
                         browser_task: false,
                         resume: None,
                         fork: false,
+                        model: None,
                         parent_messages: None,
                         agents: registry,
                         approval,

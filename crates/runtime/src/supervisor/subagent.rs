@@ -240,6 +240,7 @@ pub fn spawn_subagent_consumer(
                     .fork
                     .then(|| req.parent_messages.as_deref().map(fork_history))
                     .flatten(),
+                model: req.model.clone(),
                 registry: Some((req.agents.clone(), id.clone())),
             };
             // Background: answer the tool at once with the agent's id; the
@@ -675,6 +676,8 @@ pub struct ChildSessionConfig {
     pub resume: bool,
     /// A fork: the child starts with this copy of the parent's conversation.
     pub fork_messages: Option<Vec<dcode_ai_common::message::Message>>,
+    /// The model the call asked for (`spawn_subagent` `model`).
+    pub model: Option<String>,
     /// Where to leave the child's message inbox once it runs (registry, id).
     pub registry: Option<(
         dcode_ai_core::tools::spawn_subagent::BackgroundAgents,
@@ -787,7 +790,7 @@ pub fn cap_mode(
 
 /// The child's permission mode and model. Explorers only read and take the
 /// cheap utility model (Haiku on Claude); an agent definition's own model
-/// wins, then `[model] subagent_model`.
+/// wins, then the model the call asked for, then `[model] subagent_model`.
 fn child_mode_and_model(
     cfg: &ChildSessionConfig,
 ) -> (dcode_ai_common::config::PermissionMode, Option<String>) {
@@ -805,6 +808,7 @@ fn child_mode_and_model(
         .agent
         .as_ref()
         .and_then(|a| a.model.clone())
+        .or_else(|| cfg.model.clone())
         .or_else(|| {
             if cfg.explore {
                 super::utility_model(&cfg.config)
@@ -1435,6 +1439,7 @@ mod tests {
             browser_task: false,
             resume: false,
             fork_messages: None,
+            model: None,
             registry: None,
         };
         let (mode, model) = child_mode_and_model(&cfg(true));
@@ -1449,6 +1454,10 @@ mod tests {
         assert_eq!(child_mode_and_model(&browser).1.as_deref(), Some("sonnet"));
         browser.config.harness.browser_task_model = Some("haiku".into());
         assert_eq!(child_mode_and_model(&browser).1.as_deref(), Some("haiku"));
+        // The call's own model wins over subagent_model (best of N).
+        let mut asked = cfg(false);
+        asked.model = Some("opus".into());
+        assert_eq!(child_mode_and_model(&asked).1.as_deref(), Some("opus"));
     }
 
     #[test]

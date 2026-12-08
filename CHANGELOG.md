@@ -1,5 +1,59 @@
 # Changelog
 
+## 1.3.0 — 2026-12-08
+
+### New
+- **`/loop`.** `/loop 5m <prompt>` reruns a prompt every interval inside the
+  session (watch CI, a deploy); `/loop <prompt>` lets the model say when to
+  look again (`next check: 15m`) or that it's done. The footer shows when the
+  next run is; `/loop stop` ends it (it also stops by itself after 50 runs or
+  when you cancel a run).
+- **`/bestof [n] [--models a,b] <task>`.** 2–4 sub-agents each do the whole
+  task in their own worktree, on different models if you ask; the head agent
+  compares their diffs and checks, recommends one, asks which to keep and
+  merges it. `spawn_subagent` takes a `model`.
+- **A guess at your next message.** After a turn a cheap model suggests what
+  you'll likely say next, dimmed in the empty prompt; `Tab` takes it.
+  `[ui] prompt_suggestions = false` turns it off.
+- **`/insights`.** Per tool: calls, failure rate, median and slowest time;
+  the slowest calls; approvals and errors; then cost by model and cache hits.
+  `/insights session` for this conversation only.
+- **`@file#7-20`** attaches only those lines (also `#7`, `#7-`, `#L7-L20`),
+  numbered, with "lines 7–20 of N".
+- **Esc takes your message back.** Stopping before the reply starts (thinking
+  aside) removes the message from the conversation and puts it, with its
+  images, back in the prompt.
+- **Click a path to see the file.** In the dashboard a `path:line` in the
+  transcript opens the file in the right panel at that line (↑↓, PgUp/PgDn,
+  `e` for your editor, Esc closes).
+- **`Tab` completes values:** `/models <name>` (and it switches straight
+  away), `/theme <name>`, `/mcp test|reconnect <server>`, `/agents <name>`.
+  New: `/mcp reconnect <server>`, `/agents <name>` shows that agent's file.
+- **Plugins from inside the session:** `/plugins install <folder |
+  owner/repo | git URL> [plugin]` installs in the background, says what the
+  plugin adds and every command it will run, and the commit, then loads it.
+  `dcode-ai plugin update` prints old → new commit and a GitHub compare link.
+- **MCP prompts as commands:** a server's prompts show in the `/` menu as
+  `/server:prompt` (arguments by position or `key=value`).
+- **Math reads well:** `$x^2$`, `\(x^2\)`, `$$\sum$$` and `\[\sum\]` are
+  drawn as `x²` and `∑`; `$5 and $10` stays money.
+- **Copy a code block by keyboard:** `y` in the full transcript.
+- **Jump to a session:** paste a session id, `dcode-ai://session/<id>` or 6+
+  of its digits into `Ctrl+P`.
+- **The prompt cache stays warm through long tool runs** (API backend,
+  `keep_warm` on): a tool batch running past 4½ minutes refreshes it, at most
+  three times.
+
+### Fixed
+- **A stdio MCP server that exited hung the next call** until the 2-minute
+  tool timeout. Now it fails at once, the server is started again and the
+  call retried once.
+- **Math in replies was dropped** from the transcript entirely.
+- **A compaction summary cut off part-way was kept**; it is now thrown away
+  for the plain extract, and failed or fallen-back compactions say so.
+- **`Ctrl+F` highlights the matched word** again, including matches split
+  across styled text; the selected match is in the accent colour.
+
 ## 1.2.1 — 2026-12-07
 
 ### Security

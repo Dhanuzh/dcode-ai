@@ -478,7 +478,9 @@ fn render_right_rail(frame: &mut ratatui::Frame<'_>, rect: Rect, g: &mut TuiSess
         .border_style(Style::default().fg(border))
         .title(Line::from(spans))
         .title_bottom(Line::from(Span::styled(
-            if focused {
+            if focused && g.file_view.is_some() {
+                " ↑↓ PgUp/PgDn · e editor · Esc close "
+            } else if focused {
                 " ←/→ tabs · Esc back "
             } else {
                 " Alt+1-8 · Ctrl+D focus "
@@ -490,6 +492,33 @@ fn render_right_rail(frame: &mut ratatui::Frame<'_>, rect: Rect, g: &mut TuiSess
     let body = block.inner(rect);
     frame.render_widget(block, rect);
     if body.height == 0 {
+        return;
+    }
+    // A file opened from the transcript covers the tab until closed.
+    if let Some(view) = g.file_view.as_mut() {
+        let head = Line::from(vec![
+            Span::styled(
+                view.label.clone(),
+                Style::default()
+                    .fg(theme::accent())
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                view.line.map(|l| format!(":{l}")).unwrap_or_default(),
+                Style::default().fg(theme::muted()),
+            ),
+            Span::styled(
+                format!("  {} lines", view.len()),
+                Style::default().fg(theme::muted()),
+            ),
+        ]);
+        let mut rows = vec![head];
+        rows.extend(
+            view.visible(body.height.saturating_sub(1) as usize)
+                .iter()
+                .cloned(),
+        );
+        frame.render_widget(Paragraph::new(Text::from(rows)), body);
         return;
     }
     match g.rail_tab {
@@ -1479,6 +1508,65 @@ mod tests {
         let text = draw(&mut g);
         assert!(text.contains("answer 5 needle"), "{text}");
         assert!(!g.transcript_follow_tail);
+        // The picked match is marked in the accent colour.
+        let buffer = terminal.backend().buffer().clone();
+        let marked: String = buffer
+            .content()
+            .iter()
+            .filter(|c| c.bg == crate::tui::theme::accent())
+            .map(|c| c.symbol())
+            .collect();
+        assert!(marked.contains("needle"), "marked: {marked:?}");
+    }
+
+    #[test]
+    fn a_clicked_path_opens_in_the_rail_at_its_line() {
+        use ratatui::{Terminal, backend::TestBackend};
+        let dir = tempfile::tempdir().unwrap();
+        let text: String = (1..=60).map(|n| format!("fn f{n}() {{}}\n")).collect();
+        std::fs::write(dir.path().join("lib.rs"), text).unwrap();
+        let mut g = TuiSessionState::new(
+            "session-1".into(),
+            "m".into(),
+            "@build".into(),
+            "default".into(),
+            dir.path().to_path_buf(),
+            false,
+        );
+        g.view_mode = crate::tui::state::ViewMode::Dashboard;
+        g.blocks
+            .push(DisplayBlock::Assistant("see lib.rs:40".into()));
+        super::super::mouse::activate_line_hit(
+            crate::tui::app::LineClickHit::OpenFile(dir.path().join("lib.rs"), Some(40)),
+            &mut g,
+        );
+        assert!(g.file_view.is_some() && g.rail_focus);
+        let mut terminal = Terminal::new(TestBackend::new(140, 30)).expect("terminal");
+        let mut cache = TranscriptRenderCache::default();
+        terminal
+            .draw(|frame| draw_dashboard_frame(frame, &mut g, &[], &[], 0, &mut cache))
+            .expect("draw");
+        let buffer = terminal.backend().buffer().clone();
+        let screen: String = (0..buffer.area.height)
+            .map(|y| {
+                (0..buffer.area.width)
+                    .map(|x| buffer[(x, y)].symbol().to_string())
+                    .collect::<String>()
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(screen.contains("lib.rs:40"), "{screen}");
+        assert!(screen.contains("▶40 fn f40() {}"), "{screen}");
+        assert!(screen.contains("e editor · Esc close"), "{screen}");
+        // Esc closes it, the tab comes back.
+        assert!(super::super::keys::handle_file_view_key(
+            crossterm::event::KeyEvent::new(
+                crossterm::event::KeyCode::Esc,
+                crossterm::event::KeyModifiers::NONE,
+            ),
+            &mut g,
+        ));
+        assert!(g.file_view.is_none());
     }
 
     #[test]

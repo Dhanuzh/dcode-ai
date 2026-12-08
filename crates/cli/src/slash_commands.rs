@@ -138,6 +138,9 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/term",
     "/cost",
     "/stats",
+    "/insights",
+    "/loop",
+    "/bestof",
     "/auto-answer",
     "/retry",
     "/run",
@@ -246,8 +249,10 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/compact" => "summarize context to free tokens",
         "/compact --preview" => "preview the compaction summary",
         "/models" => "browse and select a model",
-        "/mcp" => "list configured MCP tools",
-        "/agents" => "open the agent profile picker",
+        "/mcp" => "MCP servers: /mcp (panel) · /mcp test <server> · /mcp reconnect <server>",
+        "/agents" => {
+            "agents dcode-ai can delegate to: /agents · /agents <name> (its file) · /agents new"
+        }
         "/logs" => "show session event log",
         "/attach" => "attach a file or image",
         "/image" => "stage an image for the next message",
@@ -317,7 +322,9 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/pr-comments" => "fetch the PR's review comments (gh) and summarize what to change",
         "/reload" => "reload MCP servers, hooks and commands from config and plugins",
         "/restart" => "restart dcode-ai (e.g. after an update) and continue this conversation",
-        "/plugins" => "list plugins; /plugins enable|disable <name>",
+        "/plugins" => {
+            "list plugins; /plugins install <folder | owner/repo | git URL> · enable|disable <name>"
+        }
         "/goal" => {
             "keep working across turns until an objective is done: /goal <objective> [--budget N] · pause · resume · clear"
         }
@@ -347,6 +354,15 @@ pub fn slash_command_description(command: &str) -> &'static str {
             "token cost for this session · /cost today|week|month: history with cache hits and sub-agents"
         }
         "/stats" => "session statistics",
+        "/insights" => {
+            "what the agent did here: tool calls, failures, slowest tools, cost by model, cache hits (/insights session: this one)"
+        }
+        "/loop" => {
+            "run a prompt again and again: /loop 5m <prompt> (fixed) · /loop <prompt> (it picks when) · /loop stop"
+        }
+        "/bestof" => {
+            "try a task 2–4 ways in separate worktrees, compare, keep one: /bestof [n] [--models a,b] <task>"
+        }
         "/auto-answer" => "auto-accept the suggested answer",
         "/retry" => "retry the last request",
         "/run" => "run a shell command and add output",

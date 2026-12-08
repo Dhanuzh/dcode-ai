@@ -451,6 +451,10 @@ pub struct UiConfig {
     /// Sweep a highlight across the working label.
     #[serde(default = "default_true")]
     pub shimmer: bool,
+    /// After a turn, a cheap model guesses your next message; it shows
+    /// dimmed in the empty prompt and Tab takes it.
+    #[serde(default = "default_true")]
+    pub prompt_suggestions: bool,
     /// Ring the terminal bell when a long turn (10s+) finishes and when
     /// dcode-ai needs an approval or an answer (`/sounds on|off`).
     #[serde(default)]
@@ -502,6 +506,7 @@ impl Default for UiConfig {
             warm_stt_model: true,
             working_style: default_working_style(),
             shimmer: true,
+            prompt_suggestions: true,
             sounds: false,
         }
     }
@@ -562,6 +567,9 @@ impl UiConfig {
         }
         if let Some(shimmer) = partial.shimmer {
             self.shimmer = shimmer;
+        }
+        if let Some(v) = partial.prompt_suggestions {
+            self.prompt_suggestions = v;
         }
         if let Some(v) = partial.stt_model {
             self.stt_model = Some(v).filter(|m| matches!(m.as_str(), "tiny.en" | "base.en"));
@@ -2580,6 +2588,7 @@ struct PartialUiConfig {
     warm_stt_model: Option<bool>,
     working_style: Option<String>,
     shimmer: Option<bool>,
+    prompt_suggestions: Option<bool>,
     sounds: Option<bool>,
 }
 

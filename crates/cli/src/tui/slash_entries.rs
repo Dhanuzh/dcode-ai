@@ -318,7 +318,15 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
     ),
     (
         "/plugins",
-        &[("enable", true, "<name>"), ("disable", true, "<name>")],
+        &[
+            (
+                "install",
+                true,
+                "<folder | owner/repo | git URL | name@market>: shows what it runs",
+            ),
+            ("enable", true, "<name>"),
+            ("disable", true, "<name>"),
+        ],
     ),
     (
         "/goal",
@@ -454,9 +462,21 @@ fn listed_options() -> impl Iterator<Item = (&'static str, &'static str)> {
     SLASH_COMMANDS.iter().filter_map(|c| c.split_once(' '))
 }
 
+/// Commands whose values come from the session (`SlashEntry::Value`).
+const VALUE_COMMANDS: &[&str] = &["/models", "/theme", "/mcp", "/agents"];
+
+fn value_command(cmd: &str) -> Option<&'static str> {
+    VALUE_COMMANDS
+        .iter()
+        .find(|c| c.eq_ignore_ascii_case(cmd))
+        .copied()
+}
+
 /// Whether `cmd` has options to drop down.
 fn has_options(cmd: &str) -> bool {
-    options_of(cmd).is_some() || listed_options().any(|(c, _)| c.eq_ignore_ascii_case(cmd))
+    options_of(cmd).is_some()
+        || value_command(cmd).is_some()
+        || listed_options().any(|(c, _)| c.eq_ignore_ascii_case(cmd))
 }
 
 /// `/command partial` with a command that has options: (command, partial).
@@ -468,6 +488,7 @@ fn option_query(buffer: &str) -> Option<(&str, &str)> {
     // One level: "setup voice" is a single option, so allow its space.
     let opts = options_of(cmd).unwrap_or(&[]);
     if rest.contains(' ')
+        && value_command(cmd).is_none()
         && !opts
             .iter()
             .any(|o| o.0.starts_with(rest) && o.0.contains(' '))
@@ -517,6 +538,20 @@ pub enum SlashEntry {
         description: Option<String>,
         source: SkillSource,
     },
+    /// A prompt an MCP server offers: `/server:name [arguments]`.
+    McpPrompt {
+        command: String,
+        description: String,
+        /// It has a required argument: picking it waits for the text.
+        needs_args: bool,
+    },
+    /// A value of a command that comes from the session (`/models <name>`,
+    /// `/theme <name>`, `/mcp test <server>`). Picking it runs it.
+    Value {
+        command: &'static str,
+        value: String,
+        what: String,
+    },
 }
 
 impl SlashEntry {
@@ -525,14 +560,24 @@ impl SlashEntry {
     pub(crate) fn completion(&self) -> String {
         match self {
             SlashEntry::Command(c) if has_options(c) => format!("{c} "),
-            SlashEntry::Option { more: true, .. } => format!("{} ", self.command_str()),
+            SlashEntry::Option { more: true, .. }
+            | SlashEntry::McpPrompt {
+                needs_args: true, ..
+            } => format!("{} ", self.command_str()),
             _ => self.command_str(),
         }
     }
 
     /// Whether picking it should wait for more text instead of running.
     pub(crate) fn needs_more(&self) -> bool {
-        matches!(self, SlashEntry::Option { more: true, .. })
+        matches!(
+            self,
+            SlashEntry::Option { more: true, .. }
+                | SlashEntry::McpPrompt {
+                    needs_args: true,
+                    ..
+                }
+        )
     }
 
     pub(crate) fn command_str(&self) -> String {
@@ -547,6 +592,8 @@ impl SlashEntry {
                 command, option, ..
             } => format!("{command} {option}"),
             SlashEntry::Skill { command, .. } => format!("/{command}"),
+            SlashEntry::Value { command, value, .. } => format!("{command} {value}"),
+            SlashEntry::McpPrompt { command, .. } => format!("/{command}"),
         }
     }
 
@@ -557,6 +604,8 @@ impl SlashEntry {
                 crate::slash_commands::slash_command_description(s).to_string()
             }
             SlashEntry::Option { what, .. } => what.to_string(),
+            SlashEntry::Value { what, .. } => what.clone(),
+            SlashEntry::McpPrompt { description, .. } => description.clone(),
             SlashEntry::Skill {
                 description,
                 source,
@@ -598,7 +647,12 @@ pub(crate) fn collect_skill_entries(
 }
 
 /// Load all slash-commands: hardcoded commands + discovered skills.
-pub(crate) fn load_slash_entries(workspace_root: &Path, skill_dirs: &[PathBuf]) -> Vec<SlashEntry> {
+pub(crate) fn load_slash_entries(
+    workspace_root: &Path,
+    skill_dirs: &[PathBuf],
+    values: &[(String, String, String)],
+    prompts: &[dcode_ai_core::tools::mcp::McpPrompt],
+) -> Vec<SlashEntry> {
     let mut entries: Vec<SlashEntry> = SLASH_COMMANDS
         .iter()
         .map(|c| SlashEntry::Command(c))
@@ -617,6 +671,8 @@ pub(crate) fn load_slash_entries(workspace_root: &Path, skill_dirs: &[PathBuf]) 
     // Each command with options: first, the command on its own.
     let mut bases: Vec<&'static str> = SUBCOMMANDS.iter().map(|(c, _)| *c).collect();
     bases.extend(listed_options().map(|(c, _)| c));
+    bases.extend(VALUE_COMMANDS.iter().copied());
+    bases.sort_unstable();
     bases.dedup();
     for command in bases {
         if let Some(c) = SLASH_COMMANDS.iter().find(|c| **c == command) {
@@ -652,6 +708,56 @@ pub(crate) fn load_slash_entries(workspace_root: &Path, skill_dirs: &[PathBuf]) 
             });
         }
     }
+    // The MCP servers' prompts.
+    for p in prompts {
+        let args: Vec<String> = p
+            .arguments
+            .iter()
+            .map(|(a, req)| {
+                if *req {
+                    format!("<{a}>")
+                } else {
+                    format!("[{a}]")
+                }
+            })
+            .collect();
+        entries.push(SlashEntry::McpPrompt {
+            command: p.command(),
+            description: format!(
+                "{}{} ({} MCP)",
+                if args.is_empty() {
+                    String::new()
+                } else {
+                    format!("{} · ", args.join(" "))
+                },
+                p.description.as_deref().unwrap_or("MCP prompt"),
+                p.server
+            ),
+            needs_args: p.arguments.iter().any(|(_, req)| *req),
+        });
+    }
+    // Values from the session, then the themes.
+    for (command, value, what) in values {
+        if let Some(command) = value_command(command) {
+            entries.push(SlashEntry::Value {
+                command,
+                value: value.clone(),
+                what: what.clone(),
+            });
+        }
+    }
+    let current = crate::tui::theme::current().name;
+    for t in crate::tui::theme::ALL_THEMES {
+        entries.push(SlashEntry::Value {
+            command: "/theme",
+            value: t.name.to_string(),
+            what: if t.name == current {
+                format!("{} (current)", t.label)
+            } else {
+                t.label.to_string()
+            },
+        });
+    }
     entries
 }
 
@@ -668,9 +774,14 @@ pub(crate) fn filter_slash_entries<'a>(
         let partial = partial.to_lowercase();
         let starts: Vec<&SlashEntry> = entries
             .iter()
-            .filter(|e| {
-                matches!(e, SlashEntry::Option { command, option, .. }
-                    if command.eq_ignore_ascii_case(cmd) && option.starts_with(&partial))
+            .filter(|e| match e {
+                SlashEntry::Option {
+                    command, option, ..
+                } => command.eq_ignore_ascii_case(cmd) && option.starts_with(&partial),
+                SlashEntry::Value { command, value, .. } => {
+                    command.eq_ignore_ascii_case(cmd) && value.to_lowercase().starts_with(&partial)
+                }
+                _ => false,
             })
             .collect();
         if !starts.is_empty() || partial.len() < 3 {
@@ -678,9 +789,14 @@ pub(crate) fn filter_slash_entries<'a>(
         }
         return entries
             .iter()
-            .filter(|e| {
-                matches!(e, SlashEntry::Option { command, option, .. }
-                    if command.eq_ignore_ascii_case(cmd) && option.contains(&partial))
+            .filter(|e| match e {
+                SlashEntry::Option {
+                    command, option, ..
+                } => command.eq_ignore_ascii_case(cmd) && option.contains(&partial),
+                SlashEntry::Value { command, value, .. } => {
+                    command.eq_ignore_ascii_case(cmd) && value.to_lowercase().contains(&partial)
+                }
+                _ => false,
             })
             .collect();
     }
@@ -691,7 +807,7 @@ pub(crate) fn filter_slash_entries<'a>(
     // description) — each by group, then name.
     let mut ranked: Vec<(u8, usize, u8, String, &SlashEntry)> = entries
         .iter()
-        .filter(|e| !matches!(e, SlashEntry::Option { .. }))
+        .filter(|e| !matches!(e, SlashEntry::Option { .. } | SlashEntry::Value { .. }))
         .filter_map(|e| {
             let cmd = e.command_str();
             let name = cmd.trim_start_matches('/').to_lowercase();
@@ -756,8 +872,18 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
         (
             "Context & cost",
             &[
-                "/context", "/compact", "/cost", "/usage", "/stats", "/memory", "/effort",
-                "/model", "/models", "/think", "/add-dir",
+                "/context",
+                "/compact",
+                "/cost",
+                "/usage",
+                "/stats",
+                "/insights",
+                "/memory",
+                "/effort",
+                "/model",
+                "/models",
+                "/think",
+                "/add-dir",
             ],
         ),
         (
@@ -785,6 +911,8 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
                 "/run-bg",
                 "/schedule",
                 "/fleet",
+                "/bestof",
+                "/loop",
                 "/tour",
                 "/bashes",
                 "/tasks",
@@ -983,8 +1111,81 @@ mod tests {
     }
 
     #[test]
+    fn session_values_drop_down_and_narrow() {
+        let values = vec![
+            (
+                "/models".into(),
+                "claude-opus-5-5".into(),
+                "current model".into(),
+            ),
+            (
+                "/models".into(),
+                "claude-haiku-5-5".into(),
+                "used lately".into(),
+            ),
+            ("/mcp".into(), "test github".into(), "check".into()),
+            ("/mcp".into(), "test jira".into(), "check".into()),
+            ("/mcp".into(), "reconnect jira".into(), "again".into()),
+            ("/agents".into(), "reviewer".into(), "reviews".into()),
+        ];
+        let prompts = vec![dcode_ai_core::tools::mcp::McpPrompt {
+            server: "gh".into(),
+            name: "review".into(),
+            description: Some("Review a PR".into()),
+            arguments: vec![("pr".into(), true)],
+        }];
+        let all = load_slash_entries(std::path::Path::new("/nonexistent"), &[], &values, &prompts);
+        let names = |v: Vec<&SlashEntry>| v.iter().map(|e| e.command_str()).collect::<Vec<_>>();
+        // An MCP prompt is a command of its own, waiting for its argument.
+        let found = filter_slash_entries(&all, "/gh:");
+        assert_eq!(names(found.clone()), ["/gh:review"]);
+        assert_eq!(found[0].completion(), "/gh:review ");
+        assert!(
+            found[0]
+                .description_text()
+                .starts_with("<pr> · Review a PR (gh MCP)")
+        );
+        let models = names(filter_slash_entries(&all, "/models "));
+        assert_eq!(
+            models,
+            [
+                "/models",
+                "/models claude-opus-5-5",
+                "/models claude-haiku-5-5"
+            ]
+        );
+        assert_eq!(
+            names(filter_slash_entries(&all, "/models claude-h")),
+            ["/models claude-haiku-5-5"]
+        );
+        // Words after the option keep narrowing.
+        assert_eq!(
+            names(filter_slash_entries(&all, "/mcp test j")),
+            ["/mcp test jira"]
+        );
+        assert_eq!(
+            names(filter_slash_entries(&all, "/mcp rec")),
+            ["/mcp reconnect jira"]
+        );
+        assert!(
+            names(filter_slash_entries(&all, "/agents ")).contains(&"/agents reviewer".to_string())
+        );
+        assert!(
+            names(filter_slash_entries(&all, "/theme ")).contains(&"/theme dracula".to_string())
+        );
+        // Values never crowd the root list.
+        assert!(
+            !names(filter_slash_entries(&all, "/mo"))
+                .iter()
+                .any(|n| n.contains(' '))
+        );
+        // Picking `/models` waits for a value.
+        assert_eq!(SlashEntry::Command("/models").completion(), "/models ");
+    }
+
+    #[test]
     fn a_commands_options_drop_down_after_a_space() {
-        let all = load_slash_entries(std::path::Path::new("/nonexistent"), &[]);
+        let all = load_slash_entries(std::path::Path::new("/nonexistent"), &[], &[], &[]);
         let names = |v: Vec<&SlashEntry>| v.iter().map(|e| e.command_str()).collect::<Vec<_>>();
         // Options never crowd the root list.
         assert!(

@@ -147,6 +147,12 @@ pub enum TuiCmd {
         title: String,
         replace: bool,
     },
+    /// A guess at the next message (after `turn` turns), for the composer.
+    PromptSuggestion {
+        session_id: String,
+        turn: u64,
+        text: String,
+    },
     /// An option picked in a decision prompt (sub-agent merge, memory tidy).
     Choice(crate::tui::choice::ChoiceAction, usize),
     /// `d` in a decision prompt: show what it is about (the branch diff).
@@ -790,11 +796,16 @@ pub fn run_blocking(
     // Slash entries: hardcoded commands + discovered skills (reloaded when
     // plugins change).
     let skill_dirs = vec![PathBuf::from(".dcode-ai/skills")];
-    let workspace_root = {
+    let (workspace_root, slash_values, mcp_prompts) = {
         let g = state.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-        g.workspace_root.clone()
+        (
+            g.workspace_root.clone(),
+            g.slash_values.clone(),
+            g.mcp_prompts.clone(),
+        )
     };
-    let mut slash_entries = load_slash_entries(&workspace_root, &skill_dirs);
+    let mut slash_entries =
+        load_slash_entries(&workspace_root, &skill_dirs, &slash_values, &mcp_prompts);
     // Discover workspace files in a background thread so the TUI is responsive
     // immediately on large repos. Completion uses an empty list until ready.
     // Rescanned while the `@` list is open, so new files show up.
@@ -1050,7 +1061,12 @@ pub fn run_blocking(
             }
             let in_dashboard = dash_terminal.is_some();
             if std::mem::take(&mut g.reload_slash_entries) {
-                slash_entries = load_slash_entries(&workspace_root, &skill_dirs);
+                slash_entries = load_slash_entries(
+                    &workspace_root,
+                    &skill_dirs,
+                    &g.slash_values,
+                    &g.mcp_prompts,
+                );
             }
             // Plan mode: a finished turn that ends in a reply offers to build.
             if was_busy

@@ -33,6 +33,10 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
 
     // `/`: the search being typed (live), until Enter keeps it or Esc drops it.
     let mut typing: Option<String> = None;
+    // The row of the selected match (a jump, `n` / `N`, a `/` search).
+    let mut current: Option<usize> = None;
+    // What `y` did, shown in the footer until the next key.
+    let mut copied: Option<String> = None;
     let res: anyhow::Result<()> = (|| {
         loop {
             let size = term.size()?;
@@ -40,13 +44,14 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
             let view_h = size.height.saturating_sub(2).max(1) as usize;
 
             // Render all blocks at the current width (reflows on resize).
-            let (mut lines, raw, msg_count, find) = {
+            let (mut lines, row_hits, raw, msg_count, find) = {
                 let g = state.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
                 if !g.transcript_overlay_open {
                     return Ok(());
                 }
                 let n = g.blocks.len();
-                let mut ls = crate::tui::transcript::render_blocks_range(&g, 0, n, width);
+                let (mut ls, row_hits) =
+                    crate::tui::transcript::render_blocks_range_with_hits(&g, 0, n, width);
                 if g.transcript_overlay_raw {
                     // Flatten to plain text for copy-friendly selection.
                     ls = ls
@@ -57,7 +62,13 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                         })
                         .collect();
                 }
-                (ls, g.transcript_overlay_raw, n, g.transcript_find.clone())
+                (
+                    ls,
+                    row_hits,
+                    g.transcript_overlay_raw,
+                    n,
+                    g.transcript_find.clone(),
+                )
             };
 
             let total = lines.len();
@@ -95,9 +106,11 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                         .copied()
                         .filter(|r| (from..to).contains(r))
                         .collect();
-                    g.transcript_overlay_scroll = match in_block.get(nth).or(in_block.first()) {
+                    let picked = in_block.get(nth).or(in_block.first()).copied();
+                    current = picked;
+                    g.transcript_overlay_scroll = match picked {
                         // Leave a little context above the match.
-                        Some(&row) => row.saturating_sub(view_h / 3),
+                        Some(row) => row.saturating_sub(view_h / 3),
                         None => from,
                     };
                 }
@@ -111,8 +124,8 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                 Vec::new()
             };
             if let Some(f) = find.as_deref() {
-                for l in &mut visible {
-                    highlight(l, f);
+                for (i, l) in visible.iter_mut().enumerate() {
+                    highlight(l, f, current == Some(scroll + i));
                 }
             }
 
@@ -159,9 +172,9 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                 // Footer with keybinds + scroll position.
                 let pct = (scroll * 100).checked_div(max_scroll).unwrap_or(100).min(100);
                 let keys = if find.is_some() {
-                    " ↑↓/PgUp/PgDn scroll · / search · n/N next/prev match · [ ] prev/next prompt · g/G top/bottom · q close "
+                    " ↑↓/PgUp/PgDn scroll · / search · n/N next/prev match · [ ] prev/next prompt · g/G top/bottom · y copy code · q close "
                 } else {
-                    " ↑↓/PgUp/PgDn scroll · / search · [ ] prev/next prompt · g/G top/bottom · t thinking · o tools · r raw · q close "
+                    " ↑↓/PgUp/PgDn scroll · / search · [ ] prev/next prompt · g/G top/bottom · y copy code · t thinking · o tools · r raw · q close "
                 };
                 let mut spans = vec![Span::styled(keys, Style::default().fg(theme::muted()))];
                 if let Some(q) = typing.as_deref() {
@@ -191,6 +204,12 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                         format!("  “{f}”: {} rows", hits.len())
                     };
                     spans.push(Span::styled(label, Style::default().fg(theme::warn())));
+                }
+                if let Some(c) = copied.as_deref() {
+                    spans.push(Span::styled(
+                        format!("  {c}"),
+                        Style::default().fg(theme::success()),
+                    ));
                 }
                 spans.push(Span::styled(
                     format!("  {pct}%"),
@@ -225,6 +244,7 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                 && !matches!(key.kind, KeyEventKind::Release)
             {
                 let mut g = state.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
+                copied = None;
                 if let Some(q) = typing.as_mut() {
                     match search_key(q, key.code, key.modifiers) {
                         SearchKey::Typing => {}
@@ -241,6 +261,7 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                                 if let Some(&row) =
                                     hits.iter().find(|&&r| r >= top).or(hits.first())
                                 {
+                                    current = Some(row);
                                     g.transcript_overlay_scroll =
                                         row.saturating_sub(view_h / 3).min(max_scroll);
                                 }
@@ -261,15 +282,17 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                     }
                     // Next / previous find match, kept a third down the view.
                     (KeyCode::Char('n'), KeyModifiers::NONE) => {
-                        let anchor = g.transcript_overlay_scroll + view_h / 3;
+                        let anchor = current.unwrap_or(g.transcript_overlay_scroll + view_h / 3);
                         if let Some(&row) = hits.iter().find(|&&r| r > anchor) {
+                            current = Some(row);
                             g.transcript_overlay_scroll =
                                 row.saturating_sub(view_h / 3).min(max_scroll);
                         }
                     }
                     (KeyCode::Char('N'), _) => {
-                        let anchor = g.transcript_overlay_scroll + view_h / 3;
+                        let anchor = current.unwrap_or(g.transcript_overlay_scroll + view_h / 3);
                         if let Some(&row) = hits.iter().rev().find(|&&r| r < anchor) {
+                            current = Some(row);
                             g.transcript_overlay_scroll = row.saturating_sub(view_h / 3);
                         }
                     }
@@ -313,6 +336,18 @@ pub(crate) fn run_transcript_overlay(state: &Arc<Mutex<TuiSessionState>>) -> any
                     (KeyCode::Char('r'), KeyModifiers::NONE) => {
                         g.transcript_overlay_raw = !g.transcript_overlay_raw;
                     }
+                    // Copy the code block a third down the view (or the
+                    // nearest one), without a mouse.
+                    (KeyCode::Char('y'), KeyModifiers::NONE) => {
+                        let anchor = current.unwrap_or(g.transcript_overlay_scroll + view_h / 3);
+                        copied = Some(match nearest_copy(&row_hits, anchor) {
+                            Some(text) => match crate::tui::clipboard::copy_to_clipboard(&text) {
+                                Ok(_) => format!("copied {} lines", text.lines().count()),
+                                Err(e) => format!("copy failed: {e}"),
+                            },
+                            None => "no code block to copy".into(),
+                        });
+                    }
                     _ => {}
                 }
             }
@@ -354,6 +389,18 @@ fn search_key(q: &mut String, code: KeyCode, mods: KeyModifiers) -> SearchKey {
 }
 
 /// Rows whose text holds `needle` (lowercase), case-insensitively.
+/// The copy text of the code block on row `anchor`, else the nearest one.
+fn nearest_copy(hits: &[crate::tui::app::LineAnswerHit], anchor: usize) -> Option<String> {
+    hits.iter()
+        .enumerate()
+        .filter_map(|(row, h)| match h {
+            Some(crate::tui::app::LineClickHit::CopyText(t)) => Some((row.abs_diff(anchor), t)),
+            _ => None,
+        })
+        .min_by_key(|(d, _)| *d)
+        .map(|(_, t)| t.clone())
+}
+
 pub(crate) fn match_rows(lines: &[Line<'_>], needle: &str) -> Vec<usize> {
     if needle.is_empty() {
         return Vec::new();
@@ -375,38 +422,73 @@ pub(crate) fn match_rows(lines: &[Line<'_>], needle: &str) -> Vec<usize> {
 
 /// Paint every case-insensitive hit of `needle` (lowercase) in `line`. A hit
 /// that straddles two spans is left unpainted.
-pub(crate) fn highlight(line: &mut Line<'static>, needle: &str) {
+/// Mark every `needle` (lowercase) in `line`, across span boundaries: a
+/// word the renderer split into styled pieces is still marked whole. The
+/// selected match (`current`) gets the accent colour, the others yellow.
+pub(crate) fn highlight(line: &mut Line<'static>, needle: &str, current: bool) {
     if needle.is_empty() {
         return;
     }
-    let hit = Style::default()
-        .fg(theme::bg())
-        .bg(theme::warn())
-        .add_modifier(Modifier::BOLD);
-    let mut out: Vec<Span<'static>> = Vec::with_capacity(line.spans.len());
+    let text: String = line.spans.iter().map(|s| s.content.as_ref()).collect();
+    let lower = text.to_lowercase();
+    // Lowercasing changed byte offsets (rare scripts): leave it.
+    if lower.len() != text.len() {
+        return;
+    }
+    let mut ranges = Vec::new();
+    let mut pos = 0;
+    while let Some(rel) = lower[pos..].find(needle) {
+        let a = pos + rel;
+        let b = a + needle.len();
+        if !text.is_char_boundary(a) || !text.is_char_boundary(b) {
+            break;
+        }
+        ranges.push(a..b);
+        pos = b;
+    }
+    if ranges.is_empty() {
+        return;
+    }
+    let hit = if current {
+        Style::default()
+            .fg(theme::on_accent())
+            .bg(theme::accent())
+            .add_modifier(Modifier::BOLD | Modifier::UNDERLINED)
+    } else {
+        Style::default()
+            .fg(theme::bg())
+            .bg(theme::warn())
+            .add_modifier(Modifier::BOLD)
+    };
+    let mut out: Vec<Span<'static>> = Vec::with_capacity(line.spans.len() + 2 * ranges.len());
+    let mut at = 0; // byte offset of the span in `text`
     for span in line.spans.drain(..) {
-        let text = span.content.as_ref();
-        let lower = text.to_lowercase();
-        // Lowercasing changed byte offsets (rare scripts): leave it.
-        if lower.len() != text.len() || !lower.contains(needle) {
-            out.push(span);
-            continue;
-        }
-        let mut pos = 0;
-        while let Some(rel) = lower[pos..].find(needle) {
-            let a = pos + rel;
-            let b = a + needle.len();
-            if !text.is_char_boundary(a) || !text.is_char_boundary(b) {
-                break;
+        let content = span.content.as_ref();
+        let (s0, s1) = (at, at + content.len());
+        at = s1;
+        // Cut the span where a match starts or ends inside it.
+        let mut cuts = vec![s0, s1];
+        for r in &ranges {
+            for c in [r.start, r.end] {
+                if c > s0 && c < s1 && content.is_char_boundary(c - s0) {
+                    cuts.push(c);
+                }
             }
-            if a > pos {
-                out.push(Span::styled(text[pos..a].to_string(), span.style));
-            }
-            out.push(Span::styled(text[a..b].to_string(), span.style.patch(hit)));
-            pos = b;
         }
-        if pos < text.len() {
-            out.push(Span::styled(text[pos..].to_string(), span.style));
+        cuts.sort_unstable();
+        cuts.dedup();
+        for w in cuts.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            if a == b {
+                continue;
+            }
+            let piece = content[a - s0..b - s0].to_string();
+            let inside = ranges.iter().any(|r| r.start <= a && b <= r.end);
+            out.push(if inside {
+                Span::styled(piece, span.style.patch(hit))
+            } else {
+                Span::styled(piece, span.style)
+            });
         }
     }
     line.spans = out;
@@ -435,6 +517,23 @@ fn next_prompt(prompts: &[usize], top: usize) -> Option<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn y_copies_the_code_block_at_or_nearest_the_anchor() {
+        use crate::tui::app::LineClickHit::{CopyText, ToggleThinking};
+        let hits = vec![
+            None,
+            Some(CopyText("first".into())),
+            Some(CopyText("first".into())),
+            None,
+            Some(ToggleThinking),
+            None,
+            Some(CopyText("second".into())),
+        ];
+        assert_eq!(nearest_copy(&hits, 2).as_deref(), Some("first"));
+        assert_eq!(nearest_copy(&hits, 5).as_deref(), Some("second"));
+        assert_eq!(nearest_copy(&hits[..1], 0), None);
+    }
 
     #[test]
     fn brackets_jump_between_prompts() {
@@ -494,8 +593,34 @@ mod tests {
         ];
         assert_eq!(match_rows(&lines, "parser"), vec![1, 2]);
         let mut l: Line<'static> = Line::from(vec![Span::raw("> "), Span::raw("Fix the Parser")]);
-        highlight(&mut l, "parser");
+        highlight(&mut l, "parser", false);
         let parts: Vec<&str> = l.spans.iter().map(|s| s.content.as_ref()).collect();
         assert_eq!(parts, vec!["> ", "Fix the ", "Parser"]);
+    }
+
+    #[test]
+    fn a_match_split_across_spans_is_marked_whole() {
+        // Markdown draws `**pars**er` as two spans; a phrase can cover several.
+        let mut l: Line<'static> = Line::from(vec![
+            Span::raw("the "),
+            Span::styled("Pars", Style::default().add_modifier(Modifier::BOLD)),
+            Span::raw("er fix"),
+        ]);
+        highlight(&mut l, "parser fix", true);
+        let marked: String = l
+            .spans
+            .iter()
+            .filter(|s| s.style.bg == Some(theme::accent()))
+            .map(|s| s.content.as_ref())
+            .collect();
+        assert_eq!(marked, "Parser fix");
+        // The bold stays on its piece.
+        assert!(
+            l.spans
+                .iter()
+                .any(|s| s.content == "Pars" && s.style.add_modifier.contains(Modifier::BOLD))
+        );
+        let text: String = l.spans.iter().map(|s| s.content.as_ref()).collect();
+        assert_eq!(text, "the Parser fix");
     }
 }

@@ -259,4 +259,5 @@ mouse_capture     = true
 code_line_numbers = true
 scroll_speed      = 3
 hide_tips         = false
+prompt_suggestions = true     # after a turn, a cheap model guesses your next message (dimmed; Tab takes it)
 ```

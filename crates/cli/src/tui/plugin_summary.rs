@@ -68,3 +68,39 @@ pub fn contributions(plugin: &Plugin) -> String {
         parts.join(" · ")
     }
 }
+
+/// What a plugin will run on this machine: its hook commands and MCP
+/// server commands (shown before it is trusted with a session).
+pub fn what_it_runs(plugin: &Plugin) -> Vec<String> {
+    let mut out = Vec::new();
+    let h = plugin.hooks();
+    for (event, hooks) in [
+        ("session start", &h.session_start),
+        ("session end", &h.session_end),
+        ("before a tool", &h.pre_tool_use),
+        ("after a tool", &h.post_tool_use),
+        ("after a failed tool", &h.post_tool_failure),
+        ("on an approval", &h.approval_requested),
+        ("sub-agent start", &h.subagent_start),
+        ("sub-agent stop", &h.subagent_stop),
+        ("before each prompt", &h.user_prompt_submit),
+        ("after each turn", &h.stop),
+        ("before compaction", &h.pre_compact),
+    ] {
+        for hook in hooks {
+            out.push(format!("hook ({event}): {}", hook.command));
+        }
+    }
+    for s in plugin.mcp_servers() {
+        match s.url.as_deref().filter(|u| !u.trim().is_empty()) {
+            Some(url) => out.push(format!("MCP server {}: {url}", s.name)),
+            None => out.push(format!(
+                "MCP server {}: {} {}",
+                s.name,
+                s.command,
+                s.args.join(" ")
+            )),
+        }
+    }
+    out
+}

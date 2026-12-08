@@ -682,6 +682,55 @@ impl Repl {
                     }
                 }
             }
+            "/insights" => {
+                let this_session = matches!(rest.trim(), "session" | "this");
+                let dir = self
+                    .runtime
+                    .workspace_root()
+                    .join(&self.runtime.config().session.history_dir);
+                let sid = self.runtime.session_id().to_string();
+                let insights = tokio::task::spawn_blocking(move || {
+                    dcode_ai_runtime::insights::Insights::from_dir(
+                        &dir,
+                        this_session.then_some(sid.as_str()),
+                    )
+                })
+                .await
+                .unwrap_or_default();
+                let scope = if this_session {
+                    "This session"
+                } else {
+                    "This workspace"
+                };
+                let mut lines = insights.lines(scope);
+                if !this_session {
+                    // Cost by model and cache hits, from the usage log.
+                    let history = dcode_ai_runtime::usage_log::log_path()
+                        .map(|p| dcode_ai_runtime::usage_log::load(&p))
+                        .unwrap_or_default();
+                    lines.push(String::new());
+                    lines.extend(dcode_ai_runtime::usage_log::cost_lines(
+                        &history,
+                        jiff::ZonedDateTime::now().date(),
+                        30,
+                    ));
+                }
+                lines.push(String::new());
+                lines.push(if this_session {
+                    "/insights: the whole workspace".into()
+                } else {
+                    "/insights session: only this one".into()
+                });
+                if let ReplOutput::Tui(st) = &out {
+                    if let Ok(mut g) = st.lock() {
+                        g.open_info_modal("insights", lines);
+                    }
+                } else {
+                    for l in &lines {
+                        out.println(l);
+                    }
+                }
+            }
             "/doctor" => {
                 self.doctor(&out).await;
             }

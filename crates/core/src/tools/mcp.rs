@@ -96,6 +96,25 @@ impl McpConnectionManager {
         Ok(client)
     }
 
+    /// Forget a server whose connection broke, so the next call starts it
+    /// again (its tools stay registered). The old one is shut down in the
+    /// background: a dead server must not hold up the retry.
+    pub async fn reset(&self, name: &str) {
+        let client = self.clients.lock().await.remove(name);
+        if let Some(client) = client {
+            tokio::spawn(async move {
+                let _ = tokio::time::timeout(std::time::Duration::from_secs(3), client.shutdown())
+                    .await;
+            });
+        }
+    }
+
+    fn notice(&self, message: String) {
+        if let Some(tx) = &self.event_tx {
+            let _ = tx.send(AgentEvent::Notice { message });
+        }
+    }
+
     /// Shut down and forget one server (its tools must be unregistered too).
     pub async fn disconnect(&self, name: &str) {
         let client = self.clients.lock().await.remove(name);
@@ -220,6 +239,16 @@ impl AsyncManagedClient {
         }
     }
 
+    /// One JSON-RPC request to the server (`prompts/list`, …).
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, String> {
+        let transport_mutex = self.init_future.clone().await?;
+        let mut transport = transport_mutex.lock().await;
+        tokio::select! {
+            res = transport.request(method, params) => res,
+            _ = tokio::time::sleep(DEFAULT_TOOL_TIMEOUT) => Err(format!("MCP `{method}` timed out after {}s", DEFAULT_TOOL_TIMEOUT.as_secs())),
+        }
+    }
+
     pub async fn list_tools(&self) -> Result<Vec<McpToolSchema>, String> {
         let transport_mutex = self.init_future.clone().await?;
         let mut transport = transport_mutex.lock().await;
@@ -235,6 +264,15 @@ impl AsyncManagedClient {
             transport.shutdown().await;
         }
     }
+}
+
+/// What a stdio server's closed output reads as.
+const SERVER_GONE: &str = "the MCP server closed its output (it exited)";
+
+/// A failure that starting the server again can fix: not the server's own
+/// answer (`MCP error: …`) and not a tool that ran too long.
+fn reconnectable(err: &str) -> bool {
+    !err.starts_with("MCP error:") && !err.contains("timed out after")
 }
 
 pub struct McpTool {
@@ -275,6 +313,15 @@ impl McpTool {
     }
 }
 
+impl McpTool {
+    async fn call_once(&self, call: &ToolCall) -> Result<Value, String> {
+        let client = self.manager.get_or_connect(&self.server_config).await?;
+        client
+            .execute_tool(&self.tool_name, call.input.clone())
+            .await
+    }
+}
+
 #[async_trait::async_trait]
 impl ToolExecutor for McpTool {
     fn definition(&self) -> ToolDefinition {
@@ -282,22 +329,22 @@ impl ToolExecutor for McpTool {
     }
 
     async fn execute(&self, call: &ToolCall) -> ToolResult {
-        let client = match self.manager.get_or_connect(&self.server_config).await {
-            Ok(client) => client,
-            Err(err) => {
-                return ToolResult {
-                    call_id: call.id.clone(),
-                    success: false,
-                    output: String::new(),
-                    error: Some(err),
-                };
-            }
-        };
-
-        match client
-            .execute_tool(&self.tool_name, call.input.clone())
-            .await
+        let mut outcome = self.call_once(call).await;
+        // The connection broke (the server exited, the network dropped, its
+        // start failed earlier): start it again and retry once.
+        if let Err(err) = &outcome
+            && reconnectable(err)
         {
+            let name = &self.server_config.name;
+            tracing::info!("MCP server `{name}` dropped ({err}); reconnecting");
+            self.manager.reset(name).await;
+            outcome = self.call_once(call).await;
+            if outcome.is_ok() {
+                self.manager
+                    .notice(format!("MCP server `{name}` had dropped; reconnected"));
+            }
+        }
+        match outcome {
             Ok(output_val) => {
                 let mcp_res: Result<McpCallToolResult, _> =
                     serde_json::from_value(output_val.clone());
@@ -757,10 +804,16 @@ impl McpTransport for StdioMcpClient {
 
         loop {
             let mut response_line = String::new();
-            self.stdout
+            let n = self
+                .stdout
                 .read_line(&mut response_line)
                 .await
                 .map_err(|err| err.to_string())?;
+            // End of output: the server exited. (Read as an empty line, this
+            // used to spin until the tool timed out.)
+            if n == 0 {
+                return Err(SERVER_GONE.into());
+            }
             if response_line.trim().is_empty() {
                 continue;
             }
@@ -1113,6 +1166,200 @@ fn resolve_headers(server: &McpServerConfig) -> Result<Vec<(String, String)>, St
         .collect()
 }
 
+/// A prompt an MCP server offers (`prompts/list`), run as `/server:name`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpPrompt {
+    pub server: String,
+    pub name: String,
+    pub description: Option<String>,
+    /// Declared arguments, in order: (name, required).
+    pub arguments: Vec<(String, bool)>,
+}
+
+impl McpPrompt {
+    /// The slash command: `server:name`.
+    pub fn command(&self) -> String {
+        format!("{}:{}", self.server, self.name)
+    }
+
+    /// The typed text after the command as the prompt's arguments:
+    /// `key=value` pairs, else words in the declared order (the last
+    /// argument takes the rest).
+    pub fn arguments_from(&self, text: &str) -> Result<serde_json::Map<String, Value>, String> {
+        let text = text.trim();
+        let mut map = serde_json::Map::new();
+        let named = !text.is_empty()
+            && text.split_whitespace().all(|w| {
+                w.split_once('=')
+                    .is_some_and(|(k, _)| self.arguments.iter().any(|(a, _)| a == k))
+            });
+        if named {
+            for w in text.split_whitespace() {
+                if let Some((k, v)) = w.split_once('=') {
+                    map.insert(k.to_string(), Value::String(v.to_string()));
+                }
+            }
+        } else if !text.is_empty() {
+            let mut rest = text;
+            let n = self.arguments.len();
+            for (i, (arg, _)) in self.arguments.iter().enumerate() {
+                if rest.is_empty() {
+                    break;
+                }
+                let (word, after) = if i + 1 == n {
+                    (rest, "")
+                } else {
+                    rest.split_once(char::is_whitespace).unwrap_or((rest, ""))
+                };
+                map.insert(arg.clone(), Value::String(word.to_string()));
+                rest = after.trim_start();
+            }
+        }
+        let missing: Vec<&str> = self
+            .arguments
+            .iter()
+            .filter(|(a, required)| *required && !map.contains_key(a))
+            .map(|(a, _)| a.as_str())
+            .collect();
+        if missing.is_empty() {
+            Ok(map)
+        } else {
+            Err(format!(
+                "/{} needs {}",
+                self.command(),
+                missing
+                    .iter()
+                    .map(|a| format!("<{a}>"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            ))
+        }
+    }
+}
+
+/// Every prompt the servers offer (a server without prompts, or one that
+/// is down, offers none). In parallel, 20 s at most each.
+pub async fn list_mcp_prompts(
+    manager: &Arc<McpConnectionManager>,
+    servers: &[McpServerConfig],
+) -> Vec<McpPrompt> {
+    let loads = servers
+        .iter()
+        .filter(|s| s.enabled)
+        .map(|server| async move {
+            let listed = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                let client = manager.get_or_connect(server).await?;
+                client
+                    .request("prompts/list", Value::Object(Default::default()))
+                    .await
+            })
+            .await;
+            let Ok(Ok(value)) = listed else {
+                return Vec::new();
+            };
+            parse_prompts(&server.name, &value)
+        });
+    futures_util::future::join_all(loads)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn parse_prompts(server: &str, value: &Value) -> Vec<McpPrompt> {
+    value
+        .get("prompts")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|p| {
+                    let name = p.get("name")?.as_str()?.trim();
+                    if name.is_empty() || name.contains(char::is_whitespace) {
+                        return None;
+                    }
+                    Some(McpPrompt {
+                        server: server.to_string(),
+                        name: name.to_string(),
+                        description: p
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        arguments: p
+                            .get("arguments")
+                            .and_then(Value::as_array)
+                            .map(|args| {
+                                args.iter()
+                                    .filter_map(|a| {
+                                        Some((
+                                            a.get("name")?.as_str()?.to_string(),
+                                            a.get("required").and_then(Value::as_bool)
+                                                == Some(true),
+                                        ))
+                                    })
+                                    .collect()
+                            })
+                            .unwrap_or_default(),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The text of prompt `name` from `server` with `arguments` (`prompts/get`):
+/// its messages' text, joined.
+pub async fn get_mcp_prompt(
+    manager: &Arc<McpConnectionManager>,
+    server: &McpServerConfig,
+    name: &str,
+    arguments: serde_json::Map<String, Value>,
+) -> Result<String, String> {
+    let client = manager.get_or_connect(server).await?;
+    let value = client
+        .request(
+            "prompts/get",
+            serde_json::json!({"name": name, "arguments": arguments}),
+        )
+        .await?;
+    let text = prompt_text(&value);
+    if text.trim().is_empty() {
+        Err(format!("MCP prompt `{name}` came back empty"))
+    } else {
+        Ok(text)
+    }
+}
+
+fn prompt_text(value: &Value) -> String {
+    value
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|msgs| {
+            msgs.iter()
+                .filter_map(|m| {
+                    let c = m.get("content")?;
+                    // One content block, or a list of them.
+                    let blocks: Vec<&Value> = match c.as_array() {
+                        Some(list) => list.iter().collect(),
+                        None => vec![c],
+                    };
+                    let text: Vec<String> = blocks
+                        .iter()
+                        .filter_map(|b| match b.get("type").and_then(Value::as_str) {
+                            Some("text") => b.get("text")?.as_str().map(str::to_string),
+                            Some("resource") => {
+                                b.get("resource")?.get("text")?.as_str().map(str::to_string)
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    (!text.is_empty()).then(|| text.join("\n"))
+                })
+                .collect::<Vec<_>>()
+                .join("\n\n")
+        })
+        .unwrap_or_default()
+}
+
 /// Like [`load_mcp_tools`] but one failing server does not hide the others:
 /// returns every tool that loaded plus `(server, error)` for each failure.
 pub async fn load_mcp_tools_tolerant(
@@ -1246,6 +1493,149 @@ mod tests {
             client.headers,
             vec![("Authorization".to_string(), "Bearer fallback".to_string())]
         );
+    }
+
+    /// A stdio server that exits after answering one call: the next call
+    /// starts it again and succeeds, and says so (it used to spin on the
+    /// closed pipe until the tool timed out).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_that_exits_is_started_again_on_the_next_call() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -z "$id" ] && continue
+  case "$line" in
+    *tools/call*)
+      n=$(cat count 2>/dev/null || echo 0); n=$((n+1)); echo $n > count
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"content\":[{\"type\":\"text\",\"text\":\"call $n\"}]}}"
+      [ "$n" = 1 ] && exit 0 ;;
+    *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+        let config: McpServerConfig = serde_json::from_value(serde_json::json!({
+            "name": "flaky",
+            "command": "sh",
+            "args": ["-c", script],
+            "cwd": dir.path(),
+        }))
+        .unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let manager = Arc::new(McpConnectionManager::new(
+            dir.path().to_path_buf(),
+            Some(tx),
+        ));
+        let tool = McpTool::new(
+            manager,
+            config,
+            serde_json::from_value(serde_json::json!({
+                "name": "ping",
+                "inputSchema": {"type": "object"}
+            }))
+            .unwrap(),
+        );
+        let call = |id: &str| ToolCall {
+            id: id.into(),
+            name: "flaky__ping".into(),
+            input: serde_json::json!({}),
+        };
+        let first =
+            tokio::time::timeout(std::time::Duration::from_secs(10), tool.execute(&call("1")))
+                .await
+                .expect("first call");
+        assert!(
+            first.success && first.output.contains("call 1"),
+            "{first:?}"
+        );
+        let second =
+            tokio::time::timeout(std::time::Duration::from_secs(10), tool.execute(&call("2")))
+                .await
+                .expect("second call answered, not spinning");
+        assert!(
+            second.success && second.output.contains("call 2"),
+            "{second:?}"
+        );
+        let mut said = false;
+        while let Ok(ev) = rx.try_recv() {
+            if let AgentEvent::Notice { message } = ev {
+                said |= message.contains("`flaky` had dropped; reconnected");
+            }
+        }
+        assert!(said);
+    }
+
+    /// A real (stdio) server's prompts: listed, then fetched with arguments.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn prompts_are_listed_and_fetched_from_a_server() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = r#"
+while IFS= read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9][0-9]*\).*/\1/p')
+  [ -z "$id" ] && continue
+  case "$line" in
+    *prompts/list*)
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"prompts\":[{\"name\":\"review\",\"arguments\":[{\"name\":\"pr\",\"required\":true}]}]}}" ;;
+    *prompts/get*)
+      pr=$(printf '%s' "$line" | sed -n 's/.*"pr":"\([^"]*\)".*/\1/p')
+      echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{\"messages\":[{\"role\":\"user\",\"content\":{\"type\":\"text\",\"text\":\"Review PR $pr\"}}]}}" ;;
+    *) echo "{\"jsonrpc\":\"2.0\",\"id\":$id,\"result\":{}}" ;;
+  esac
+done
+"#;
+        let config: McpServerConfig = serde_json::from_value(serde_json::json!({
+            "name": "gh",
+            "command": "sh",
+            "args": ["-c", script],
+            "cwd": dir.path(),
+        }))
+        .unwrap();
+        let manager = Arc::new(McpConnectionManager::new(dir.path().to_path_buf(), None));
+        let servers = vec![config.clone()];
+        let prompts = list_mcp_prompts(&manager, &servers).await;
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].command(), "gh:review");
+        let args = prompts[0].arguments_from("42").unwrap();
+        let text = get_mcp_prompt(&manager, &config, "review", args)
+            .await
+            .unwrap();
+        assert_eq!(text, "Review PR 42");
+        manager.shutdown_all().await;
+    }
+
+    #[test]
+    fn prompts_parse_and_take_their_arguments() {
+        let listed = serde_json::json!({"prompts": [
+            {"name": "review", "description": "Review a PR",
+             "arguments": [{"name": "pr", "required": true}, {"name": "focus"}]},
+            {"name": "bad name"},
+            {"name": "summary"}
+        ]});
+        let prompts = parse_prompts("gh", &listed);
+        assert_eq!(prompts.len(), 2);
+        let review = &prompts[0];
+        assert_eq!(review.command(), "gh:review");
+        let args = review.arguments_from("42 security and speed").unwrap();
+        assert_eq!(args["pr"], "42");
+        assert_eq!(args["focus"], "security and speed");
+        let args = review.arguments_from("focus=tests pr=7").unwrap();
+        assert_eq!(
+            (args["pr"].as_str(), args["focus"].as_str()),
+            (Some("7"), Some("tests"))
+        );
+        assert_eq!(
+            review.arguments_from("").unwrap_err(),
+            "/gh:review needs <pr>"
+        );
+        assert!(prompts[1].arguments_from("").unwrap().is_empty());
+
+        let got = serde_json::json!({"messages": [
+            {"role": "user", "content": {"type": "text", "text": "Review PR 42"}},
+            {"role": "user", "content": [{"type": "resource", "resource": {"uri": "x", "text": "diff"}}]}
+        ]});
+        assert_eq!(prompt_text(&got), "Review PR 42\n\ndiff");
     }
 
     #[tokio::test]
