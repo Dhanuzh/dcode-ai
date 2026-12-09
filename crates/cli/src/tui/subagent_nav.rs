@@ -13,7 +13,12 @@ const VIEW_TEXT_CHARS: usize = 4_000;
 const VIEW_ARGS_CHARS: usize = 120;
 
 /// The view's lines: header, conversation, then the live activity log.
-pub fn view_lines(row: Option<&SubagentRow>, id: &str, messages: &[Message]) -> Vec<String> {
+pub fn view_lines(
+    row: Option<&SubagentRow>,
+    id: &str,
+    messages: &[Message],
+    changes: &[String],
+) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(r) = row {
         out.push(format!("Task: {}", r.task.lines().next().unwrap_or("")));
@@ -35,8 +40,17 @@ pub fn view_lines(row: Option<&SubagentRow>, id: &str, messages: &[Message]) -> 
         }
     }
     out.push(format!("Session: {id}"));
-    out.push("enter/esc close · r in the list switches to it · /back returns".into());
+    out.push(if changes.is_empty() {
+        "esc close · updates live · r in the list switches to it · /back returns".into()
+    } else {
+        "esc close · m merge / keep / discard its changes · updates live".into()
+    });
     out.push(String::new());
+    if !changes.is_empty() {
+        out.push("Changes:".into());
+        out.extend(changes.iter().cloned());
+        out.push(String::new());
+    }
 
     let mut any = false;
     for m in messages {
@@ -88,6 +102,202 @@ fn push_text(out: &mut Vec<String>, lead: &str, text: &str) {
         out.push(format!("{pad}{line}"));
     }
     out.push(String::new());
+}
+
+/// The open view of a sub-agent (Enter in the agents panel): kept fresh
+/// while it is on screen.
+#[derive(Debug, Clone)]
+pub struct SubagentView {
+    pub id: String,
+    /// Its saved session (`<id>.json`), re-read when it changes.
+    pub session_file: std::path::PathBuf,
+    pub messages: Vec<Message>,
+    /// `git diff --stat` + diff of its worktree against its base.
+    pub changes: Vec<String>,
+    /// For `m`: its worktree, base branch and branch summary.
+    pub merge: Option<MergeTarget>,
+    mtime: Option<std::time::SystemTime>,
+    checked: std::time::Instant,
+    /// (activity lines, running, messages) last drawn.
+    drawn: (usize, bool, usize),
+}
+
+#[derive(Debug, Clone)]
+pub struct MergeTarget {
+    pub worktree: std::path::PathBuf,
+    pub base_branch: String,
+    pub task: String,
+    pub files: Vec<String>,
+    pub insertions: usize,
+    pub deletions: usize,
+}
+
+/// How often an open view looks for news.
+const VIEW_REFRESH: std::time::Duration = std::time::Duration::from_secs(1);
+/// Most diff lines shown in the view.
+const VIEW_DIFF_LINES: usize = 600;
+
+impl SubagentView {
+    pub fn new(
+        id: String,
+        session_file: std::path::PathBuf,
+        messages: Vec<Message>,
+        changes: Vec<String>,
+        merge: Option<MergeTarget>,
+    ) -> Self {
+        let mtime = std::fs::metadata(&session_file)
+            .and_then(|m| m.modified())
+            .ok();
+        Self {
+            id,
+            session_file,
+            messages,
+            changes,
+            merge,
+            mtime,
+            checked: std::time::Instant::now(),
+            drawn: (usize::MAX, false, usize::MAX),
+        }
+    }
+}
+
+/// Show `view` in the info modal.
+pub fn open_view(g: &mut TuiSessionState, view: SubagentView) {
+    let row = g.subagents.iter().find(|r| r.id == view.id).cloned();
+    let title = match &row {
+        Some(r) => format!(
+            "sub-agent · {}",
+            truncate_chars(r.task.lines().next().unwrap_or(""), 50)
+        ),
+        None => format!("sub-agent {}", view.id),
+    };
+    g.open_info_modal(title, Vec::new());
+    g.subagent_view = Some(view);
+    refresh_view(g, true);
+}
+
+/// Each frame: an open view picks up new activity, and every second its
+/// saved conversation if the file changed. Closed: forgotten.
+pub fn tick_view(g: &mut TuiSessionState) {
+    if !g.info_modal_open {
+        g.subagent_view = None;
+        return;
+    }
+    refresh_view(g, false);
+}
+
+fn refresh_view(g: &mut TuiSessionState, force: bool) {
+    let Some(view) = g.subagent_view.as_mut() else {
+        return;
+    };
+    if force || view.checked.elapsed() >= VIEW_REFRESH {
+        view.checked = std::time::Instant::now();
+        let mtime = std::fs::metadata(&view.session_file)
+            .and_then(|m| m.modified())
+            .ok();
+        if mtime.is_some() && mtime != view.mtime {
+            view.mtime = mtime;
+            if let Some(state) = std::fs::read_to_string(&view.session_file)
+                .ok()
+                .and_then(|t| {
+                    serde_json::from_str::<dcode_ai_common::session::SessionState>(&t).ok()
+                })
+            {
+                view.messages = state.messages;
+            }
+        }
+    }
+    let row = g.subagents.iter().find(|r| r.id == view.id).cloned();
+    let sig = (
+        row.as_ref().map_or(0, |r| r.log.len()),
+        row.as_ref().is_some_and(|r| r.running),
+        view.messages.len(),
+    );
+    if !force && sig == view.drawn {
+        return;
+    }
+    view.drawn = sig;
+    let lines = view_lines(row.as_ref(), &view.id, &view.messages, &view.changes);
+    g.info_modal_lines = lines;
+    g.touch_transcript();
+}
+
+/// `m` in the view: the sub-agent's merge / keep / discard prompt.
+pub fn merge_prompt(g: &mut TuiSessionState) -> bool {
+    let Some(view) = g.subagent_view.clone() else {
+        return false;
+    };
+    let Some(m) = view.merge else {
+        return false;
+    };
+    g.close_info_modal();
+    g.subagent_view = None;
+    g.close_subagent_modal();
+    g.choice_prompts
+        .push_back(crate::tui::choice::ChoicePrompt::subagent_changes(
+            view.id.clone(),
+            m.task,
+            format!("dcode-ai/{}", view.id),
+            m.base_branch,
+            m.worktree,
+            &m.files,
+            m.insertions,
+            m.deletions,
+        ));
+    true
+}
+
+/// A worktree's changes against `base` (committed and not), for the view:
+/// the stat, then the diff, capped. Also the merge summary.
+pub fn worktree_changes(
+    worktree: &std::path::Path,
+    base: &str,
+    task: &str,
+) -> (Vec<String>, Option<MergeTarget>) {
+    let git = |args: &[&str]| {
+        std::process::Command::new("git")
+            .args(args)
+            .current_dir(worktree)
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .unwrap_or_default()
+    };
+    let stat = git(&["diff", "--stat", base]);
+    if stat.trim().is_empty() {
+        return (Vec::new(), None);
+    }
+    let mut lines: Vec<String> = stat.lines().map(|l| format!("  {l}")).collect();
+    lines.push(String::new());
+    let diff = git(&["diff", base]);
+    let total = diff.lines().count();
+    lines.extend(diff.lines().take(VIEW_DIFF_LINES).map(str::to_string));
+    if total > VIEW_DIFF_LINES {
+        lines.push(format!("… {} more diff lines", total - VIEW_DIFF_LINES));
+    }
+    let files: Vec<String> = git(&["diff", "--name-status", base])
+        .lines()
+        .filter_map(|l| {
+            let (status, path) = l.split_once('\t')?;
+            Some(format!("{} {path}", status.chars().next().unwrap_or('M')))
+        })
+        .collect();
+    let (mut insertions, mut deletions) = (0, 0);
+    for l in git(&["diff", "--numstat", base]).lines() {
+        let mut p = l.split('\t');
+        insertions += p.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+        deletions += p.next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
+    }
+    let merge = MergeTarget {
+        worktree: worktree.to_path_buf(),
+        base_branch: base.to_string(),
+        task: task.to_string(),
+        files,
+        insertions,
+        deletions,
+    };
+    (lines, Some(merge))
 }
 
 /// A sub-agent's final report: what its registry record holds once it
@@ -280,7 +490,7 @@ mod tests {
             Message::tool("t1", "fn main() {}"),
             Message::assistant("All good."),
         ];
-        let t = view_lines(Some(&row), "c1", &msgs).join("\n");
+        let t = view_lines(Some(&row), "c1", &msgs, &[]).join("\n");
         assert!(t.contains("Task: audit the UI"), "{t}");
         assert!(t.contains("Status: running"), "{t}");
         assert!(t.contains("Branch: dcode-ai/c1"), "{t}");
@@ -297,8 +507,91 @@ mod tests {
 
     #[test]
     fn view_of_an_unsaved_agent_says_so() {
-        let t = view_lines(None, "c2", &[]).join("\n");
+        let t = view_lines(None, "c2", &[], &[]).join("\n");
         assert!(t.contains("nothing saved yet"), "{t}");
+    }
+
+    #[test]
+    fn view_refreshes_on_new_activity_and_saved_messages() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("c1.json");
+        let mut g = state();
+        g.subagents.push(SubagentRow {
+            id: "c1".into(),
+            task: "t".into(),
+            running: true,
+            ..Default::default()
+        });
+        open_view(
+            &mut g,
+            SubagentView::new("c1".into(), file.clone(), Vec::new(), Vec::new(), None),
+        );
+        assert!(g.info_modal_lines.join("\n").contains("nothing saved yet"));
+
+        // New activity shows without reopening.
+        g.subagents[0].log.push("read_file · a.rs".into());
+        tick_view(&mut g);
+        assert!(g.info_modal_lines.join("\n").contains("read_file · a.rs"));
+
+        // The saved conversation is re-read once it changes on disk.
+        let mut state = dcode_ai_common::session::SessionState {
+            meta: serde_json::from_value(serde_json::json!({
+                "id": "c1", "created_at": "2026-12-09T00:00:00Z",
+                "updated_at": "2026-12-09T00:00:00Z", "workspace": "/tmp",
+                "model": "m", "status": "running", "pid": null, "socket_path": null
+            }))
+            .unwrap(),
+            messages: vec![Message::assistant("halfway there")],
+            total_input_tokens: 0,
+            total_output_tokens: 0,
+            estimated_cost_usd: 0.0,
+        };
+        std::fs::write(&file, serde_json::to_string(&state).unwrap()).unwrap();
+        g.subagent_view.as_mut().unwrap().checked -= VIEW_REFRESH;
+        tick_view(&mut g);
+        assert!(g.info_modal_lines.join("\n").contains("⏺ halfway there"));
+        state.messages.clear();
+
+        // Closed: forgotten.
+        g.close_info_modal();
+        tick_view(&mut g);
+        assert!(g.subagent_view.is_none());
+    }
+
+    #[test]
+    fn m_opens_the_merge_prompt_only_with_changes() {
+        let mut g = state();
+        open_view(
+            &mut g,
+            SubagentView::new("c1".into(), "/nope".into(), Vec::new(), Vec::new(), None),
+        );
+        assert!(!merge_prompt(&mut g));
+        let merge = MergeTarget {
+            worktree: "/wt".into(),
+            base_branch: "main".into(),
+            task: "t".into(),
+            files: vec!["M a.rs".into()],
+            insertions: 3,
+            deletions: 1,
+        };
+        open_view(
+            &mut g,
+            SubagentView::new(
+                "c1".into(),
+                "/nope".into(),
+                Vec::new(),
+                vec!["  a.rs | 4 +++-".into()],
+                Some(merge),
+            ),
+        );
+        assert!(
+            g.info_modal_lines
+                .join("\n")
+                .contains("Changes:\n  a.rs | 4 +++-")
+        );
+        assert!(merge_prompt(&mut g));
+        assert!(!g.info_modal_open);
+        assert_eq!(g.choice_prompts.len(), 1);
     }
 
     #[test]

@@ -20,6 +20,11 @@ pub struct PtyManager {
     /// `[permissions] sandbox_allowed_domains`: with the sandbox on,
     /// commands reach the network only through the allowlist proxy.
     allowed_domains: Option<Vec<String>>,
+    /// Credential paths commands may not read (`None`: not protected).
+    deny_read: Option<Vec<std::path::PathBuf>>,
+    /// `sandbox_mode = "read-only"`: the sandbox allows no writes.
+    #[cfg_attr(not(unix), allow(dead_code))]
+    read_only: bool,
     /// The session is rooted at the process's directory, so commands follow
     /// it (`/cd`). A session rooted elsewhere (a sub-agent's worktree) always
     /// runs in its own root.
@@ -59,7 +64,55 @@ impl PtyManager {
             sandbox,
             sandbox_writable_roots,
             allowed_domains: None,
+            deny_read: None,
+            read_only: false,
             follow_process_cwd,
+        }
+    }
+
+    /// Build from `[permissions]`: mode, writable roots, network allowlist,
+    /// credential protection.
+    pub fn from_permissions(
+        workspace_root: impl AsRef<Path>,
+        p: &dcode_ai_common::config::PermissionConfig,
+    ) -> Self {
+        use dcode_ai_common::config::SandboxMode;
+        let mode = p.effective_sandbox();
+        let mut pty = Self::with_sandbox(
+            workspace_root,
+            mode != SandboxMode::Off,
+            crate::sandbox::expand_writable_roots(&p.sandbox_writable_roots),
+        )
+        .with_allowed_domains(p.sandbox_allowed_domains.clone())
+        .with_secret_protection(
+            p.sandbox_protect_secrets
+                .then(|| crate::sandbox::expand_writable_roots(&p.sandbox_deny_read)),
+        );
+        pty.read_only = mode == SandboxMode::ReadOnly;
+        pty
+    }
+
+    /// Are commands confined?
+    pub fn is_sandboxed(&self) -> bool {
+        self.sandbox
+    }
+
+    /// Keep credentials out of sandboxed commands' reach: the usual ones
+    /// plus `extra` (`None`: don't).
+    pub fn with_secret_protection(mut self, extra: Option<Vec<std::path::PathBuf>>) -> Self {
+        self.deny_read = extra;
+        self
+    }
+
+    /// Credential paths for a command run in `root`.
+    fn secrets(&self, root: &Path) -> Vec<std::path::PathBuf> {
+        match &self.deny_read {
+            Some(extra) => dcode_ai_common::secret_paths::existing(
+                dcode_ai_common::config::home_dir().as_deref(),
+                root,
+                extra,
+            ),
+            None => Vec::new(),
         }
     }
 
@@ -83,6 +136,20 @@ impl PtyManager {
         timeout_secs: u64,
         line_tx: Option<tokio::sync::mpsc::Sender<String>>,
     ) -> Result<PtyOutput, PtyError> {
+        self.exec_streaming_with(command, timeout_secs, line_tx, true)
+            .await
+    }
+
+    /// [`Self::exec_streaming`]; `sandboxed = false` runs outside the
+    /// sandbox (an approved retry).
+    pub async fn exec_streaming_with(
+        &self,
+        command: &str,
+        timeout_secs: u64,
+        line_tx: Option<tokio::sync::mpsc::Sender<String>>,
+        sandboxed: bool,
+    ) -> Result<PtyOutput, PtyError> {
+        let sandbox = self.sandbox && sandboxed;
         // The main session follows the process directory (after /cd);
         // sessions rooted elsewhere stay in their root.
         let effective_root = if self.follow_process_cwd {
@@ -94,7 +161,7 @@ impl PtyManager {
         // in `pre_exec` below.
         // A network allowlist: the proxy, and the sandbox keeps commands to it.
         let mut note = None;
-        let proxy_port = match (&self.allowed_domains, self.sandbox) {
+        let proxy_port = match (&self.allowed_domains, sandbox) {
             (Some(domains), true) => match crate::net_proxy::ensure(domains).await {
                 Ok(port) => {
                     static NOTED: std::sync::Once = std::sync::Once::new();
@@ -111,12 +178,19 @@ impl PtyManager {
             },
             _ => None,
         };
-        let mut cmd = if cfg!(target_os = "macos") && self.sandbox {
+        let secrets = if sandbox {
+            self.secrets(&effective_root)
+        } else {
+            Vec::new()
+        };
+        let mut cmd = if cfg!(target_os = "macos") && sandbox {
             crate::sandbox::seatbelt_command(
+                self.read_only,
                 command,
                 &effective_root,
                 &self.writable_roots(),
                 proxy_port,
+                &secrets,
             )
         } else {
             shell_command(command)
@@ -137,14 +211,16 @@ impl PtyManager {
             .kill_on_drop(true);
 
         #[cfg(unix)]
-        if self.sandbox {
-            let ws = effective_root.clone();
-            let extra = self.writable_roots();
+        if sandbox {
+            // Worked out here: no folder walks between fork and exec.
+            let plan = if self.read_only {
+                crate::sandbox::SandboxPlan::read_only(&secrets)
+            } else {
+                crate::sandbox::SandboxPlan::new(&effective_root, &self.writable_roots(), &secrets)
+            };
             // Applied between fork and exec: confines only the child.
             unsafe {
-                cmd.pre_exec(move || {
-                    crate::sandbox::apply_workspace_sandbox(&ws, &extra, proxy_port)
-                });
+                cmd.pre_exec(move || crate::sandbox::apply_plan(&plan, proxy_port));
             }
         }
 

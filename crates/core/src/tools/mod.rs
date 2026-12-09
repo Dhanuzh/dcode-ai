@@ -2,6 +2,7 @@ pub mod apply_patch;
 pub mod ask_question;
 pub mod background_exec;
 pub mod code_intel_tool;
+pub mod context_archive;
 pub mod copy_path;
 pub mod create_directory;
 pub mod delete_path;

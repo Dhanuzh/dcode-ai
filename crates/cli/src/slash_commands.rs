@@ -303,7 +303,9 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/sessions-clean" => "delete empty saved sessions",
         "/init" => "create .dcode.toml + instructions + AGENTS.md",
         "/ide" => "pull editor selection/open files into context",
-        "/import" => "import Claude Code CLAUDE.md (or /import chats)",
+        "/import" => {
+            "bring in Cursor rules, GEMINI.md and Codex / Gemini / Cursor MCP servers: /import shows, /import apply adds · /import chats"
+        }
         "/feedback" => {
             "bug report or feature request (prefilled GitHub issue), rate the last reply good/bad (kept locally), security report; /feedback list"
         }

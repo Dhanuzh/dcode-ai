@@ -912,6 +912,7 @@ impl Repl {
                             command: command_text.clone(),
                             matcher,
                             blocking,
+                            timeout: None,
                             origin: String::new(),
                         };
                         match dcode_ai_common::config::edit_hook(&path, &event, &hook, sub == "add") {

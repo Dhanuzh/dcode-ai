@@ -132,7 +132,31 @@ allow = []          # tool/command patterns auto-approved
 deny  = []          # patterns always blocked
 ask   = []          # patterns that force a prompt
 startup_approve_all = false
+sandbox_mode = "off"            # off | read-only | workspace-write (sandbox_bash = true = workspace-write)
+sandbox_writable_roots = []     # extra writable folders (~ expands)
+# sandbox_allowed_domains = ["github.com"]  # only these hosts (unset: network as is)
+sandbox_protect_secrets = true  # sandboxed commands can't read credentials
+sandbox_deny_read = []          # more paths they can't read
 ```
+
+Prefix rules for shell commands live in `policy.toml` (`[[rules]]`, see
+[usage](usage.md#policy-files)).
+
+## `[telemetry]` — OpenTelemetry export
+
+```toml
+[telemetry]
+otlp_endpoint = "http://localhost:4318"   # or "env" for OTEL_EXPORTER_OTLP_ENDPOINT
+otlp_headers = { authorization = "Bearer …" }   # OTEL_EXPORTER_OTLP_HEADERS adds to them
+include_prompts = false
+```
+
+Each turn is sent (OTLP/HTTP, JSON) as a `dcode-ai.turn` span — one trace
+per session, `gen_ai.*` attributes for model and tokens, cost — plus
+`dcode_ai.tokens` (by type) and `dcode_ai.cost` delta metrics. Only the
+folder name, model, ids, tokens and cost leave the machine; the first 200
+characters of the prompt (secrets masked) only with `include_prompts`. A
+collector that is down never slows a turn. Off without an endpoint.
 
 ## `[session]` — persistence & loop limits
 
@@ -200,7 +224,8 @@ Each is a list of `HookCommand`. Available events (Claude Code's names in
 a plugin's `hooks.json` map onto these):
 `setup`, `session_start`, `instructions_loaded`, `user_prompt_submit`,
 `user_prompt_expansion`, `pre_tool_use`, `post_tool_use`, `post_tool_failure`,
-`post_tool_batch`, `approval_requested`, `permission_denied`, `file_changed`,
+`post_tool_batch`, `permission_request`, `notification`, `approval_requested`,
+`permission_denied`, `file_changed`,
 `subagent_start`, `subagent_stop`, `task_created`, `task_completed`,
 `worktree_create`, `worktree_remove`, `pre_model_switch`, `post_model_switch`,
 `cwd_changed`, `directory_added`, `config_change`, `pre_compact`,
@@ -213,8 +238,13 @@ Each hook gets the event as JSON on stdin, with `session_id` and
 
 ```toml
 [[hooks.pre_tool_use]]
-command = "echo about to run a tool"
+matcher = "Edit|Write"     # regex over the tool name (dcode-ai's or Claude's)
+command = "./scripts/guard.sh"
+timeout = 10               # seconds (default 60)
 ```
+
+Exit 2 blocks; JSON output decides like Claude Code's — see
+[extensibility](extensibility.md#hooks).
 
 ## `[web]` — web search / fetch
 

@@ -299,6 +299,35 @@ pub fn add_server(
     Ok(path)
 }
 
+/// Add `name` to `scope`'s file as the raw `.mcp.json` entry `spec`, unless
+/// a server of that name is already there. Returns whether it was added.
+pub fn add_raw_server_if_new(
+    scope: McpScope,
+    workspace_root: &Path,
+    name: &str,
+    spec: Value,
+) -> Result<bool, String> {
+    let path = scope
+        .path(workspace_root)
+        .ok_or("no home directory for user scope")?;
+    let mut doc = read_doc(&path)?;
+    if !doc.is_object() {
+        doc = json!({});
+    }
+    let root = doc.as_object_mut().expect("object");
+    let servers = root
+        .entry("mcpServers")
+        .or_insert_with(|| json!({}))
+        .as_object_mut()
+        .ok_or("`mcpServers` must be an object")?;
+    if servers.contains_key(name) {
+        return Ok(false);
+    }
+    servers.insert(name.to_string(), spec);
+    write_doc(&path, &doc)?;
+    Ok(true)
+}
+
 /// Remove `name` from `scope`'s file. Returns whether it was there.
 pub fn remove_server(scope: McpScope, workspace_root: &Path, name: &str) -> Result<bool, String> {
     let Some(path) = scope.path(workspace_root) else {

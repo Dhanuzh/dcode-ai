@@ -5,6 +5,13 @@ use super::*;
 
 /// Info modal (read-only scrollable popup).
 pub(super) fn info(key: KeyEvent, g: &mut TuiSessionState) -> KeyFlow {
+    // A sub-agent's view: `m` decides what happens to its changes.
+    if key.code == KeyCode::Char('m')
+        && key.modifiers == KeyModifiers::NONE
+        && crate::tui::subagent_nav::merge_prompt(g)
+    {
+        return KeyFlow::Continue;
+    }
     let mapped = match (key.code, key.modifiers) {
         (KeyCode::Esc, _) | (KeyCode::Enter, _) | (KeyCode::Char('q'), KeyModifiers::NONE) => {
             Some(InfoModalKey::Close)

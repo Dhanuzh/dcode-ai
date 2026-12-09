@@ -206,6 +206,13 @@ fn system_checks(
         }
     }
     let sessions = workspace.join(&config.session.history_dir);
+    let leaked = dcode_ai_runtime::secret_scrub::scrub_dir(&sessions, false).dirty;
+    if leaked > 0 {
+        out.push(problem(
+            format!("{leaked} saved session file(s) still hold a token or key"),
+            Some(("redact them".into(), DoctorFix::ScrubSecrets)),
+        ));
+    }
     let size = dir_size(&sessions);
     const BIG: u64 = 500 * 1024 * 1024;
     if size > BIG {
@@ -340,6 +347,24 @@ impl Repl {
                     if let Ok(mut g) = st.lock() {
                         g.mcp_server_statuses.remove(&name);
                         g.push_block(DisplayBlock::System(msg));
+                        g.touch_transcript();
+                    }
+                }
+                DoctorFix::ScrubSecrets => {
+                    let dir = self
+                        .runtime
+                        .workspace_root()
+                        .join(&self.runtime.config().session.history_dir);
+                    let r = tokio::task::spawn_blocking(move || {
+                        dcode_ai_runtime::secret_scrub::scrub_dir(&dir, true)
+                    })
+                    .await
+                    .unwrap_or_default();
+                    if let Ok(mut g) = st.lock() {
+                        g.push_block(DisplayBlock::System(format!(
+                            "[doctor] redacted secrets in {} session file(s) (open sessions skipped)",
+                            r.dirty
+                        )));
                         g.touch_transcript();
                     }
                 }

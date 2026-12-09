@@ -101,6 +101,12 @@ pub struct Supervisor {
     /// Tools that became available late (behind `tool_search`), to mention
     /// with the next prompt.
     late_tools_note: Option<String>,
+    /// Where `context_archive` reads compacted history.
+    archive_dir: dcode_ai_core::tools::context_archive::ArchiveDir,
+    /// A Stop hook blocked the end of the last turn: why (one more turn).
+    stop_hook_block: Option<String>,
+    /// Inside a turn a Stop hook asked for (`stop_hook_active`).
+    stop_hook_active: bool,
     /// The last turn's prompt-cache hit rate (%), to spot a cache break.
     last_cache_hit: Option<u8>,
     /// Background sub-agents, so the user can stop one from the TUI.
@@ -324,14 +330,10 @@ impl Supervisor {
             mcp_wait_until = Some(tokio::time::Instant::now() + MCP_STARTUP_WAIT);
         }
 
-        let pty = Arc::new(
-            PtyManager::with_sandbox(
-                &workspace_root,
-                config.permissions.sandbox_bash,
-                crate::sandbox::expand_writable_roots(&config.permissions.sandbox_writable_roots),
-            )
-            .with_allowed_domains(config.permissions.sandbox_allowed_domains.clone()),
-        );
+        let pty = Arc::new(PtyManager::from_permissions(
+            &workspace_root,
+            &config.permissions,
+        ));
         // RuntimeBashTool is registered after event_tx is created (below)
         // so it can stream ToolOutputDelta events.
 
@@ -339,6 +341,13 @@ impl Supervisor {
         if !cfg.safe_mode {
             tools.register(Box::new(crate::goal::UpdateGoalTool::new(goal.clone())));
         }
+        // Compacted history, searchable (its folder is set once the
+        // session id is known: `attach_checkpoints`).
+        let archive_dir: dcode_ai_core::tools::context_archive::ArchiveDir =
+            Arc::new(std::sync::Mutex::new(None));
+        tools.register(Box::new(
+            dcode_ai_core::tools::context_archive::ContextArchiveTool::new(archive_dir.clone()),
+        ));
         // The project's task board (`/board`).
         tools.register(Box::new(crate::board_tool::BoardViewTool::new(
             workspace_root.clone(),
@@ -561,7 +570,8 @@ impl Supervisor {
 
         let created_at = Timestamp::now();
         let hook_runner = {
-            let runner = HookRunner::new(config.hooks.clone());
+            let runner =
+                HookRunner::new(config.hooks.clone()).with_project_dir(workspace_root.clone());
             runner.has_any().then_some(runner)
         };
         let mut agent = AgentLoop::new(
@@ -678,6 +688,9 @@ impl Supervisor {
             cost_budget,
             window_override: None,
             late_tools_note: None,
+            archive_dir,
+            stop_hook_block: None,
+            stop_hook_active: false,
             last_cache_hit: None,
             background_agents: background_agents.clone(),
             warms_this_idle: 0,
@@ -685,8 +698,15 @@ impl Supervisor {
             keep_warm_unsupported: false,
         };
         sup.attach_checkpoints();
-        sup.run_session_hook(HookEventKind::SessionStart, json!(sup.snapshot()))
-            .await;
+        if let Some(hooks) = sup.hooks.clone() {
+            let out = hooks
+                .run_outcome(HookEventKind::SessionStart, None, &json!(sup.snapshot()))
+                .await;
+            // Claude Code: a SessionStart hook's output is context.
+            if let Some(ctx) = out.context_text() {
+                sup.add_turn_note(format!("SessionStart hook context:\n{ctx}"));
+            }
+        }
         let files: Vec<String> = ["AGENTS.md", "CLAUDE.md", "CLAUDE.local.md"]
             .iter()
             .filter(|n| sup.workspace_root.join(n).is_file())
@@ -706,6 +726,9 @@ impl Supervisor {
             .session_store
             .sessions_dir()
             .join(format!("{}.checkpoints", self.session_id));
+        if let Ok(mut d) = self.archive_dir.lock() {
+            *d = Some(dir.clone());
+        }
         self.agent.attach_checkpoints(dir);
     }
 
@@ -1079,6 +1102,40 @@ impl Supervisor {
         prompt: &str,
         attachments: &[dcode_ai_common::message::ImageAttachment],
     ) -> Result<String, ProviderError> {
+        let mut result = self.run_turn_once(prompt, attachments).await;
+        // A Stop hook that blocks (exit 2 / `decision: "block"`) sends the
+        // agent back to work with its reason — at most 3 times in a row.
+        let mut rounds = 0;
+        while result.is_ok() && rounds < 3 {
+            let Some(reason) = self.stop_hook_block.take() else {
+                break;
+            };
+            rounds += 1;
+            self.stop_hook_active = true;
+            if let Some(tx) = self.agent.event_sender() {
+                let _ = tx
+                    .send(AgentEvent::Notice {
+                        message: format!("Stop hook: keep going — {reason}"),
+                    })
+                    .await;
+            }
+            result = self
+                .run_turn_once(
+                    &format!("A Stop hook did not let you finish yet: {reason}\nContinue."),
+                    &[],
+                )
+                .await;
+        }
+        self.stop_hook_active = false;
+        self.stop_hook_block = None;
+        result
+    }
+
+    async fn run_turn_once(
+        &mut self,
+        prompt: &str,
+        attachments: &[dcode_ai_common::message::ImageAttachment],
+    ) -> Result<String, ProviderError> {
         self.adopt_ready_mcp().await;
         // A new idle stretch starts after this turn.
         self.warms_this_idle = 0;
@@ -1091,24 +1148,38 @@ impl Supervisor {
             }
             None => prompt,
         };
-        if let Some(hooks) = &self.hooks
-            && let Err(reason) = hooks
-                .run(
-                    HookEventKind::UserPromptSubmit,
-                    None,
-                    &json!({ "session_id": self.session_id, "prompt": prompt }),
-                )
-                .await
-        {
-            self.echo_rejected_prompt(prompt).await;
-            return Err(ProviderError::Configuration(format!(
-                "prompt blocked by UserPromptSubmit hook: {reason}"
-            )));
-        }
+        let with_context;
+        let prompt = match self.hooks.clone() {
+            Some(hooks) if hooks.listens(HookEventKind::UserPromptSubmit) => {
+                let out = hooks
+                    .run_outcome(
+                        HookEventKind::UserPromptSubmit,
+                        None,
+                        &json!({ "session_id": self.session_id, "prompt": prompt }),
+                    )
+                    .await;
+                if let Some(reason) = out.denial() {
+                    self.echo_rejected_prompt(prompt).await;
+                    return Err(ProviderError::Configuration(format!(
+                        "prompt blocked by UserPromptSubmit hook: {reason}"
+                    )));
+                }
+                match out.context_text() {
+                    Some(ctx) => {
+                        with_context =
+                            format!("{prompt}\n\n<hook-context>\n{ctx}\n</hook-context>");
+                        with_context.as_str()
+                    }
+                    None => prompt,
+                }
+            }
+            _ => prompt,
+        };
         let tokens_before = self.tokens_processed();
         let before = self.agent.cost_tracker.clone();
         let tools_before = self.tool_list_fingerprint();
         let idle_before = self.agent.idle_for();
+        let started_at = std::time::SystemTime::now();
         let result = self.run_turn_inner(prompt, attachments).await;
         let after = &self.agent.cost_tracker;
         let turn = crate::usage_log::TurnUsage {
@@ -1142,14 +1213,41 @@ impl Supervisor {
         turn.script_calls = calls;
         turn.script_kept_out = inner.saturating_sub(out) / 4;
         crate::usage_log::record(&turn);
+        crate::otlp::export_turn(
+            &self.config.telemetry,
+            crate::otlp::TurnSpan {
+                usage: &turn,
+                provider: match self.config.provider.default {
+                    dcode_ai_common::config::ProviderKind::Anthropic => "anthropic",
+                    dcode_ai_common::config::ProviderKind::Copilot => "github_copilot",
+                    dcode_ai_common::config::ProviderKind::Local => "local",
+                    dcode_ai_common::config::ProviderKind::Google => "vertex_ai",
+                },
+                started: started_at,
+                ended: std::time::SystemTime::now(),
+                ok: result.is_ok(),
+                prompt: self.config.telemetry.include_prompts.then_some(prompt),
+            },
+        );
         self.note_cache_break(&turn, &tools_before, idle_before)
             .await;
         let status = if result.is_ok() { "completed" } else { "error" };
-        self.run_session_hook(
-            HookEventKind::Stop,
-            json!({ "session_id": self.session_id, "status": status }),
-        )
-        .await;
+        if let Some(hooks) = self.hooks.clone() {
+            let out = hooks
+                .run_outcome(
+                    HookEventKind::Stop,
+                    None,
+                    &json!({
+                        "session_id": self.session_id,
+                        "status": status,
+                        "stop_hook_active": self.stop_hook_active,
+                    }),
+                )
+                .await;
+            if result.is_ok() {
+                self.stop_hook_block = out.blocked;
+            }
+        }
         if let Err(e) = &result {
             let text = e.to_string();
             if text.ends_with("run cancelled") {
@@ -2496,7 +2594,8 @@ impl Supervisor {
 
         self.config.mcp.servers = fresh.mcp.servers;
         self.config.hooks = fresh.hooks;
-        let runner = HookRunner::new(self.config.hooks.clone());
+        let runner = HookRunner::new(self.config.hooks.clone())
+            .with_project_dir(self.workspace_root.clone());
         self.hooks = runner.has_any().then_some(runner);
         self.agent.set_hooks(self.hooks.clone());
         self.fire_hook("config_change", json!({ "source": "reload" }))

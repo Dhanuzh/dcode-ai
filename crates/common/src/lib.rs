@@ -2,6 +2,7 @@
 // test edit: second comment line
 pub mod auth;
 pub mod board;
+pub mod command_rules;
 pub mod config;
 pub mod credentials;
 pub mod event;
@@ -18,6 +19,7 @@ pub mod plugins;
 pub mod provider_runtime;
 pub mod redact;
 pub mod scratch;
+pub mod secret_paths;
 pub mod session;
 pub mod shell;
 pub mod swarm;

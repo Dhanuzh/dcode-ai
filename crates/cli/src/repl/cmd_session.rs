@@ -1047,40 +1047,39 @@ then switch).",
             }
             "/import" => {
                 let ws = self.runtime.workspace_root().to_path_buf();
-                let claude_md = ws.join("CLAUDE.md");
-                let agents_md = ws.join("AGENTS.md");
-                const MARKER: &str = "# Imported from CLAUDE.md (Claude Code)";
-                match std::fs::read_to_string(&claude_md) {
-                    Ok(content) => {
-                        let block = format!("{MARKER}\n\n{}", content.trim());
-                        let existing = std::fs::read_to_string(&agents_md).unwrap_or_default();
-                        if existing.contains(MARKER) {
-                            out.println(
-                                "[import] AGENTS.md already has an imported CLAUDE.md section — skipping.",
-                            );
-                        } else {
-                            let merged = if existing.trim().is_empty() {
-                                block
-                            } else {
-                                format!("{}\n\n{block}", existing.trim_end())
-                            };
-                            match std::fs::write(&agents_md, merged) {
-                                Ok(()) => {
-                                    self.runtime.refresh_system_prompt();
-                                    out.println(
-                                        "[import] Imported CLAUDE.md into AGENTS.md and reloaded instructions.",
-                                    );
-                                }
-                                Err(e) => out
-                                    .eprintln(&format!("[import] failed to write AGENTS.md: {e}")),
-                            }
-                        }
+                let home = dcode_ai_common::config::home_dir();
+                let apply = rest.trim().eq_ignore_ascii_case("apply");
+                let plan = {
+                    let ws = ws.clone();
+                    tokio::task::spawn_blocking(move || {
+                        dcode_ai_cli::import::scan(&ws, home.as_deref())
+                    })
+                    .await
+                    .unwrap_or_default()
+                };
+                if plan.is_empty() {
+                    out.println("[import] nothing to import: no Cursor rules, GEMINI.md, or Codex / Gemini / Cursor MCP servers that aren't here already. (AGENTS.md and CLAUDE.md are read as they are; /import chats for old chats.)");
+                    for n in &plan.notes {
+                        out.println(&format!("[import] {n}"));
                     }
-                    Err(_) => {
-                        out.println(
-                            "[import] No CLAUDE.md found in this workspace — nothing to import.",
-                        );
-                        out.println("  (Imports CLAUDE.md → AGENTS.md. For prior chats, use /import chats.)");
+                } else if !apply {
+                    out.println("[import] found:");
+                    for l in plan.lines() {
+                        out.println(&format!("  {l}"));
+                    }
+                    out.println("[import] /import apply adds them (rules to AGENTS.md, servers to .mcp.json / ~/.dcode-ai/mcp.json; nothing already there is changed)");
+                } else {
+                    for l in dcode_ai_cli::import::apply(&plan, &ws) {
+                        out.println(&format!("[import] {l}"));
+                    }
+                    if !plan.rules.is_empty() {
+                        self.runtime.refresh_system_prompt();
+                    }
+                    if !plan.mcp.is_empty() {
+                        match self.runtime.reload_extensions().await {
+                            Ok(msg) => out.println(&format!("[import] {msg}")),
+                            Err(e) => out.eprintln(&format!("[import] reload: {e}")),
+                        }
                     }
                 }
             }

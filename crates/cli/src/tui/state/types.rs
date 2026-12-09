@@ -763,6 +763,10 @@ pub struct TuiSessionState {
     /// First `r` on a risky switch: (agent id, when); a second `r` inside
     /// the window switches.
     pub switch_confirm: Option<(String, Instant)>,
+    /// The sub-agent shown in the info modal (Enter in the agents panel).
+    pub subagent_view: Option<crate::tui::subagent_nav::SubagentView>,
+    /// The next resume is `/back`: don't remember the session left.
+    pub resuming_back: bool,
     /// Transcript search popup (`Ctrl+F`).
     pub transcript_search_open: bool,
     pub transcript_search_query: String,

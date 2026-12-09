@@ -17,7 +17,7 @@ pub struct ToolCall {
 }
 
 /// The result of executing a tool.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ToolResult {
     pub call_id: String,
     pub success: bool,

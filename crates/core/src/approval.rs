@@ -198,6 +198,25 @@ impl ApprovalPolicy {
                 );
             }
         }
+        // `[[rules]]` prefix rules for shell commands.
+        let prefix = matches!(tool_name, "execute_bash" | "run_background")
+            .then(|| {
+                let v = serde_json::from_str::<serde_json::Value>(description).ok()?;
+                let cmd = v.get("command")?.as_str()?.to_string();
+                dcode_ai_common::command_rules::evaluate(&self.config.policy.prefix_rules, &cmd)
+            })
+            .flatten();
+        let because = |r: &dcode_ai_common::command_rules::PrefixRule| {
+            let why = r
+                .reason
+                .as_deref()
+                .map(|w| format!(": {w}"))
+                .unwrap_or_default();
+            format!("rule {} ({}){why}", r.label(), r.origin)
+        };
+        if let Some((dcode_ai_common::command_rules::Decision::Forbid, r)) = prefix {
+            return (PermissionTier::Denied, format!("denied by {}", because(r)));
+        }
         // Ask rules force a prompt, even where the mode would allow.
         for (pattern, origin) in rules(&self.config.ask, &self.config.policy.ask) {
             if hits(&pattern) {
@@ -215,11 +234,48 @@ impl ApprovalPolicy {
                     .map(|p| (p.clone(), "this session".to_string())),
             )
             .find(|(pattern, _)| hits(pattern));
-        let explicitly_allowed = allow_rule.is_some();
+        if let Some((dcode_ai_common::command_rules::Decision::Prompt, r)) = prefix {
+            return (
+                PermissionTier::Ask,
+                format!("asks because of {}", because(r)),
+            );
+        }
+        let prefix_allow = match prefix {
+            Some((dcode_ai_common::command_rules::Decision::Allow, r)) => Some(because(r)),
+            _ => None,
+        };
+        let explicitly_allowed = allow_rule.is_some() || prefix_allow.is_some();
+        // Leaving the sandbox always asks (but in bypass mode).
+        if self.mode() != PermissionMode::BypassPermissions
+            && matches!(tool_name, "execute_bash" | "run_background")
+            && serde_json::from_str::<serde_json::Value>(description)
+                .ok()
+                .and_then(|v| v.get("unsandboxed")?.as_bool())
+                .unwrap_or(false)
+        {
+            return (
+                PermissionTier::Ask,
+                "asks before: it runs outside the sandbox".to_string(),
+            );
+        }
+        // Reading a credentials file (`.env`, `~/.ssh/…`) asks first, in
+        // every mode but bypass, unless a rule allows it.
+        if !explicitly_allowed
+            && self.mode() != PermissionMode::BypassPermissions
+            && reads_secret(tool_name, description)
+        {
+            return (
+                PermissionTier::Ask,
+                "asks before: it reads a credentials file".to_string(),
+            );
+        }
         let tier = self.mode_tier(tool_name, description, explicitly_allowed);
         let why = match (&allow_rule, tier) {
             (Some((pattern, origin)), PermissionTier::Allowed) => {
                 format!("allowed by rule `{pattern}` ({origin})")
+            }
+            (None, PermissionTier::Allowed) if prefix_allow.is_some() => {
+                format!("allowed by {}", prefix_allow.clone().unwrap_or_default())
             }
             _ => {
                 let command = matches!(tool_name, "execute_bash" | "run_background").then(|| {
@@ -278,6 +334,7 @@ impl ApprovalPolicy {
                 | "fetch_url"
                 | "ask_question"
                 | "update_plan"
+                | "context_archive"
                 // Writes only to the app-owned memory store
                 // (.dcode-ai/memory.json), never arbitrary files — same risk
                 // tier as update_plan's plan state.
@@ -654,6 +711,62 @@ pub fn auto_mode_risky(command: &str) -> bool {
         })
 }
 
+/// Does a shell command name a credentials file (`cat .env`,
+/// `~/.ssh/id_rsa`, `$HOME/.aws/credentials`)?
+fn command_names_secret(cmd: &str, home: Option<&std::path::Path>) -> bool {
+    let home_s = home.map(|h| h.display().to_string()).unwrap_or_default();
+    cmd.split(|c: char| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                ';' | '|' | '&' | '<' | '>' | '(' | ')' | '"' | '\'' | '='
+            )
+    })
+    .filter(|t| !t.is_empty() && !t.starts_with('-'))
+    .any(|t| {
+        let t = t.replace("$HOME", &home_s).replace("${HOME}", &home_s);
+        let expanded = match (t.strip_prefix("~/"), home) {
+            (Some(rest), Some(h)) => h.join(rest),
+            _ => std::path::PathBuf::from(&t),
+        };
+        dcode_ai_common::secret_paths::is_secret_path(&expanded, home)
+    })
+}
+
+/// Does this call read a credentials file: a file tool on one, or a shell
+/// command that names one?
+fn reads_secret(tool_name: &str, description: &str) -> bool {
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(description) else {
+        return false;
+    };
+    let home = dcode_ai_common::config::home_dir();
+    if matches!(tool_name, "execute_bash" | "run_background") {
+        return v
+            .get("command")
+            .and_then(|c| c.as_str())
+            .is_some_and(|cmd| command_names_secret(cmd, home.as_deref()));
+    }
+    if !matches!(tool_name, "read_file" | "read_many_files" | "view_image") {
+        return false;
+    }
+    let mut paths: Vec<String> = Vec::new();
+    for key in ["path", "file_path"] {
+        if let Some(p) = v.get(key).and_then(|p| p.as_str()) {
+            paths.push(p.to_string());
+        }
+    }
+    if let Some(list) = v.get("paths").and_then(|p| p.as_array()) {
+        paths.extend(list.iter().filter_map(|p| p.as_str().map(str::to_string)));
+    }
+    paths.iter().any(|p| {
+        let expanded = match (p.strip_prefix("~/"), &home) {
+            (Some(rest), Some(h)) => h.join(rest),
+            _ => std::path::PathBuf::from(p),
+        };
+        dcode_ai_common::secret_paths::is_secret_path(&expanded, home.as_deref())
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -690,6 +803,107 @@ mod tests {
         assert_eq!(
             plan.check("browser", &input("navigate")),
             PermissionTier::Denied
+        );
+    }
+
+    #[test]
+    fn prefix_rules_decide_shell_commands() {
+        #[derive(serde::Deserialize)]
+        struct F {
+            rules: Vec<toml::Value>,
+        }
+        let f: F = toml::from_str(
+            r#"
+[[rules]]
+prefix = "git push"
+decision = "forbid"
+reason = "no pushes"
+[[rules]]
+prefix = "npm publish"
+decision = "prompt"
+[[rules]]
+prefix = "cargo"
+decision = "allow"
+"#,
+        )
+        .unwrap();
+        let mut config = PermissionConfig {
+            mode: PermissionMode::Default,
+            ..PermissionConfig::default()
+        };
+        config.policy.prefix_rules =
+            dcode_ai_common::command_rules::parse(f.rules, "policy.toml").unwrap();
+        let p = ApprovalPolicy::new(config);
+        let sh = |c: &str| serde_json::json!({ "command": c }).to_string();
+        let (tier, why) = p.explain("execute_bash", &sh("git push origin"));
+        assert_eq!(tier, PermissionTier::Denied);
+        assert!(why.contains("no pushes"), "{why}");
+        assert_eq!(
+            p.check("execute_bash", &sh("npm publish")),
+            PermissionTier::Ask
+        );
+        let (tier, why) = p.explain("execute_bash", &sh("cargo build && cargo test"));
+        assert_eq!(tier, PermissionTier::Allowed, "{why}");
+        assert!(why.contains("`cargo`"), "{why}");
+    }
+
+    #[test]
+    fn reading_credentials_asks_first() {
+        let policy = |mode, allow: Vec<String>| {
+            ApprovalPolicy::new(PermissionConfig {
+                mode,
+                allow,
+                ..PermissionConfig::default()
+            })
+        };
+        let read = |p: &str| serde_json::json!({ "path": p }).to_string();
+        let auto = policy(PermissionMode::Auto, vec![]);
+        assert_eq!(auto.check("read_file", &read(".env")), PermissionTier::Ask);
+        assert_eq!(
+            auto.check("read_file", &read("api/.env.local")),
+            PermissionTier::Ask
+        );
+        assert_eq!(
+            auto.check("read_file", &read("~/.ssh/id_rsa")),
+            PermissionTier::Ask
+        );
+        assert_eq!(
+            auto.check("read_file", &read(".env.example")),
+            PermissionTier::Allowed
+        );
+        assert_eq!(
+            auto.check("read_file", &read("src/main.rs")),
+            PermissionTier::Allowed
+        );
+        let allowed = policy(PermissionMode::Auto, vec!["read_file:*.env*".into()]);
+        assert_eq!(
+            allowed.check("read_file", &read(".env")),
+            PermissionTier::Allowed
+        );
+        let bypass = policy(PermissionMode::BypassPermissions, vec![]);
+        assert_eq!(
+            bypass.check("read_file", &read(".env")),
+            PermissionTier::Allowed
+        );
+        let sh = |c: &str| serde_json::json!({ "command": c }).to_string();
+        let out = serde_json::json!({ "command": "cargo test", "unsandboxed": true }).to_string();
+        assert_eq!(auto.check("execute_bash", &out), PermissionTier::Ask);
+        assert_eq!(bypass.check("execute_bash", &out), PermissionTier::Allowed);
+        assert_eq!(
+            auto.check("execute_bash", &sh("cat .env | head")),
+            PermissionTier::Ask
+        );
+        assert_eq!(
+            auto.check("execute_bash", &sh("cp ~/.ssh/id_rsa /tmp/x")),
+            PermissionTier::Ask
+        );
+        assert_eq!(
+            auto.check("execute_bash", &sh("cat .env.example")),
+            PermissionTier::Allowed
+        );
+        assert_eq!(
+            auto.check("execute_bash", &sh("cargo test")),
+            PermissionTier::Allowed
         );
     }
 

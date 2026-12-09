@@ -268,6 +268,10 @@ enum Command {
         /// Shrink every session log (drop streaming pieces), then exit
         #[arg(long)]
         tidy: bool,
+        /// Redact secrets (tokens, keys) still saved in session files, then
+        /// exit
+        #[arg(long)]
+        scrub_secrets: bool,
     },
     /// Resume a saved session (same as `-r <id>`)
     Resume {
@@ -444,6 +448,16 @@ enum Command {
         /// Live-probe each configured provider (network calls; slower)
         #[arg(long)]
         check: bool,
+    },
+    /// Print the JSON Schema of the event stream / IPC frames (event
+    /// envelope, commands, responses)
+    Schema {
+        /// One schema: event-envelope, agent-command or agent-response
+        /// (default: all, as one JSON object)
+        name: Option<String>,
+        /// Write `<name>.schema.json` files into this folder instead
+        #[arg(long, value_name = "DIR")]
+        out: Option<PathBuf>,
     },
     /// Show the merged configuration
     Config {
@@ -704,6 +718,8 @@ fn main() -> ExitCode {
         dcode_ai_core::tools::run_script::child_main();
     }
     dcode_ai_core::tools::run_script::enable_subprocess();
+    // Before any thread starts or a token is read.
+    dcode_ai_cli::hardening::apply();
     // Load .env file from the current directory (if present) so that secrets
     // configured via environment variables are available without requiring
     // users to `source` the file manually.
@@ -1116,7 +1132,17 @@ async fn try_main() -> anyhow::Result<()> {
             all,
             prune,
             tidy,
+            scrub_secrets,
         }) => {
+            if scrub_secrets {
+                let dir = workspace_root.join(&config.session.history_dir);
+                let r = dcode_ai_runtime::secret_scrub::scrub_dir(&dir, true);
+                println!(
+                    "Scrubbed {} of {} session file(s) that held a secret (open sessions skipped).",
+                    r.dirty, r.files
+                );
+                return Ok(());
+            }
             if tidy {
                 let dir = workspace_root.join(&config.session.history_dir);
                 let (mut n, mut before, mut after, mut skipped) = (0, 0u64, 0u64, 0);
@@ -1407,6 +1433,41 @@ async fn try_main() -> anyhow::Result<()> {
         }
         Some(Command::Completion { shell }) => {
             generate_shell_completion(shell);
+        }
+        Some(Command::Schema { name, out }) => {
+            let all = dcode_ai_common::event::schemas();
+            let picked: Vec<_> = match &name {
+                Some(n) => {
+                    let one: Vec<_> = all.into_iter().filter(|(k, _)| k == n).collect();
+                    if one.is_empty() {
+                        anyhow::bail!(
+                            "unknown schema `{n}`: event-envelope, agent-command, agent-response"
+                        );
+                    }
+                    one
+                }
+                None => all,
+            };
+            match out {
+                Some(dir) => {
+                    std::fs::create_dir_all(&dir)?;
+                    for (k, v) in &picked {
+                        let path = dir.join(format!("{k}.schema.json"));
+                        std::fs::write(&path, serde_json::to_string_pretty(v)? + "\n")?;
+                        println!("{}", path.display());
+                    }
+                }
+                None if picked.len() == 1 => {
+                    println!("{}", serde_json::to_string_pretty(&picked[0].1)?);
+                }
+                None => {
+                    let map: serde_json::Map<String, serde_json::Value> = picked
+                        .into_iter()
+                        .map(|(k, v)| (k.to_string(), v))
+                        .collect();
+                    println!("{}", serde_json::to_string_pretty(&map)?);
+                }
+            }
         }
         Some(Command::Index { command }) => match command {
             IndexCmd::Build { json } => {
@@ -2313,6 +2374,7 @@ fn uses_model(command: Option<&Command>) -> bool {
                 | Command::Mcp { .. }
                 | Command::Memory { .. }
                 | Command::Completion { .. }
+                | Command::Schema { .. }
                 | Command::Index { .. }
                 | Command::Worktrees { .. }
                 | Command::Logout { .. }

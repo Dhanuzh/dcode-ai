@@ -266,7 +266,8 @@ pub fn spawn_subagent_consumer(
 
             let handle = tokio::spawn(async move {
                 let hook_runner = {
-                    let runner = HookRunner::new(child_cfg.config.hooks.clone());
+                    let runner = HookRunner::new(child_cfg.config.hooks.clone())
+                        .with_project_dir(child_cfg.workspace_root.clone());
                     runner.has_any().then_some(runner)
                 };
                 if let Some(hooks) = &hook_runner {

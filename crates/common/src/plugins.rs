@@ -214,24 +214,6 @@ pub fn enabled_plugins() -> Vec<Plugin> {
         .unwrap_or_default()
 }
 
-/// Map a Claude Code tool name used in hook matchers to dcode-ai's tool.
-fn tool_name_for_matcher(name: &str) -> &str {
-    match name {
-        "Bash" => "execute_bash",
-        "Edit" | "MultiEdit" => "edit_file",
-        "NotebookEdit" => "notebook_edit",
-        "Write" => "write_file",
-        "Read" => "read_file",
-        "Grep" | "Glob" => "search_code",
-        "LS" => "list_directory",
-        "WebFetch" => "fetch_url",
-        "WebSearch" => "web_search",
-        "Task" => "spawn_subagent",
-        "TodoWrite" => "update_plan",
-        other => other,
-    }
-}
-
 impl Plugin {
     pub fn name(&self) -> &str {
         &self.manifest.name
@@ -344,65 +326,121 @@ impl Plugin {
     /// Hooks from `hooks/hooks.json` (Claude Code format), mapped onto
     /// dcode-ai's hook events. Only `command` hooks are supported.
     pub fn hooks(&self) -> HookConfig {
-        let mut out = HookConfig::default();
         let Some(doc) = self.json_at(&self.manifest.hooks, "hooks/hooks.json") else {
-            return out;
+            return HookConfig::default();
         };
-        let events = doc.get("hooks").unwrap_or(&doc);
-        let Some(events) = events.as_object() else {
-            return out;
+        parse_claude_hooks(&doc, &self.vars(), &format!("plugin:{}", self.name()))
+    }
+}
+
+/// Claude Code hooks (`{"hooks": {"PreToolUse": [{"matcher": "Edit|Write",
+/// "hooks": [{"type": "command", "command": "…", "timeout": 30}]}]}}`) as
+/// dcode-ai hooks. Matchers stay regexes over Claude's or dcode-ai's tool
+/// names; blocking follows Claude's contract (exit 2), not `blocking`.
+pub fn parse_claude_hooks(
+    doc: &Value,
+    vars: &BTreeMap<String, String>,
+    origin: &str,
+) -> HookConfig {
+    let mut out = HookConfig::default();
+    let events = doc.get("hooks").unwrap_or(doc);
+    let Some(events) = events.as_object() else {
+        return out;
+    };
+    for (event, groups) in events {
+        let Some(key) = crate::config::hook_event_key(event) else {
+            continue;
         };
-        let vars = self.vars();
-        let origin = format!("plugin:{}", self.name());
-        for (event, groups) in events {
-            // Every Claude Code event dcode-ai fires (`PostToolUseFailure`
-            // and `PermissionRequest` under dcode-ai's own names).
-            let Some(key) = crate::config::hook_event_key(event) else {
-                continue;
-            };
-            let target = out.for_event_mut(key);
-            let blocking = matches!(event.as_str(), "PreToolUse" | "UserPromptSubmit");
-            for group in groups.as_array().into_iter().flatten() {
-                let matcher = group.get("matcher").and_then(Value::as_str).unwrap_or("");
-                // `Edit|Write` → one hook per alternative (matchers are plain).
-                let matchers: Vec<Option<String>> = if matcher.trim().is_empty() || matcher == "*" {
-                    vec![None]
-                } else {
-                    matcher
-                        .split('|')
-                        .map(|m| Some(tool_name_for_matcher(m.trim()).to_string()))
-                        .collect()
-                };
-                for hook in group
-                    .get("hooks")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten()
+        let target = out.for_event_mut(key);
+        for group in groups.as_array().into_iter().flatten() {
+            let matcher = group
+                .get("matcher")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
+            let matcher = (!matcher.is_empty() && matcher != "*").then(|| matcher.to_string());
+            for hook in group
+                .get("hooks")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                if hook
+                    .get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("command")
+                    != "command"
                 {
-                    if hook
-                        .get("type")
-                        .and_then(Value::as_str)
-                        .unwrap_or("command")
-                        != "command"
-                    {
-                        continue;
-                    }
-                    let Some(cmd) = hook.get("command").and_then(Value::as_str) else {
-                        continue;
-                    };
-                    let command = crate::mcp_json::expand_vars(cmd, &vars);
-                    for m in &matchers {
-                        target.push(HookCommand {
-                            command: command.clone(),
-                            matcher: m.clone(),
-                            blocking,
-                            origin: origin.clone(),
-                        });
-                    }
+                    continue;
                 }
+                let Some(cmd) = hook.get("command").and_then(Value::as_str) else {
+                    continue;
+                };
+                target.push(HookCommand {
+                    command: crate::mcp_json::expand_vars(cmd, vars),
+                    matcher: matcher.clone(),
+                    blocking: false,
+                    timeout: hook.get("timeout").and_then(Value::as_u64),
+                    origin: origin.to_string(),
+                });
             }
         }
-        out
+    }
+    out
+}
+
+/// Hooks from Claude Code's settings files: `~/.claude/settings.json`, and
+/// for a trusted `workspace` its `.claude/settings.json` and
+/// `.claude/settings.local.json`.
+pub fn claude_settings_hooks(home: Option<&Path>, workspace: Option<&Path>) -> HookConfig {
+    let mut files = Vec::new();
+    if let Some(h) = home {
+        files.push(h.join(".claude/settings.json"));
+    }
+    if let Some(w) = workspace {
+        files.push(w.join(".claude/settings.json"));
+        files.push(w.join(".claude/settings.local.json"));
+    }
+    let mut out = HookConfig::default();
+    let mut seen = std::collections::HashSet::new();
+    for f in files {
+        let Ok(canon) = std::fs::canonicalize(&f) else {
+            continue;
+        };
+        if !seen.insert(canon) {
+            continue;
+        }
+        let Some(doc) = std::fs::read_to_string(&f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        else {
+            continue;
+        };
+        let Some(hooks) = doc.get("hooks") else {
+            continue;
+        };
+        let origin = format!("claude:{}", f.display());
+        out.extend(parse_claude_hooks(hooks, &BTreeMap::new(), &origin));
+    }
+    out
+}
+
+/// Claude Code's names for a dcode-ai tool (`edit_file` → `Edit`,
+/// `MultiEdit`), so a Claude matcher like `Edit|Write` matches it.
+pub fn claude_tool_aliases(ours: &str) -> &'static [&'static str] {
+    match ours {
+        "execute_bash" => &["Bash"],
+        "edit_file" => &["Edit", "MultiEdit"],
+        "notebook_edit" => &["NotebookEdit"],
+        "write_file" => &["Write"],
+        "read_file" => &["Read"],
+        "search_code" => &["Grep", "Glob"],
+        "list_directory" => &["LS"],
+        "fetch_url" => &["WebFetch"],
+        "web_search" => &["WebSearch"],
+        "spawn_subagent" => &["Task", "Agent"],
+        "update_plan" => &["TodoWrite"],
+        _ => &[],
     }
 }
 
@@ -459,8 +497,11 @@ mod tests {
             .iter()
             .map(|h| h.matcher.clone().unwrap())
             .collect();
-        assert_eq!(matchers, vec!["edit_file", "write_file"]);
-        assert!(hooks.pre_tool_use[0].blocking);
+        assert_eq!(matchers, vec!["Edit|Write"]);
+        assert!(
+            !hooks.pre_tool_use[0].blocking,
+            "exit 2 blocks, Claude's contract"
+        );
         assert_eq!(hooks.stop[0].command, "echo bye");
     }
 
@@ -486,10 +527,36 @@ mod tests {
         };
         let h = plugin.hooks();
         assert_eq!(h.post_tool_failure[0].command, "a");
-        assert_eq!(h.approval_requested[0].command, "b");
+        assert_eq!(h.for_event("permission_request")[0].command, "b");
         assert_eq!(h.for_event("post_compact")[0].command, "c");
         assert_eq!(h.for_event("interrupt")[0].command, "d");
-        assert_eq!(h.more.len(), 2);
+        assert_eq!(h.more.len(), 3);
+    }
+
+    #[test]
+    fn claude_settings_files_contribute_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home");
+        let ws = dir.path().join("ws");
+        std::fs::create_dir_all(home.join(".claude")).unwrap();
+        std::fs::create_dir_all(ws.join(".claude")).unwrap();
+        std::fs::write(
+            home.join(".claude/settings.json"),
+            r#"{"model":"x","hooks":{"Notification":[{"hooks":[{"type":"command","command":"notify"}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            ws.join(".claude/settings.json"),
+            r#"{"hooks":{"PreToolUse":[{"matcher":"mcp__.*","hooks":[{"type":"command","command":"gate","timeout":5}]}]}}"#,
+        )
+        .unwrap();
+        std::fs::write(ws.join(".claude/settings.local.json"), "not json").unwrap();
+        let h = claude_settings_hooks(Some(&home), Some(&ws));
+        assert_eq!(h.for_event("notification")[0].command, "notify");
+        assert_eq!(h.pre_tool_use[0].matcher.as_deref(), Some("mcp__.*"));
+        assert_eq!(h.pre_tool_use[0].timeout, Some(5));
+        // An untrusted folder adds nothing.
+        assert!(claude_settings_hooks(None, None).pre_tool_use.is_empty());
     }
 
     #[test]

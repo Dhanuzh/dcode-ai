@@ -181,9 +181,35 @@ command = "notify-send dcode-ai done"
 ```
 
 Events: `session_start`, `session_end`, `user_prompt_submit`, `pre_tool_use`,
-`post_tool_use`, `post_tool_failure`, `approval_requested`, `pre_compact`,
-`subagent_start`, `subagent_stop`, `stop`. Plugin `hooks/hooks.json` files map
-onto these.
+`post_tool_use`, `post_tool_failure`, `permission_request`, `notification`,
+`approval_requested`, `pre_compact`, `subagent_start`, `subagent_stop`, `stop`
+and more (see configuration). Plugin `hooks/hooks.json` files and Claude
+Code's `~/.claude/settings.json`, `.claude/settings.json` and
+`.claude/settings.local.json` (`"hooks"`; a folder's only once it is trusted)
+map onto these.
+
+Hooks follow Claude Code's contract, so its hooks work unchanged:
+
+- **Input:** the event JSON on stdin, with Claude's fields too
+  (`hook_event_name`, `tool_name` as Claude names it — `Bash`, `Edit` —,
+  `tool_input`, `tool_response`, `cwd`, `stop_hook_active`). Hooks run in the
+  workspace with `CLAUDE_PROJECT_DIR` and `DCODE_PROJECT_DIR` set.
+- **Matchers** are regexes over the whole tool name, tried on dcode-ai's name
+  and Claude's: `Edit|Write`, `mcp__github__.*`, `Bash`.
+- **Exit 2 blocks** (stderr is the reason): a tool call (PreToolUse), a
+  prompt, the end of a turn (Stop: the agent keeps going, up to 3 times), a
+  permission request. Other non-zero exits are warnings — unless the hook
+  says `blocking = true`, then any failure blocks.
+- **JSON on stdout** (exit 0): `decision: "block"` + `reason`;
+  `continue: false` + `stopReason`; `systemMessage`;
+  `hookSpecificOutput.permissionDecision` `allow` (skips the prompt; a
+  policy deny still wins) / `deny` / `ask` + `permissionDecisionReason`;
+  `hookSpecificOutput.updatedInput` (rewrites the tool input);
+  `hookSpecificOutput.additionalContext` (added for the model on prompt,
+  session-start and after-tool hooks). Plain stdout of a prompt or
+  session-start hook is context too.
+- **`timeout`** per hook in seconds (default 60). Hooks of one event run in
+  parallel.
 
 ## Output styles
 

@@ -1,5 +1,83 @@
 # Changelog
 
+## 1.3.5 — 2026-12-09
+
+### New
+- **Claude Code memory files load like in Claude Code.** `CLAUDE.md` at the
+  project root was never read (only `AGENTS.md`). Now: `~/.claude/CLAUDE.md`,
+  then every folder from the git root down to the workspace (`AGENTS.md`,
+  `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md`), then `/add-dir`
+  folders. Copies are skipped. **`@path` imports** in them (relative, `~/`,
+  5 levels, not in code).
+- **Claude Code hooks work unchanged.**
+  - Hooks in `~/.claude/settings.json` and a trusted folder's
+    `.claude/settings.json` / `.claude/settings.local.json` load.
+  - Matchers are regexes over dcode-ai's or Claude's tool name
+    (`Edit|Write`, `mcp__.*`, `Bash`).
+  - Exit 2 blocks (tool call, prompt, turn end, permission request).
+  - JSON output: `permissionDecision` allow/deny/ask, `updatedInput`,
+    `additionalContext`, `decision: "block"`, `continue: false`,
+    `systemMessage`. A Stop hook that blocks sends the agent back to work
+    (up to 3 times). PreToolUse hooks run before the permission prompt.
+  - Input has Claude's fields (`hook_event_name`, `tool_name`, `tool_input`,
+    `tool_response`, `cwd`); hooks run in the workspace with
+    `CLAUDE_PROJECT_DIR` / `DCODE_PROJECT_DIR`.
+  - Per-hook `timeout`; hooks of one event run in parallel.
+  - `PermissionRequest` and `Notification` are separate events
+    (`permission_request`, `notification`); a PermissionRequest hook can
+    answer the prompt.
+
+- **Sub-agent view follows the agent.** The view (Enter in the agents
+  panel) updates live — new activity at once, the saved conversation each
+  second — and a worktree sub-agent's changes show at the top (stat +
+  diff); **`m`** opens merge / keep / discard for them.
+- **`/back` after any resume** into a sub-agent's session (the picker too),
+  not only after `r`.
+
+- **Security.**
+  - **Sandboxed commands can't read credentials**: `~/.ssh`, `~/.aws`,
+    `~/.gnupg`, `~/.kube`, `.netrc`, `.npmrc`, gh / gcloud / Azure config,
+    Claude and dcode-ai sign-in files, `[permissions] sandbox_deny_read`
+    (and workspace `.env` files on macOS). On by default with the sandbox
+    (`sandbox_protect_secrets`).
+  - **Reading a credentials file asks first** — `read_file .env`, or a shell
+    command naming `~/.ssh/id_rsa` — in every mode but bypass.
+  - **Process hardening** (Linux): no core dumps, no `ptrace` attach to
+    dcode-ai (`DCODE_AI_NO_HARDENING=1` skips).
+  - **`dcode-ai sessions --scrub-secrets`** redacts tokens and keys still
+    saved in old session files and compaction archives; `/doctor` reports
+    them and offers the fix.
+- **Sandbox modes.** `[permissions] sandbox_mode = "read-only" |
+  "workspace-write" | "off"` (`sandbox_bash = true` stays
+  workspace-write). A command the sandbox blocked can be re-run outside it
+  (`"unsandboxed": true`) — always after asking you.
+- **Prefix rules for commands.** `[[rules]]` in `policy.toml`: `prefix`,
+  `decision` (allow / prompt / forbid), `reason`, and `match` /
+  `not_match` examples checked at load. Compound commands are judged part
+  by part.
+- **Syntax check after edits.** A Rust, JSON, TOML or YAML file that
+  parsed before an edit and doesn't after it: the tool result says where.
+- **`context_archive` tool.** After a compaction the agent can search and
+  read the conversation the summary replaced.
+- **`/import` brings in other agents' setups.** Cursor rules
+  (`.cursorrules`, `.cursor/rules/*.mdc`) and `GEMINI.md` go into
+  `AGENTS.md`; MCP servers from Codex (`~/.codex/config.toml`), Gemini CLI
+  and Cursor go into `.mcp.json` / `~/.dcode-ai/mcp.json`. `/import` shows
+  what it found, `/import apply` adds it; nothing already there changes.
+- **OpenTelemetry export.** `[telemetry] otlp_endpoint` sends each turn as
+  a span (one trace per session) plus token and cost metrics.
+- **`dcode-ai schema`** prints the JSON Schema of the event envelope,
+  commands and responses (for NDJSON / IPC clients).
+
+### Changed
+- `/import` no longer copies `CLAUDE.md` into `AGENTS.md`: `CLAUDE.md` is
+  read as it is.
+
+### Fixed
+- After-tool hooks with a `matcher` never ran (no tool name was passed).
+- Plugin hooks that failed with exit 1 blocked tool calls; only exit 2
+  blocks, as in Claude Code.
+
 ## 1.3.4 — 2026-12-09
 
 ### New

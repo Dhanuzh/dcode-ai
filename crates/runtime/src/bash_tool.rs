@@ -81,6 +81,28 @@ impl RuntimeBashTool {
 impl ToolExecutor for RuntimeBashTool {
     fn definition(&self) -> ToolDefinition {
         let shell = dcode_ai_common::shell::workspace_shell();
+        let mut params = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "command": {
+                    "type": "string",
+                    "description": format!("Command to execute ({} syntax)", shell.display_name())
+                },
+                "timeout_secs": {
+                    "type": "integer",
+                    "description": "Command timeout in seconds (default: 30)"
+                }
+            },
+            "required": ["command"]
+        });
+        if self.pty.is_sandboxed() {
+            params["properties"]["unsandboxed"] = serde_json::json!({
+                "type": "boolean",
+                "description": "Run outside the sandbox. Only to retry a command the sandbox \
+            blocked (permission denied / read-only file system) that really needs the access; the user is \
+            always asked first."
+            });
+        }
         ToolDefinition {
             name: "execute_bash".into(),
             description: format!(
@@ -91,26 +113,14 @@ tool instead (it runs in a real PTY and lets the user answer prompts). Do NOT cr
 files with this tool (no `echo … >> file` or heredocs) — use write_file / edit_file instead.",
                 shell_name = shell.display_name()
             ),
-            parameters: serde_json::json!({
-                "type": "object",
-                "properties": {
-                    "command": {
-                        "type": "string",
-                        "description": format!("Command to execute ({} syntax)", shell.display_name())
-                    },
-                    "timeout_secs": {
-                        "type": "integer",
-                        "description": "Command timeout in seconds (default: 30)"
-                    }
-                },
-                "required": ["command"]
-            }),
+            parameters: params,
         }
     }
 
     async fn execute(&self, call: &ToolCall) -> ToolResult {
         let command = call.input["command"].as_str().unwrap_or("");
         let timeout_secs = call.input["timeout_secs"].as_u64().unwrap_or(30);
+        let sandboxed = !call.input["unsandboxed"].as_bool().unwrap_or(false);
 
         // Set up a line-streaming channel if we have an event sender.
         let line_tx = if let Some(event_tx) = &self.event_tx {
@@ -133,7 +143,7 @@ files with this tool (no `echo … >> file` or heredocs) — use write_file / ed
         let result = match &self.jobs {
             None => {
                 self.pty
-                    .exec_streaming(command, timeout_secs, line_tx)
+                    .exec_streaming_with(command, timeout_secs, line_tx, sandboxed)
                     .await
             }
             Some(jobs) => {
@@ -142,7 +152,8 @@ files with this tool (no `echo … >> file` or heredocs) — use write_file / ed
                 let pty = self.pty.clone();
                 let cmd = command.to_string();
                 let mut guard = AbortOnDrop(Some(tokio::spawn(async move {
-                    pty.exec_streaming(&cmd, BACKGROUND_MAX_SECS, line_tx).await
+                    pty.exec_streaming_with(&cmd, BACKGROUND_MAX_SECS, line_tx, sandboxed)
+                        .await
                 })));
                 let signal = background_signal();
                 let stop = stop_signal();
@@ -230,6 +241,15 @@ password or confirmation). Re-run it with the `interactive_exec` tool, which run
 terminal and lets you answer prompts.",
                     );
                 }
+                // Blocked by the sandbox: say how to retry outside it.
+                if !success && sandboxed && self.pty.is_sandboxed() && looks_sandbox_denied(&output)
+                {
+                    output.push_str(
+                        "\n\n[hint] The sandbox may have blocked this (it limits writes, \
+credential reads and network). If the command really needs that access, run it again with \
+`\"unsandboxed\": true` — the user is asked first. Otherwise work within the workspace.",
+                    );
+                }
                 // Steer models away from building files line-by-line with echo
                 // redirection (slow, encoding-hostile, and easy to corrupt).
                 if writes_file_via_redirection(command) {
@@ -254,6 +274,24 @@ it).",
             },
         }
     }
+}
+
+/// Does failed output look like the sandbox said no?
+fn looks_sandbox_denied(output: &str) -> bool {
+    let o = output.to_ascii_lowercase();
+    [
+        "permission denied",
+        "operation not permitted",
+        "read-only file system",
+        "eacces",
+        "eperm",
+        "erofs",
+        "could not resolve host",
+        "network is unreachable",
+        "connection refused",
+    ]
+    .iter()
+    .any(|p| o.contains(p))
 }
 
 /// Heuristic: is this an `echo`/`printf`/`type`/`Add-Content`-style command

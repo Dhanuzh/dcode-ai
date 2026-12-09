@@ -244,6 +244,8 @@ impl TuiSessionState {
             session_back_stack: Vec::new(),
             parent_session: None,
             switch_confirm: None,
+            subagent_view: None,
+            resuming_back: false,
             transcript_search_open: false,
             transcript_search_query: String::new(),
             transcript_search_index: 0,

@@ -992,8 +992,33 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
             // Calls the user approved only in part (some hunks).
             let mut partial_edits: std::collections::HashSet<String> = Default::default();
 
-            for call in &tool_calls {
+            for original in &tool_calls {
+                // PreToolUse hooks run first (Claude Code's order): they can
+                // block the call, rewrite its input, or answer its
+                // permission question.
+                let pre = self.pre_tool_hooks(original).await;
+                if let Some(reason) = pre.denial() {
+                    tickets.push(Ticket::Resolved(ToolResult {
+                        call_id: original.id.clone(),
+                        success: false,
+                        output: String::new(),
+                        error: Some(format!("blocked by a PreToolUse hook: {reason}")),
+                    }));
+                    continue;
+                }
+                let rewritten;
+                let call = match &pre.updated_input {
+                    Some(input) => {
+                        rewritten = ToolCall {
+                            input: input.clone(),
+                            ..original.clone()
+                        };
+                        &rewritten
+                    }
+                    None => original,
+                };
                 let mut tier = self.approval.check(&call.name, &call.input.to_string());
+                tier = apply_hook_permission(tier, pre.permission);
                 if tier == PermissionTier::Ask
                     && let Some(command) = self
                         .approval
@@ -1008,6 +1033,24 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                         ),
                     })
                     .await;
+                }
+                // PermissionRequest hooks answer the prompt before it shows.
+                if tier == PermissionTier::Ask {
+                    match self.permission_request_hooks(call).await {
+                        Some(Ok(())) => tier = PermissionTier::Allowed,
+                        Some(Err(reason)) => {
+                            tickets.push(Ticket::Resolved(ToolResult {
+                                call_id: call.id.clone(),
+                                success: false,
+                                output: String::new(),
+                                error: Some(format!(
+                                    "denied by a PermissionRequest hook: {reason}"
+                                )),
+                            }));
+                            continue;
+                        }
+                        None => {}
+                    }
                 }
 
                 match tier {
@@ -1035,6 +1078,7 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                         // get dropped, and hang the turn. The hook can't influence
                         // the verdict, so we run it after registration instead.
                         let verdict = self.approval.resolve(call, &description).await;
+                        self.notification_hook(&description).await;
                         if let Some(hooks) = &self.hooks {
                             hooks
                                 .run_best_effort(
@@ -1091,27 +1135,6 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                                 } else {
                                     call.clone()
                                 };
-                            if let Some(hooks) = &self.hooks
-                                && let Err(reason) = hooks
-                                    .run(
-                                        HookEventKind::PreToolUse,
-                                        Some(&effective_call.name),
-                                        &json!({
-                                            "call_id": effective_call.id.clone(),
-                                            "tool": effective_call.name.clone(),
-                                            "input": effective_call.input.clone(),
-                                        }),
-                                    )
-                                    .await
-                            {
-                                tickets.push(Ticket::Resolved(ToolResult {
-                                    call_id: effective_call.id.clone(),
-                                    success: false,
-                                    output: String::new(),
-                                    error: Some(reason),
-                                }));
-                                continue;
-                            }
                             tickets.push(Ticket::Execute(effective_call));
                         } else {
                             if self.approval.should_fail_on_ask() {
@@ -1139,27 +1162,6 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                     }
 
                     PermissionTier::Allowed => {
-                        if let Some(hooks) = &self.hooks
-                            && let Err(reason) = hooks
-                                .run(
-                                    HookEventKind::PreToolUse,
-                                    Some(&call.name),
-                                    &json!({
-                                        "call_id": call.id.clone(),
-                                        "tool": call.name.clone(),
-                                        "input": call.input.clone(),
-                                    }),
-                                )
-                                .await
-                        {
-                            tickets.push(Ticket::Resolved(ToolResult {
-                                call_id: call.id.clone(),
-                                success: false,
-                                output: String::new(),
-                                error: Some(reason),
-                            }));
-                            continue;
-                        }
                         tickets.push(Ticket::Execute(call.clone()));
                     }
                 }
@@ -1188,8 +1190,17 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                 })
                 .collect();
 
+            // Files that parse before an edit are checked after it.
+            let mut parsed_before: std::collections::HashMap<String, std::path::PathBuf> =
+                Default::default();
             for (_, call) in &to_execute {
                 self.undo.record_tool_call(call, workspace_root);
+                if let Some(path) =
+                    crate::syntax_check::target(&call.name, &call.input, workspace_root)
+                    && matches!(crate::syntax_check::check_file(&path), Some(Ok(())))
+                {
+                    parsed_before.insert(call.id.clone(), path);
+                }
             }
             if let Some(mirror) = &self.messages_mirror
                 && to_execute.iter().any(|(_, c)| c.name == "spawn_subagent")
@@ -1272,6 +1283,17 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
 
             let mut final_results = Vec::new();
             for mut result in results.into_iter().flatten() {
+                if result.success
+                    && let Some(path) = parsed_before.get(&result.call_id)
+                    && let Some(Err(why)) = crate::syntax_check::check_file(path)
+                {
+                    let note = crate::syntax_check::note(path, workspace_root, &why);
+                    result.output = if result.output.is_empty() {
+                        note
+                    } else {
+                        format!("{}\n\n{note}", result.output)
+                    };
+                }
                 // Single choke point: everything downstream (model history,
                 // UI events, hooks, session logs) sees redacted output only.
                 dcode_ai_common::redact::redact_tool_result(&mut result);
@@ -1280,24 +1302,9 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
             self.undo.note_results(&tool_calls, &final_results);
 
             if let Some(hooks) = &self.hooks {
-                for result in &final_results {
-                    let hook_event = if result.success {
-                        HookEventKind::PostToolUse
-                    } else {
-                        HookEventKind::PostToolFailure
-                    };
-                    hooks
-                        .run_best_effort(
-                            hook_event,
-                            None,
-                            &json!({
-                                "call_id": result.call_id,
-                                "success": result.success,
-                                "output": result.output,
-                                "error": result.error,
-                            }),
-                        )
-                        .await;
+                for result in &mut final_results {
+                    let call = tool_calls.iter().find(|c| c.id == result.call_id);
+                    post_tool_hooks(hooks, call, result).await;
                 }
                 batch_hooks(hooks, &tool_calls, &final_results).await;
             }
@@ -1885,6 +1892,58 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
 
     /// Use handles the UI already holds (after it swapped in a resumed
     /// session), so Esc and mid-turn messages keep reaching this loop.
+    /// PreToolUse hooks for `call` (nothing when none are set).
+    async fn pre_tool_hooks(&self, call: &ToolCall) -> crate::hooks::HookOutcome {
+        let Some(hooks) = &self.hooks else {
+            return Default::default();
+        };
+        let out = hooks
+            .run_outcome(
+                HookEventKind::PreToolUse,
+                Some(&call.name),
+                &json!({"call_id": call.id, "tool": call.name, "input": call.input}),
+            )
+            .await;
+        for m in &out.messages {
+            self.emit(AgentEvent::Notice { message: m.clone() }).await;
+        }
+        out
+    }
+
+    /// PermissionRequest hooks: `Some(Ok)` allow, `Some(Err(why))` deny,
+    /// `None` ask the user.
+    async fn permission_request_hooks(&self, call: &ToolCall) -> Option<Result<(), String>> {
+        let hooks = self.hooks.as_ref()?;
+        let kind = HookEventKind::Named("permission_request");
+        if !hooks.listens(kind) {
+            return None;
+        }
+        let out = hooks
+            .run_outcome(
+                kind,
+                Some(&call.name),
+                &json!({"call_id": call.id, "tool": call.name, "input": call.input}),
+            )
+            .await;
+        if let Some(reason) = out.denial() {
+            return Some(Err(reason));
+        }
+        (out.permission == Some(crate::hooks::PermissionDecision::Allow)).then_some(Ok(()))
+    }
+
+    /// `notification` hooks (Claude Code's Notification): dcode-ai is
+    /// waiting for the user.
+    async fn notification_hook(&self, message: &str) {
+        if let Some(hooks) = &self.hooks {
+            let kind = HookEventKind::Named("notification");
+            if hooks.listens(kind) {
+                hooks
+                    .run_best_effort(kind, None, &json!({"message": message}))
+                    .await;
+            }
+        }
+    }
+
     pub fn adopt_turn_handles(&mut self, cancel: Arc<AtomicBool>, steer: SteerInbox) {
         self.cancel_flag = cancel;
         self.steer = steer;
@@ -2029,7 +2088,19 @@ Take it into account now and continue with the task."
         if call.name == "run_script" {
             return (Err("scripts can't start scripts".into()), waited);
         }
+        let pre = self.pre_tool_hooks(&call).await;
+        if let Some(reason) = pre.denial() {
+            return (
+                Err(format!("blocked by a PreToolUse hook: {reason}")),
+                waited,
+            );
+        }
+        let mut call = call;
+        if let Some(input) = pre.updated_input {
+            call.input = input;
+        }
         let mut tier = self.approval.check(&call.name, &call.input.to_string());
+        tier = apply_hook_permission(tier, pre.permission);
         if tier == PermissionTier::Ask
             && let Some(command) = self
                 .approval
@@ -2038,7 +2109,18 @@ Take it into account now and continue with the task."
         {
             tier = PermissionTier::Allowed;
         }
-        let mut call = call;
+        if tier == PermissionTier::Ask {
+            match self.permission_request_hooks(&call).await {
+                Some(Ok(())) => tier = PermissionTier::Allowed,
+                Some(Err(reason)) => {
+                    return (
+                        Err(format!("denied by a PermissionRequest hook: {reason}")),
+                        waited,
+                    );
+                }
+                None => {}
+            }
+        }
         match tier {
             PermissionTier::Allowed => {}
             PermissionTier::Denied => {
@@ -2058,6 +2140,7 @@ Take it into account now and continue with the task."
                 let asked = Instant::now();
                 let verdict = self.approval.resolve(&call, &description).await;
                 waited = asked.elapsed();
+                self.notification_hook(&description).await;
                 if let Some(hooks) = &self.hooks {
                     hooks
                         .run_best_effort(
@@ -2103,17 +2186,6 @@ Take it into account now and continue with the task."
                     return (Err(why), waited);
                 }
             }
-        }
-        if let Some(hooks) = &self.hooks
-            && let Err(reason) = hooks
-                .run(
-                    HookEventKind::PreToolUse,
-                    Some(&call.name),
-                    &json!({"call_id": call.id, "tool": call.name, "input": call.input}),
-                )
-                .await
-        {
-            return (Err(reason), waited);
         }
         self.undo.record_tool_call(&call, workspace_root);
         (Ok(call), waited)
@@ -2213,19 +2285,7 @@ Take it into account now and continue with the task."
         self.undo
             .note_results(std::slice::from_ref(call), std::slice::from_ref(&result));
         if let Some(hooks) = &self.hooks {
-            let kind = if result.success {
-                HookEventKind::PostToolUse
-            } else {
-                HookEventKind::PostToolFailure
-            };
-            hooks
-                .run_best_effort(
-                    kind,
-                    None,
-                    &json!({"call_id": result.call_id, "success": result.success,
-                            "output": result.output, "error": result.error}),
-                )
-                .await;
+            post_tool_hooks(hooks, Some(call), &mut result).await;
         }
         let answer = if result.success {
             Ok(result.output.clone())
@@ -2401,7 +2461,7 @@ fn spill_tool_output(workspace_root: &Path, call_id: &str, output: &str) -> Opti
     Some(cap_tool_output_with(
         output,
         &format!(
-            "the full output ({lines} lines) is in {rel}; read_file it with a line range for the rest"
+            "the full output ({lines} lines) is in {rel}; read_file it with a line range, or search_code it, for the rest"
         ),
     ))
 }
@@ -2548,6 +2608,66 @@ mod cost_budget_tests {
 
 /// After a tool batch: `post_tool_batch` (every call and whether it
 /// worked) and `file_changed` (the paths the batch wrote).
+/// A PreToolUse hook's permission answer applied to the policy's: `allow`
+/// skips the prompt (a policy deny still wins), `ask` forces it.
+fn apply_hook_permission(
+    tier: PermissionTier,
+    decision: Option<crate::hooks::PermissionDecision>,
+) -> PermissionTier {
+    use crate::hooks::PermissionDecision as D;
+    match (tier, decision) {
+        (PermissionTier::Ask, Some(D::Allow)) => PermissionTier::Allowed,
+        (PermissionTier::Allowed, Some(D::Ask)) => PermissionTier::Ask,
+        (t, _) => t,
+    }
+}
+
+/// PostToolUse / PostToolUseFailure hooks for one result; what they say
+/// back (a block reason, added context) is appended for the model.
+async fn post_tool_hooks(
+    hooks: &crate::hooks::HookRunner,
+    call: Option<&ToolCall>,
+    result: &mut ToolResult,
+) {
+    let kind = if result.success {
+        HookEventKind::PostToolUse
+    } else {
+        HookEventKind::PostToolFailure
+    };
+    if !hooks.listens(kind) {
+        return;
+    }
+    let out = hooks
+        .run_outcome(
+            kind,
+            call.map(|c| c.name.as_str()),
+            &json!({
+                "call_id": result.call_id,
+                "tool": call.map(|c| c.name.clone()),
+                "input": call.map(|c| c.input.clone()),
+                "success": result.success,
+                "output": result.output,
+                "error": result.error,
+            }),
+        )
+        .await;
+    let mut notes = Vec::new();
+    if let Some(reason) = out.denial() {
+        notes.push(format!("[PostToolUse hook] {reason}"));
+    }
+    if let Some(ctx) = out.context_text() {
+        notes.push(format!("[PostToolUse hook context] {ctx}"));
+    }
+    if !notes.is_empty() {
+        let extra = notes.join("\n");
+        if result.output.is_empty() {
+            result.output = extra;
+        } else {
+            result.output = format!("{}\n\n{extra}", result.output);
+        }
+    }
+}
+
 async fn batch_hooks(hooks: &HookRunner, calls: &[ToolCall], results: &[ToolResult]) {
     let ok = |id: &str| results.iter().any(|r| r.call_id == id && r.success);
     if hooks.listens(HookEventKind::Named("post_tool_batch")) {

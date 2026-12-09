@@ -172,10 +172,12 @@ pub fn build_system_prompt(
         sections.push(section);
     }
 
-    if let Some(text) = read_if_exists(&workspace_root.join("AGENTS.md"))
-        && !text.trim().is_empty()
-    {
-        sections.push(format!("AGENTS.md Instructions:\n{}", text.trim()));
+    if let Some(section) = crate::instructions::section(
+        workspace_root,
+        dcode_ai_common::config::home_dir().as_deref(),
+        &dcode_ai_common::workspace_scope::dirs(),
+    ) {
+        sections.push(section);
     }
 
     if let Some(text) =
@@ -464,7 +466,7 @@ mod tests {
             .find("Permission Mode: plan")
             .expect("permission section");
         let agents_idx = prompt
-            .find("AGENTS.md Instructions:\nagent rule")
+            .find("<instructions source=\"AGENTS.md\">\nagent rule")
             .expect("agents instructions");
         let project_idx = prompt
             .find("Project Instructions:\nproject rule")
@@ -501,7 +503,7 @@ mod tests {
         let prompt = build_system_prompt(&config, temp.path(), None);
 
         assert!(prompt.contains("Product priorities:"));
-        assert!(prompt.contains("AGENTS.md Instructions:\nagents override"));
+        assert!(prompt.contains("<instructions source=\"AGENTS.md\">\nagents override"));
         assert!(prompt.contains("Project Instructions:\nproject override"));
         assert!(prompt.contains("Local Instructions:\nlocal override"));
     }

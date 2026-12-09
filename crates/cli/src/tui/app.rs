@@ -1421,6 +1421,10 @@ pub fn run_blocking(
             if g.streaming_assistant.is_some() {
                 g.tick_stream_pacing(std::time::Instant::now());
             }
+            // An open sub-agent view follows its agent.
+            if g.subagent_view.is_some() {
+                crate::tui::subagent_nav::tick_view(&mut g);
+            }
             // ── Draw only when it would show something new ──
             let size = crossterm::terminal::size().unwrap_or((0, 0));
             let key = (g.transcript_rev, g.ui_rev, size.0, size.1);

@@ -9,7 +9,7 @@ pub const EVENT_ENVELOPE_SCHEMA_VERSION: u32 = 1;
 
 /// Real-time busy state indicator for CLI rendering.
 /// Reflects the current processing state of the agent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BusyState {
     /// Agent is idle and ready for input.
@@ -49,7 +49,7 @@ impl BusyState {
 
 /// What the agent asked the session to do between turns
 /// ([`AgentEvent::SessionRequest`]).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum SessionRequest {
     /// Run `prompt` again after `every_secs` (each time when `repeat`), or
@@ -75,13 +75,14 @@ pub enum SessionRequest {
 }
 
 /// Envelope for events written to disk, with stable id and timestamp for ordering.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct EventEnvelope {
     #[serde(default = "default_event_envelope_schema_version")]
     pub schema_version: u32,
     #[serde(default)]
     pub id: u64,
     #[serde(default)]
+    #[schemars(with = "Option<String>")]
     pub ts: Option<Timestamp>,
     pub event: AgentEvent,
 }
@@ -126,7 +127,7 @@ fn default_event_envelope_schema_version() -> u32 {
 }
 
 /// Lifecycle of a background shell job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum BackgroundJobStatus {
     Running,
@@ -143,7 +144,7 @@ impl BackgroundJobStatus {
 
 /// A picture in team chat: people only, the agent never sees it. Shrunk
 /// before sending (at most 1280 px and [`MAX_CHAT_IMAGE_BASE64`]).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ChatImage {
     pub name: String,
     /// `image/png` or `image/jpeg`.
@@ -169,7 +170,7 @@ impl ChatImage {
 }
 
 /// Events emitted by the agent runtime, broadcast over IPC to the CLI.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type")]
 pub enum AgentEvent {
     SessionStarted {
@@ -429,7 +430,7 @@ pub enum AgentEvent {
 }
 
 /// One selectable row shown for an interactive question.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct QuestionOption {
     pub id: String,
     pub label: String,
@@ -439,7 +440,7 @@ pub struct QuestionOption {
 }
 
 /// Full question payload broadcast on the event bus and shown in the CLI.
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 pub struct InteractiveQuestionPayload {
     pub question_id: String,
     pub call_id: String,
@@ -462,7 +463,7 @@ fn default_allow_custom() -> bool {
 }
 
 /// How the user answered an interactive question.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum QuestionSelection {
     Option {
@@ -478,7 +479,7 @@ pub enum QuestionSelection {
     Suggested,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum McpStartupStatus {
     Starting,
@@ -487,7 +488,7 @@ pub enum McpStartupStatus {
     Failed { message: String },
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub enum EndReason {
     UserExit,
     Completed,
@@ -496,7 +497,7 @@ pub enum EndReason {
 }
 
 /// Commands sent over IPC to the agent runtime.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type")]
 pub enum AgentCommand {
     SendMessage {
@@ -560,13 +561,15 @@ pub enum AgentCommand {
 }
 
 /// Responses to query-style IPC messages, sent back as `AgentEvent::Response`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type")]
 pub enum AgentResponse {
     SessionState {
+        #[schemars(with = "serde_json::Value")]
         session: Box<crate::session::SessionState>,
     },
     SessionList {
+        #[schemars(with = "Vec<serde_json::Value>")]
         sessions: Vec<crate::session::SessionMeta>,
     },
     Error {
@@ -630,5 +633,39 @@ mod interactive_question_serde_tests {
             }
             _ => panic!("wrong variant"),
         }
+    }
+}
+
+/// JSON Schemas for what crosses the wire: the event log / IPC event
+/// envelope, commands sent to a session, and its responses
+/// (`dcode-ai schema`).
+pub fn schemas() -> Vec<(&'static str, serde_json::Value)> {
+    let v = |s: schemars::Schema| s.to_value();
+    vec![
+        ("event-envelope", v(schemars::schema_for!(EventEnvelope))),
+        ("agent-command", v(schemars::schema_for!(AgentCommand))),
+        ("agent-response", v(schemars::schema_for!(AgentResponse))),
+    ]
+}
+
+#[cfg(test)]
+mod schema_tests {
+    use super::*;
+
+    #[test]
+    fn schemas_describe_real_frames() {
+        let all = schemas();
+        assert_eq!(all.len(), 3);
+        let env = &all[0].1;
+        let text = env.to_string();
+        for tag in [
+            "\"SessionStarted\"",
+            "\"ToolCallStarted\"",
+            "\"TokensStreamed\"",
+        ] {
+            assert!(text.contains(tag), "missing {tag}");
+        }
+        assert!(env["properties"]["event"].is_object(), "{env}");
+        assert!(all[1].1.to_string().contains("\"type\""));
     }
 }

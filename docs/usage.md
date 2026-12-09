@@ -146,6 +146,8 @@ eval "$(dcode-ai hook zsh)"          # in ~/.zshrc: "Alt+F to fix" after a faile
                                      #   sends only the command (secrets masked), exit code and folder; shows it and asks first
 dcode-ai --ask "message"             # start a session and send this first
 dcode-ai sessions --tidy             # shrink every session log (streaming pieces, huge old tool results)
+dcode-ai sessions --scrub-secrets    # redact tokens / keys still saved in session files (/doctor offers it)
+dcode-ai schema [name] [--out DIR]   # JSON Schema of the event stream / IPC frames
 dcode-ai status                   # running sessions
 dcode-ai sessions [--all]         # saved sessions (--all includes sub-agents)
 dcode-ai logs <id>                # replay the event log
@@ -420,17 +422,66 @@ dcode-ai policy show                           # every rule and its source
 dcode-ai policy test execute_bash "git push"   # ask: … rule `execute_bash:git push*`
 ```
 
+**Prefix rules** decide shell commands by their first words. A command is
+split at `&&`, `||`, `;`, `|`; `forbid` on any part wins, then `prompt`;
+`allow` only when every part is allowed. The `match` / `not_match`
+examples are checked when the file loads — a rule that doesn't do what its
+examples say is an error:
+
+```toml
+[[rules]]
+prefix = "git push"            # or ["git", "push"]
+decision = "prompt"            # allow | prompt | forbid
+reason = "pushes are reviewed first"
+match = ["git push origin main", "cd x && git push"]
+not_match = ["git status", "echo git push"]
+```
+
+Reading a credentials file (`.env`, `~/.ssh/…`, `~/.aws/…`, sign-in files)
+with a file tool, or a shell command that names one, asks first in every
+mode but bypass.
+
 ### Sandbox
 
 ```toml
 [permissions]
-sandbox_bash = true
+sandbox_mode = "workspace-write"   # off | read-only | workspace-write
 sandbox_writable_roots = ["/tmp/build-cache"]
+sandbox_allowed_domains = ["github.com", "*.npmjs.org"]
+sandbox_protect_secrets = true     # default
+sandbox_deny_read = ["~/work/keys"]
 ```
 
-Shell commands may read everywhere but write only inside the workspace, temp
-directories and the listed roots — Landlock on Linux, Seatbelt (`sandbox-exec`)
-on macOS.
+- `workspace-write`: commands read everywhere but write only inside the
+  workspace, temp directories and the listed roots. `sandbox_bash = true`
+  is the same.
+- `read-only`: commands write nothing (but `/dev/null`).
+- Credentials (`~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.kube`, `~/.docker/config.json`,
+  `.netrc`, `.npmrc`, `~/.config/gh`, gcloud, Azure, Claude / dcode-ai sign-in
+  files, plus `sandbox_deny_read`) can't be read. On macOS workspace `.env`
+  files too; on Linux (Landlock can only allow) a `.env` inside a writable
+  folder stays readable, but the agent is asked before naming it.
+- With `sandbox_allowed_domains`, commands reach only those hosts.
+- A command the sandbox blocked can be re-run outside it: the agent sends
+  `"unsandboxed": true` and **you are always asked**.
+
+Landlock on Linux, Seatbelt (`sandbox-exec`) on macOS. dcode-ai itself also
+turns off core dumps and `ptrace` attach to its process (Linux; set
+`DCODE_AI_NO_HARDENING=1` to skip).
+
+### Syntax check after edits
+
+After the agent edits a Rust, JSON, TOML or YAML file that parsed before,
+the file is parsed again; if the edit broke it, the tool result says where
+(`line 12:5: expected …`), before any build runs.
+
+### Big outputs and compacted history
+
+A tool output too big for the conversation is saved whole under
+`.dcode-ai/tool-output/` and the agent gets the head, the tail and the file
+name to read the rest. After a compaction the agent can search and read
+the replaced conversation with the `context_archive` tool (exact errors,
+decisions, commands the summary left out).
 
 ### Second opinion
 
@@ -526,7 +577,12 @@ DCODE_AI_ORCH_NAME=github-actions DCODE_AI_ORCH_RUN_ID=run-123 DCODE_AI_ORCH_TAS
 Instructions are merged in this order:
 
 1. built-in system prompt
-2. `AGENTS.md` in the workspace root
+2. project memory, general first (Claude Code's discovery): `~/.claude/CLAUDE.md`,
+   then each folder from the git root down to the workspace — `AGENTS.md`,
+   `CLAUDE.md`, `.claude/CLAUDE.md`, `CLAUDE.local.md` — then `/add-dir`
+   folders' `AGENTS.md` / `CLAUDE.md`. A file that repeats an earlier one is
+   skipped. `@path` in these files imports another file (relative to the
+   file, `~/` for home; up to 5 levels; not inside code).
 3. `.dcode-airc` (project, path configurable)
 4. `.dcode-ai/instructions.md` (personal, gitignored)
 5. available skills

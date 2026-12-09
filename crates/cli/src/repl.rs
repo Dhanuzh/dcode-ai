@@ -298,14 +298,27 @@ impl Repl {
     }
 
     /// Start the loop's next run when it's due and the session is idle.
+    /// Where this workspace's sessions are saved.
+    fn sessions_dir(&self) -> std::path::PathBuf {
+        self.runtime
+            .workspace_root()
+            .join(&self.runtime.config().session.history_dir)
+    }
+
+    /// A saved session (`None` when it is not saved yet).
+    async fn load_session_state(&self, id: &str) -> Option<dcode_ai_common::session::SessionState> {
+        dcode_ai_runtime::session_store::SessionStore::new(self.sessions_dir())
+            .load(id)
+            .await
+            .ok()
+    }
+
     /// A saved session's messages (empty when it is not saved yet).
     async fn load_session_messages(&self, id: &str) -> Vec<dcode_ai_common::message::Message> {
-        let store = dcode_ai_runtime::session_store::SessionStore::new(
-            self.runtime
-                .workspace_root()
-                .join(&self.runtime.config().session.history_dir),
-        );
-        store.load(id).await.map(|s| s.messages).unwrap_or_default()
+        self.load_session_state(id)
+            .await
+            .map(|s| s.messages)
+            .unwrap_or_default()
     }
 
     fn tick_loop(&mut self, st: &Arc<Mutex<TuiSessionState>>, pending: &mut VecDeque<TuiCmd>) {
@@ -2795,7 +2808,12 @@ impl Repl {
                         None
                     });
                     match target.or_else(|| self.runtime.snapshot().parent_session_id) {
-                        Some(id) => pending_cmds.push_front(TuiCmd::ResumeSession(id)),
+                        Some(id) => {
+                            if let Ok(mut g) = tui_state.lock() {
+                                g.resuming_back = true;
+                            }
+                            pending_cmds.push_front(TuiCmd::ResumeSession(id))
+                        }
                         None => {
                             if let Ok(mut g) = tui_state.lock() {
                                 g.push_block(DisplayBlock::System(
@@ -2820,24 +2838,43 @@ impl Repl {
                     }
                 }
                 TuiCmd::ViewSubagent(id) => {
-                    let messages = self.load_session_messages(&id).await;
-                    if let Ok(mut g) = tui_state.lock() {
-                        let row = g.subagents.iter().find(|r| r.id == id).cloned();
-                        let title = row
-                            .as_ref()
-                            .map(|r| {
-                                format!(
-                                    "sub-agent · {}",
-                                    crate::tui::render_helpers::truncate_chars(
-                                        r.task.lines().next().unwrap_or(""),
-                                        50
-                                    )
-                                )
+                    let state = self.load_session_state(&id).await;
+                    let session_file = self.sessions_dir().join(format!("{id}.json"));
+                    let (messages, worktree, base) = match state {
+                        Some(s) => (s.messages, s.meta.worktree_path, s.meta.base_branch),
+                        None => (Vec::new(), None, None),
+                    };
+                    let task = tui_state
+                        .lock()
+                        .ok()
+                        .and_then(|g| {
+                            g.subagents
+                                .iter()
+                                .find(|r| r.id == id)
+                                .map(|r| r.task.clone())
+                        })
+                        .unwrap_or_default();
+                    let (changes, merge) = match (worktree, base) {
+                        (Some(wt), Some(base)) if wt.exists() => {
+                            tokio::task::spawn_blocking(move || {
+                                crate::tui::subagent_nav::worktree_changes(&wt, &base, &task)
                             })
-                            .unwrap_or_else(|| format!("sub-agent {id}"));
-                        let lines =
-                            crate::tui::subagent_nav::view_lines(row.as_ref(), &id, &messages);
-                        g.open_info_modal(title, lines);
+                            .await
+                            .unwrap_or_default()
+                        }
+                        _ => (Vec::new(), None),
+                    };
+                    if let Ok(mut g) = tui_state.lock() {
+                        crate::tui::subagent_nav::open_view(
+                            &mut g,
+                            crate::tui::subagent_nav::SubagentView::new(
+                                id,
+                                session_file,
+                                messages,
+                                changes,
+                                merge,
+                            ),
+                        );
                     }
                 }
                 TuiCmd::SwitchToSubagent(id) => {
@@ -2987,6 +3024,15 @@ impl Repl {
                                     g.push_block(DisplayBlock::System(format!(
                                         "Resumed session {session_id} — {restored} messages restored{whose}"
                                     )));
+                                    // Into a sub-agent's session from anywhere (the
+                                    // picker too): `/back` returns here.
+                                    let going_back = std::mem::take(&mut g.resuming_back);
+                                    if parent.is_some()
+                                        && !going_back
+                                        && g.session_back_stack.last() != Some(&current)
+                                    {
+                                        g.session_back_stack.push(current.clone());
+                                    }
                                     g.parent_session = parent;
                                     g.agents_registry = Some(registry);
                                     g.transcript_follow_tail = true;

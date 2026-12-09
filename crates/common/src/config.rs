@@ -18,6 +18,59 @@ pub struct DcodeAiConfig {
     /// CLI/TUI preferences (e.g. external editor).
     #[serde(default)]
     pub ui: UiConfig,
+    /// OpenTelemetry export (`[telemetry]`). Off unless an endpoint is set.
+    #[serde(default, skip_serializing_if = "TelemetryConfig::is_off")]
+    pub telemetry: TelemetryConfig,
+}
+
+/// `[telemetry]`: send each turn as an OTLP trace span plus token and cost
+/// metrics to a collector (OTLP/HTTP, JSON).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct TelemetryConfig {
+    /// Collector base URL, e.g. `http://localhost:4318` (`/v1/traces` and
+    /// `/v1/metrics` are added). `OTEL_EXPORTER_OTLP_ENDPOINT` is used when
+    /// this is `"env"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub otlp_endpoint: Option<String>,
+    /// Extra request headers (auth). `OTEL_EXPORTER_OTLP_HEADERS`
+    /// (`k=v,k2=v2`) adds to them.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub otlp_headers: BTreeMap<String, String>,
+    /// Send prompts' first words as a span attribute (off: only sizes,
+    /// models, tokens and cost leave the machine).
+    #[serde(default)]
+    pub include_prompts: bool,
+}
+
+impl TelemetryConfig {
+    pub fn is_off(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// The collector base URL, if export is on.
+    pub fn endpoint(&self) -> Option<String> {
+        let e = self.otlp_endpoint.as_deref()?.trim();
+        let e = if e == "env" {
+            std::env::var("OTEL_EXPORTER_OTLP_ENDPOINT").ok()?
+        } else {
+            e.to_string()
+        };
+        let e = e.trim().trim_end_matches('/').to_string();
+        (!e.is_empty()).then_some(e)
+    }
+
+    /// Configured headers plus `OTEL_EXPORTER_OTLP_HEADERS`.
+    pub fn headers(&self) -> BTreeMap<String, String> {
+        let mut h = self.otlp_headers.clone();
+        if let Ok(env) = std::env::var("OTEL_EXPORTER_OTLP_HEADERS") {
+            for pair in env.split(',') {
+                if let Some((k, v)) = pair.split_once('=') {
+                    h.insert(k.trim().to_string(), v.trim().to_string());
+                }
+            }
+        }
+        h
+    }
 }
 
 impl DcodeAiConfig {
@@ -88,6 +141,12 @@ impl DcodeAiConfig {
             }
         }
         config.add_plugin_contributions(&crate::plugins::enabled_plugins());
+        // Claude Code's settings files: the user's always, the folder's
+        // only when it is trusted (its hooks run commands).
+        config.hooks.extend(crate::plugins::claude_settings_hooks(
+            home_dir().as_deref(),
+            trusted.then_some(workspace_root),
+        ));
         config.apply_disabled_mcp(&crate::folders::disabled_mcp(workspace_root));
         for path in PolicyRules::paths(workspace_root) {
             if !trusted && path.starts_with(workspace_root) {
@@ -115,25 +174,7 @@ impl DcodeAiConfig {
             for server in plugin.mcp_servers() {
                 self.add_mcp_server_if_new(server);
             }
-            let hooks = plugin.hooks();
-            self.hooks.session_start.extend(hooks.session_start);
-            self.hooks.session_end.extend(hooks.session_end);
-            self.hooks.pre_tool_use.extend(hooks.pre_tool_use);
-            self.hooks.post_tool_use.extend(hooks.post_tool_use);
-            self.hooks.post_tool_failure.extend(hooks.post_tool_failure);
-            self.hooks
-                .approval_requested
-                .extend(hooks.approval_requested);
-            self.hooks.subagent_start.extend(hooks.subagent_start);
-            self.hooks.subagent_stop.extend(hooks.subagent_stop);
-            self.hooks
-                .user_prompt_submit
-                .extend(hooks.user_prompt_submit);
-            self.hooks.stop.extend(hooks.stop);
-            self.hooks.pre_compact.extend(hooks.pre_compact);
-            for (event, list) in hooks.more {
-                self.hooks.more.entry(event).or_default().extend(list);
-            }
+            self.hooks.extend(plugin.hooks());
         }
     }
 
@@ -250,6 +291,13 @@ impl DcodeAiConfig {
         }
         if let Some(ui) = partial.ui {
             self.ui.merge(ui);
+        }
+        if let Some(t) = partial.telemetry {
+            if t.otlp_endpoint.is_some() {
+                self.telemetry.otlp_endpoint = t.otlp_endpoint;
+            }
+            self.telemetry.otlp_headers.extend(t.otlp_headers);
+            self.telemetry.include_prompts |= t.include_prompts;
         }
 
         if explicit_model_override {
@@ -825,6 +873,8 @@ pub const HOOK_EVENTS: &[&str] = &[
     "post_tool_failure",
     "post_tool_batch",
     "approval_requested",
+    "permission_request",
+    "notification",
     "permission_denied",
     "file_changed",
     "subagent_start",
@@ -858,7 +908,8 @@ pub fn hook_event_key(claude: &str) -> Option<&'static str> {
         "PostToolUse" => "post_tool_use",
         "PostToolUseFailure" => "post_tool_failure",
         "PostToolBatch" => "post_tool_batch",
-        "PermissionRequest" | "Notification" => "approval_requested",
+        "PermissionRequest" => "permission_request",
+        "Notification" => "notification",
         "PermissionDenied" => "permission_denied",
         "FileChanged" => "file_changed",
         "SubagentStart" => "subagent_start",
@@ -883,6 +934,24 @@ pub fn hook_event_key(claude: &str) -> Option<&'static str> {
 }
 
 impl HookConfig {
+    /// Add every hook of `other` after this config's own.
+    pub fn extend(&mut self, other: HookConfig) {
+        self.session_start.extend(other.session_start);
+        self.session_end.extend(other.session_end);
+        self.pre_tool_use.extend(other.pre_tool_use);
+        self.post_tool_use.extend(other.post_tool_use);
+        self.post_tool_failure.extend(other.post_tool_failure);
+        self.approval_requested.extend(other.approval_requested);
+        self.subagent_start.extend(other.subagent_start);
+        self.subagent_stop.extend(other.subagent_stop);
+        self.user_prompt_submit.extend(other.user_prompt_submit);
+        self.stop.extend(other.stop);
+        self.pre_compact.extend(other.pre_compact);
+        for (event, list) in other.more {
+            self.more.entry(event).or_default().extend(list);
+        }
+    }
+
     /// The hooks registered for `event` (one of [`HOOK_EVENTS`]).
     pub fn for_event(&self, event: &str) -> &[HookCommand] {
         match event {
@@ -1814,6 +1883,15 @@ impl ModelConfig {
     }
 }
 
+/// How shell commands are confined (`[permissions] sandbox_mode`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SandboxMode {
+    Off,
+    ReadOnly,
+    WorkspaceWrite,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PermissionConfig {
     pub mode: PermissionMode,
@@ -1827,6 +1905,13 @@ pub struct PermissionConfig {
     /// kernels without Landlock. Off by default.
     #[serde(default)]
     pub sandbox_bash: bool,
+    /// `off`, `read-only` (commands write nothing but /dev/null) or
+    /// `workspace-write` (the workspace, scratch dirs and
+    /// `sandbox_writable_roots`). Unset: `sandbox_bash` decides
+    /// (true = workspace-write). A command the sandbox blocked may be re-run
+    /// outside it with `unsandboxed`, which always asks first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sandbox_mode: Option<SandboxMode>,
     /// Extra directories writable inside the bash sandbox (e.g. "~/.cargo"
     /// so `cargo build` can use its registry cache). `~` expands to $HOME.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1836,6 +1921,13 @@ pub struct PermissionConfig {
     /// `*`). Unset = network as is; `[]` = none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sandbox_allowed_domains: Option<Vec<String>>,
+    /// With `sandbox_bash`: commands can't read credentials (`~/.ssh`,
+    /// `~/.aws`, `.env` files, dcode-ai's sign-in files …). On by default.
+    #[serde(default = "default_true")]
+    pub sandbox_protect_secrets: bool,
+    /// More paths sandboxed commands may not read (`~` expands).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sandbox_deny_read: Vec<String>,
     /// Extra folders the agent may read and edit besides the workspace
     /// (Claude Code's `additionalDirectories`; also `/add-dir`, `--add-dir`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1852,10 +1944,14 @@ pub struct PolicyRules {
     pub allow: Vec<(String, String)>,
     pub ask: Vec<(String, String)>,
     pub deny: Vec<(String, String)>,
+    /// `[[rules]]`: shell-command prefix rules.
+    pub prefix_rules: Vec<crate::command_rules::PrefixRule>,
 }
 
 #[derive(Debug, Default, Deserialize)]
 struct PolicyFile {
+    #[serde(default)]
+    rules: Vec<toml::Value>,
     #[serde(default)]
     allow: Vec<String>,
     #[serde(default)]
@@ -1883,6 +1979,13 @@ impl PolicyRules {
         self.allow.extend(tag(file.allow));
         self.ask.extend(tag(file.ask));
         self.deny.extend(tag(file.deny));
+        let rules =
+            crate::command_rules::parse(file.rules, &origin).map_err(|e| ConfigError::Io {
+                action: "load command rules",
+                path: path.to_path_buf(),
+                source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+            })?;
+        self.prefix_rules.extend(rules);
         Ok(())
     }
 
@@ -1907,8 +2010,11 @@ impl Default for PermissionConfig {
             ask: Vec::new(),
             startup_approve_all: false,
             sandbox_bash: false,
+            sandbox_mode: None,
             sandbox_writable_roots: Vec::new(),
             sandbox_allowed_domains: None,
+            sandbox_protect_secrets: true,
+            sandbox_deny_read: Vec::new(),
             additional_directories: Vec::new(),
             policy: PolicyRules::default(),
         }
@@ -1916,6 +2022,15 @@ impl Default for PermissionConfig {
 }
 
 impl PermissionConfig {
+    /// The sandbox in effect: `sandbox_mode`, else `sandbox_bash`.
+    pub fn effective_sandbox(&self) -> SandboxMode {
+        self.sandbox_mode.unwrap_or(if self.sandbox_bash {
+            SandboxMode::WorkspaceWrite
+        } else {
+            SandboxMode::Off
+        })
+    }
+
     fn merge(&mut self, partial: PartialPermissionConfig) {
         if let Some(mode) = partial.mode {
             self.mode = mode;
@@ -1935,11 +2050,20 @@ impl PermissionConfig {
         if let Some(sandbox_bash) = partial.sandbox_bash {
             self.sandbox_bash = sandbox_bash;
         }
+        if let Some(m) = partial.sandbox_mode {
+            self.sandbox_mode = Some(m);
+        }
         if let Some(dirs) = partial.additional_directories {
             self.additional_directories = dirs;
         }
         if let Some(d) = partial.sandbox_allowed_domains {
             self.sandbox_allowed_domains = Some(d);
+        }
+        if let Some(v) = partial.sandbox_protect_secrets {
+            self.sandbox_protect_secrets = v;
+        }
+        if let Some(v) = partial.sandbox_deny_read {
+            self.sandbox_deny_read = v;
         }
         if let Some(sandbox_writable_roots) = partial.sandbox_writable_roots {
             self.sandbox_writable_roots = sandbox_writable_roots;
@@ -2375,6 +2499,9 @@ pub struct HookCommand {
     pub matcher: Option<String>,
     #[serde(default)]
     pub blocking: bool,
+    /// Seconds before the hook is stopped (default 60).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u64>,
     /// `plugin:<name>` for hooks contributed by a plugin. Not persisted.
     #[serde(skip)]
     pub origin: String,
@@ -2681,6 +2808,7 @@ struct PartialDcodeAiConfig {
     hooks: Option<PartialHookConfig>,
     web: Option<PartialWebConfig>,
     ui: Option<PartialUiConfig>,
+    telemetry: Option<TelemetryConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -2779,8 +2907,11 @@ struct PartialPermissionConfig {
     ask: Option<Vec<String>>,
     startup_approve_all: Option<bool>,
     sandbox_bash: Option<bool>,
+    sandbox_mode: Option<SandboxMode>,
     sandbox_writable_roots: Option<Vec<String>>,
     sandbox_allowed_domains: Option<Vec<String>>,
+    sandbox_protect_secrets: Option<bool>,
+    sandbox_deny_read: Option<Vec<String>>,
     additional_directories: Option<Vec<String>>,
 }
 

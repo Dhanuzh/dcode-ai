@@ -34,6 +34,8 @@ pub enum DoctorFix {
     DisableMcp(String),
     /// Delete empty and old sessions (`/sessions-clean`).
     CleanSessions,
+    /// Redact secrets still saved in this folder's session files.
+    ScrubSecrets,
 }
 
 #[derive(Debug, Clone, PartialEq)]

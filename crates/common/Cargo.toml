@@ -15,6 +15,8 @@ tracing = { workspace = true }
 anyhow = { workspace = true }
 jiff = { workspace = true }
 sha2 = "0.10"
+# `dcode-ai schema`: JSON Schema for events and IPC frames.
+schemars = { version = "1", default-features = false, features = ["derive", "std"] }
 tokio = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
