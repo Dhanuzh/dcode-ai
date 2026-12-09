@@ -240,6 +240,10 @@ impl TuiSessionState {
             subagent_modal_open: false,
             subagent_modal_index: 0,
             agents_registry: None,
+            parked_agents: Vec::new(),
+            session_back_stack: Vec::new(),
+            parent_session: None,
+            switch_confirm: None,
             transcript_search_open: false,
             transcript_search_query: String::new(),
             transcript_search_index: 0,
@@ -1884,6 +1888,8 @@ impl TuiSessionState {
             AgentEvent::ChildSessionSpawned {
                 child_session_id,
                 task,
+                workspace,
+                branch,
                 ..
             } => {
                 let task_s = truncate(task, 200);
@@ -1898,12 +1904,16 @@ impl TuiSessionState {
                     row.started = row.started.or(now);
                     row.finished = None;
                     row.dismissed = false;
+                    row.workspace = Some(workspace.clone());
+                    row.branch = branch.clone();
                 } else {
                     self.subagents.push(SubagentRow {
                         id: child_session_id.clone(),
                         task: task_s.clone(),
                         running: true,
                         started: now,
+                        workspace: Some(workspace.clone()),
+                        branch: branch.clone(),
                         ..Default::default()
                     });
                 }

@@ -247,6 +247,13 @@ pub(super) fn agents_badge(g: &TuiSessionState) -> Option<String> {
     }
 }
 
+/// `⎇ sub-agent · /back` while the session on screen is a sub-agent's.
+pub(super) fn subagent_badge(g: &TuiSessionState) -> Option<String> {
+    g.parent_session
+        .as_ref()
+        .map(|_| "⎇ sub-agent · /back to main".to_string())
+}
+
 /// `1 shell` / `3 shells` while the agent's background jobs run.
 pub(super) fn shells_badge(g: &TuiSessionState) -> Option<String> {
     match g.background_shells.len() {
@@ -367,6 +374,12 @@ pub(super) fn render_footer(frame: &mut ratatui::Frame<'_>, rect: Rect, g: &TuiS
         ));
     }
 
+    if let Some(badge) = subagent_badge(g) {
+        left.push(Span::styled(
+            format!(" · {badge}"),
+            Style::default().fg(theme::warn()),
+        ));
+    }
     if let Some(badge) = shells_badge(g) {
         left.push(Span::styled(
             format!(" · {badge}"),

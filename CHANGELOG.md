@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.4 — 2026-12-09
+
+### New
+- **Sub-agent navigation.** In the agents panel (`↓` / `Ctrl+G`):
+  - **Enter views** the sub-agent's conversation read-only (task, status,
+    branch, worktree, messages, tool calls, live activity); Esc returns to
+    the main agent. Before, Enter switched the whole session with no way back.
+  - **`r` switches** to its session; **`/back`** returns to where you came
+    from (or the session's parent). The footer shows
+    `⎇ sub-agent · /back to main` and the resume line names the parent.
+  - **`i` inserts** a finished sub-agent's report into the composer.
+  - **`/agents running`** opens the list from the prompt.
+  - Hint row reads `enter view · r switch · i insert · x stop · esc back`
+    with `↑ N above · ↓ N more`; failed agents show `✗ failed`.
+- **Switch confirmation.** `r` while the main agent is busy or sub-agents
+  are running explains what happens and needs a second `r`.
+
+### Fixed
+- **Background agents lost on a session switch.** Their results went to the
+  closed session and were dropped; now they are kept and handed to the main
+  agent when you come back (`● Agent … while you were away`), and `x` can
+  still stop them. The panel's stop key also used the old session's list
+  after a switch.
+
 ## 1.3.3 — 2026-12-08
 
 ### New

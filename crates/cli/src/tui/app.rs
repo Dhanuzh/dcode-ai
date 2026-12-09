@@ -208,6 +208,14 @@ pub enum TuiCmd {
     CompleteOnboarding,
     /// Resume a different session by ID.
     ResumeSession(String),
+    /// Read-only view of a sub-agent's conversation (Enter in the agents
+    /// panel).
+    ViewSubagent(String),
+    /// Switch to a sub-agent's session, remembering this one for `/back`
+    /// (`r` in the agents panel).
+    SwitchToSubagent(String),
+    /// Put a sub-agent's report in the composer (`i` in the agents panel).
+    InsertSubagentResult(String),
     /// Apply a theme by name (from the theme picker).
     ApplyTheme(String),
     /// Switch to a connected project by index.

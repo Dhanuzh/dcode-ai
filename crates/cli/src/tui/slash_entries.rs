@@ -924,6 +924,7 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
             "Agents & tools",
             &[
                 "/agents",
+                "/back",
                 "/browser",
                 "/app",
                 "/mcp",

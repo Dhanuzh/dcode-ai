@@ -12,6 +12,7 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/delete",
     "/fork",
     "/side",
+    "/back",
     "/btw",
     "/office",
     "/timeline",
@@ -181,6 +182,7 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/delete" => "delete this session and start fresh",
         "/fork" => "fork the conversation into a new session",
         "/side" => "start an ephemeral side conversation (/side end to return)",
+        "/back" => "leave a sub-agent's session: back to the session you switched from",
         "/btw" => "ask a quick side question without adding it to the conversation",
         "/talk" => {
             "talk to the agent (runs in the background; Esc stops): /talk (into the prompt) · /talk send · /talk loop (hands-free, it answers aloud) · /talk test (check the microphone)"
@@ -261,7 +263,7 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/models" => "browse and select a model",
         "/mcp" => "MCP servers: /mcp (panel) · /mcp test <server> · /mcp reconnect <server>",
         "/agents" => {
-            "agents dcode-ai can delegate to: /agents · /agents <name> (its file) · /agents new"
+            "agents dcode-ai can delegate to: /agents · /agents <name> (its file) · /agents new · /agents running (this session's sub-agents)"
         }
         "/logs" => "show session event log",
         "/attach" => "attach a file or image",

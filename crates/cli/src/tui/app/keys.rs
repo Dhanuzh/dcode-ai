@@ -650,7 +650,7 @@ pub(super) fn handle_key_event(
     // Typing while the agents panel has focus goes back to the composer
     // (`x` stays the panel's stop key).
     if is(Modal::SubAgents)
-        && matches!(key.code, KeyCode::Char(c) if c != 'x')
+        && matches!(key.code, KeyCode::Char(c) if !matches!(c, 'x' | 'r' | 'i'))
         && !key
             .modifiers
             .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
@@ -678,18 +678,42 @@ pub(super) fn handle_key_event(
                         (g.subagent_modal_index + 1).min(g.subagents.len().saturating_sub(1));
                 }
             }
+            // Read-only view: the main agent stays current.
             (KeyCode::Enter, _) => {
                 if let Some(row) = g.subagents.get(g.subagent_modal_index) {
                     let id = row.id.clone();
+                    let _ = cmd_tx.send(TuiCmd::ViewSubagent(id));
+                }
+            }
+            // Switch to its session; risky while work is going on, so then
+            // a second `r` confirms.
+            (KeyCode::Char('r'), _) => {
+                if let Some(row) = g.subagents.get(g.subagent_modal_index) {
+                    let id = row.id.clone();
+                    if let Some(warning) = switch_warning(g, &id) {
+                        g.switch_confirm = Some((id, std::time::Instant::now()));
+                        g.show_toast(warning, crate::tui::state::ToastKind::Info);
+                    } else {
+                        g.switch_confirm = None;
+                        g.close_subagent_modal();
+                        let _ = cmd_tx.send(TuiCmd::SwitchToSubagent(id));
+                    }
+                }
+            }
+            (KeyCode::Char('i'), _) => {
+                if let Some(row) = g.subagents.get(g.subagent_modal_index) {
+                    let id = row.id.clone();
                     g.close_subagent_modal();
-                    let _ = cmd_tx.send(TuiCmd::ResumeSession(id));
+                    let _ = cmd_tx.send(TuiCmd::InsertSubagentResult(id));
                 }
             }
             // Stop the selected background sub-agent.
             (KeyCode::Char('x'), _) => {
                 if let Some(row) = g.subagents.get(g.subagent_modal_index).cloned() {
+                    let parked = crate::tui::subagent_nav::stop_parked(g, &row.id);
                     let msg = match (&g.agents_registry, row.running) {
                         (_, false) => format!("{} isn't running", row.id),
+                        _ if parked.is_some() => parked.unwrap_or_default(),
                         (Some(reg), true) => {
                             let (found, text) = dcode_ai_core::tools::spawn_subagent::stop_agent(
                                 reg,
@@ -2113,6 +2137,38 @@ fn handle_explorer_key(key: KeyEvent, g: &mut TuiSessionState) -> bool {
     };
     g.file_map = files;
     handled
+}
+
+/// Window for the second `r` that confirms a risky switch.
+const SWITCH_CONFIRM_WINDOW: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Why switching to sub-agent `id` needs a second `r` — the main agent is
+/// mid-turn or sub-agents are running — or `None` when it can go now (or
+/// this is the confirming press).
+fn switch_warning(g: &crate::tui::state::TuiSessionState, id: &str) -> Option<String> {
+    let confirmed = g
+        .switch_confirm
+        .as_ref()
+        .is_some_and(|(pending, at)| pending == id && at.elapsed() <= SWITCH_CONFIRM_WINDOW);
+    if confirmed {
+        return None;
+    }
+    let busy = g.busy || g.current_busy_state.is_active();
+    let running = g.subagents.iter().filter(|r| r.running).count();
+    if !busy && running == 0 {
+        return None;
+    }
+    let mut why = Vec::new();
+    if busy {
+        why.push("main agent busy (switches after this turn)".to_string());
+    }
+    if running > 0 {
+        why.push(format!(
+            "{running} sub-agent{} running (they keep going; results come back on /back)",
+            if running == 1 { "" } else { "s" }
+        ));
+    }
+    Some(format!("{} — r again to switch", why.join(" · ")))
 }
 
 #[cfg(test)]

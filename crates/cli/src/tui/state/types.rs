@@ -184,6 +184,9 @@ pub struct SubagentRow {
     pub tokens: u64,
     /// Finished and out of the agents panel (still in Ctrl+G / dashboard).
     pub dismissed: bool,
+    /// Where it works (its worktree, or the shared workspace) and its branch.
+    pub workspace: Option<std::path::PathBuf>,
+    pub branch: Option<String>,
 }
 
 impl SubagentRow {
@@ -194,9 +197,38 @@ impl SubagentRow {
         Some(end.saturating_duration_since(start).as_secs())
     }
 
+    /// Finished with an error (or was stopped).
+    pub fn failed(&self) -> bool {
+        if self.running {
+            return false;
+        }
+        let d = self.detail.to_ascii_lowercase();
+        self.phase == "done" && (d.contains("fail") || d.contains("error") || d.contains("stopped"))
+    }
+
     /// Shown in the agents panel under the composer.
     pub fn in_panel(&self) -> bool {
         self.running || !self.dismissed
+    }
+}
+
+/// A background-agent registry left behind by a session switch.
+#[derive(Clone)]
+pub struct ParkedAgents {
+    /// The session that started these agents.
+    pub owner: String,
+    pub registry: dcode_ai_core::tools::spawn_subagent::BackgroundAgents,
+    /// Agent ids already reported (row marked done / notification queued).
+    pub settled: std::collections::HashSet<String>,
+    /// Agent ids whose notification was handed to the owner.
+    pub notified: std::collections::HashSet<String>,
+}
+
+impl std::fmt::Debug for ParkedAgents {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ParkedAgents")
+            .field("owner", &self.owner)
+            .finish_non_exhaustive()
     }
 }
 
@@ -719,6 +751,18 @@ pub struct TuiSessionState {
     pub subagent_modal_index: usize,
     /// The session's background sub-agents, so `x` in the list stops one.
     pub agents_registry: Option<dcode_ai_core::tools::spawn_subagent::BackgroundAgents>,
+    /// Registries of sessions switched away from while their background
+    /// agents still ran; their results are reported when that session is
+    /// current again (`tick_parked_agents`).
+    pub parked_agents: Vec<ParkedAgents>,
+    /// Sessions switched away from via the agents panel (`r`), newest last;
+    /// `/back` returns to the top one.
+    pub session_back_stack: Vec<String>,
+    /// The current session's parent, when it is a sub-agent's session.
+    pub parent_session: Option<String>,
+    /// First `r` on a risky switch: (agent id, when); a second `r` inside
+    /// the window switches.
+    pub switch_confirm: Option<(String, Instant)>,
     /// Transcript search popup (`Ctrl+F`).
     pub transcript_search_open: bool,
     pub transcript_search_query: String,

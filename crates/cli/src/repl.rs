@@ -298,6 +298,16 @@ impl Repl {
     }
 
     /// Start the loop's next run when it's due and the session is idle.
+    /// A saved session's messages (empty when it is not saved yet).
+    async fn load_session_messages(&self, id: &str) -> Vec<dcode_ai_common::message::Message> {
+        let store = dcode_ai_runtime::session_store::SessionStore::new(
+            self.runtime
+                .workspace_root()
+                .join(&self.runtime.config().session.history_dir),
+        );
+        store.load(id).await.map(|s| s.messages).unwrap_or_default()
+    }
+
     fn tick_loop(&mut self, st: &Arc<Mutex<TuiSessionState>>, pending: &mut VecDeque<TuiCmd>) {
         let Some(task) = self.loop_task.as_mut() else {
             return;
@@ -521,7 +531,7 @@ fn keymaps_help_lines() -> Vec<String> {
         "Session".into(),
         "  Ctrl+K       Pin latest message".into(),
         "  Ctrl+O       Pinned notes list".into(),
-        "  Ctrl+G       Sub-agent dashboard".into(),
+        "  Ctrl+G       Sub-agents (enter view · r switch · /back returns)".into(),
         "  Ctrl+V       Paste image (Alt+V on Windows/WSL)".into(),
         "  Ctrl+L       Clear screen".into(),
         "  Ctrl+C       Cancel current turn".into(),
@@ -2029,6 +2039,7 @@ impl Repl {
         let steer_inbox = self.runtime.steer_handle();
         if let Ok(mut g) = tui_state.lock() {
             g.agents_registry = Some(self.runtime.background_agents());
+            g.parent_session = self.runtime.snapshot().parent_session_id;
             g.steer_inbox = Some(steer_inbox.clone());
         }
         if self.runtime.config().ui.warm_stt_model {
@@ -2122,6 +2133,14 @@ impl Repl {
                     Ok(Some(cmd)) => pending_cmds.push_back(cmd),
                     Ok(None) => break,
                     Err(_) => {}
+                }
+            }
+            // Background agents of a session switched away from: report the
+            // ones that settled (to their session, once it is current).
+            {
+                let current = self.runtime.session_id().to_string();
+                if let Ok(mut g) = tui_state.lock() {
+                    crate::tui::subagent_nav::tick_parked(&mut g, &current);
                 }
             }
             // Finished background jobs: tell the agent in an automatic turn
@@ -2763,6 +2782,112 @@ impl Repl {
                     let name = line.trim()["/models".len()..].trim().to_string();
                     pending_cmds.push_front(TuiCmd::ApplyModel(name));
                 }
+                // `/back`: return to the session left with `r` in the agents
+                // panel (else this sub-agent's parent).
+                TuiCmd::Submit(line) if line.trim() == "/back" => {
+                    let current = self.runtime.session_id().to_string();
+                    let target = tui_state.lock().ok().and_then(|mut g| {
+                        while let Some(id) = g.session_back_stack.pop() {
+                            if id != current {
+                                return Some(id);
+                            }
+                        }
+                        None
+                    });
+                    match target.or_else(|| self.runtime.snapshot().parent_session_id) {
+                        Some(id) => pending_cmds.push_front(TuiCmd::ResumeSession(id)),
+                        None => {
+                            if let Ok(mut g) = tui_state.lock() {
+                                g.push_block(DisplayBlock::System(
+                                    "Already on the main agent — nothing to go back to.".into(),
+                                ));
+                                g.touch_transcript();
+                            }
+                        }
+                    }
+                }
+                // `/agents running`: the agents panel, focused.
+                TuiCmd::Submit(line) if line.trim() == "/agents running" => {
+                    if let Ok(mut g) = tui_state.lock() {
+                        if g.subagents.is_empty() {
+                            g.push_block(DisplayBlock::System(
+                                "No sub-agents in this session yet.".into(),
+                            ));
+                            g.touch_transcript();
+                        } else {
+                            g.open_subagent_modal();
+                        }
+                    }
+                }
+                TuiCmd::ViewSubagent(id) => {
+                    let messages = self.load_session_messages(&id).await;
+                    if let Ok(mut g) = tui_state.lock() {
+                        let row = g.subagents.iter().find(|r| r.id == id).cloned();
+                        let title = row
+                            .as_ref()
+                            .map(|r| {
+                                format!(
+                                    "sub-agent · {}",
+                                    crate::tui::render_helpers::truncate_chars(
+                                        r.task.lines().next().unwrap_or(""),
+                                        50
+                                    )
+                                )
+                            })
+                            .unwrap_or_else(|| format!("sub-agent {id}"));
+                        let lines =
+                            crate::tui::subagent_nav::view_lines(row.as_ref(), &id, &messages);
+                        g.open_info_modal(title, lines);
+                    }
+                }
+                TuiCmd::SwitchToSubagent(id) => {
+                    let current = self.runtime.session_id().to_string();
+                    if id != current
+                        && let Ok(mut g) = tui_state.lock()
+                    {
+                        g.session_back_stack.push(current);
+                    }
+                    pending_cmds.push_front(TuiCmd::ResumeSession(id));
+                }
+                TuiCmd::InsertSubagentResult(id) => {
+                    let registry_out = tui_state.lock().ok().and_then(|g| {
+                        g.agents_registry
+                            .iter()
+                            .chain(g.parked_agents.iter().map(|p| &p.registry))
+                            .find_map(|reg| crate::tui::subagent_nav::registry_output(reg, &id))
+                    });
+                    let messages = if registry_out
+                        .as_deref()
+                        .is_some_and(|o| !o.trim().is_empty())
+                    {
+                        Vec::new()
+                    } else {
+                        self.load_session_messages(&id).await
+                    };
+                    let report =
+                        crate::tui::subagent_nav::report(registry_out.as_deref(), &messages);
+                    if let Ok(mut g) = tui_state.lock() {
+                        match report {
+                            Some(r) => {
+                                let text = crate::tui::subagent_nav::report_for_composer(&id, &r);
+                                let mut composed = g.input_buffer.clone();
+                                if !composed.is_empty() && !composed.ends_with('\n') {
+                                    composed.push('\n');
+                                }
+                                composed.push_str(&text);
+                                g.set_input_text(composed);
+                                g.show_toast(
+                                    "Report in the composer — add your words and send",
+                                    crate::tui::state::ToastKind::Info,
+                                );
+                            }
+                            None => g.show_toast(
+                                "No report yet — it hasn't replied",
+                                crate::tui::state::ToastKind::Info,
+                            ),
+                        }
+                    }
+                }
                 TuiCmd::Submit(line)
                     if line.trim() == "/resume" || line.trim().starts_with("/resume ") =>
                 {
@@ -2807,6 +2932,12 @@ impl Repl {
                                 .push(DisplayBlock::System("Already on this session.".into()));
                         }
                     } else {
+                        // Background agents of the session being left keep
+                        // running; park their registry so their results
+                        // still reach it (`tick_parked`).
+                        if let Ok(mut g) = tui_state.lock() {
+                            crate::tui::subagent_nav::park(&mut g, &current);
+                        }
                         let safe_mode = self.safe_mode;
                         match self
                             .runtime
@@ -2845,11 +2976,19 @@ impl Repl {
                                     &new_log, &saved, &tui_state,
                                 )
                                 .await;
+                                let parent = self.runtime.snapshot().parent_session_id;
+                                let registry = self.runtime.background_agents();
                                 if let Ok(mut g) = tui_state.lock() {
                                     let restored = g.blocks.len();
+                                    let whose = match &parent {
+                                        Some(p) => format!(" · sub-agent of {p} · /back to return"),
+                                        None => String::new(),
+                                    };
                                     g.push_block(DisplayBlock::System(format!(
-                                        "Resumed session {session_id} — {restored} messages restored"
+                                        "Resumed session {session_id} — {restored} messages restored{whose}"
                                     )));
+                                    g.parent_session = parent;
+                                    g.agents_registry = Some(registry);
                                     g.transcript_follow_tail = true;
                                     g.touch_transcript();
                                     g.set_busy(false);

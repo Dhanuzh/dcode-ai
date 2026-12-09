@@ -1133,6 +1133,11 @@ pub(crate) fn slash_values(
             "stop it and connect again".into(),
         ));
     }
+    out.push((
+        "/agents".into(),
+        "running".into(),
+        "this session's sub-agents (enter view · r switch · /back)".into(),
+    ));
     let defs = dcode_ai_core::agent_defs::discover(
         workspace,
         &dcode_ai_common::plugins::enabled_plugins(),

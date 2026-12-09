@@ -57,6 +57,7 @@ pub mod split;
 pub mod state;
 pub mod statusline;
 pub mod stream_pacing;
+pub mod subagent_nav;
 pub mod sudo_prompt;
 pub mod team;
 pub mod term_pane;

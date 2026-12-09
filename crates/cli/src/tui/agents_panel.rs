@@ -1,7 +1,9 @@
 //! The agents panel under the composer (Claude Code's background-agents
 //! list): one row per sub-agent with its task, latest step, time and tokens.
-//! `↓` on an empty composer (or Ctrl+G) focuses it: `↑↓` select, Enter
-//! opens, `x` stops, Esc goes back.
+//! `↓` on an empty composer (or Ctrl+G, or `/agents running`) focuses it:
+//! `↑↓` select, Enter views its conversation (read-only), `r` switches to
+//! its session (`/back` returns), `i` puts its report in the composer, `x`
+//! stops it, Esc goes back.
 
 use crate::tui::render_helpers::truncate_chars;
 use crate::tui::state::{SubagentRow, TuiSessionState};
@@ -12,6 +14,9 @@ use ratatui::text::{Line, Span};
 /// Rows shown at once; the rest is `+ N more` (focused: the window follows
 /// the selection).
 pub const MAX_ROWS: usize = 6;
+
+/// The key hint under a focused panel.
+pub const HINT: &str = "  ↑↓ select · enter view · r switch · i insert · x stop · esc back";
 
 /// Indices into `g.subagents` the panel lists. Focused: every agent (the
 /// selection indexes `g.subagents`); otherwise running ones and those that
@@ -64,12 +69,17 @@ fn panel_lines(
         .iter()
         .map(|&i| row_line(&agents[i], selected == Some(i), width))
         .collect();
-    let more = rows.len() - shown.len();
+    let above = first;
+    let below = rows.len() - first - shown.len();
+    let more = above + below;
     let muted = Style::default().fg(theme::muted());
     if selected.is_some() {
-        let mut hint = String::from("  ↑↓ select · enter open · x stop · esc back");
-        if more > 0 {
-            hint.push_str(&format!(" · {more} more"));
+        let mut hint = String::from(HINT);
+        if above > 0 {
+            hint.push_str(&format!(" · ↑ {above} above"));
+        }
+        if below > 0 {
+            hint.push_str(&format!(" · ↓ {below} more"));
         }
         out.push(Line::from(Span::styled(hint, muted)));
     } else if more > 0 {
@@ -83,7 +93,9 @@ fn row_line(a: &SubagentRow, selected: bool, width: usize) -> Line<'static> {
     let muted = Style::default().fg(theme::muted());
     let (dot, dot_color) = if a.running {
         ("◐", theme::warn())
-    } else if a.phase == "done" && !a.detail.to_ascii_lowercase().contains("fail") {
+    } else if a.failed() {
+        ("✗", theme::error())
+    } else if a.phase == "done" {
         ("●", theme::success())
     } else {
         ("○", theme::muted())
@@ -103,7 +115,9 @@ fn row_line(a: &SubagentRow, selected: bool, width: usize) -> Line<'static> {
     let room = width.saturating_sub(4 + stats.chars().count() + 2);
     let task_w = (room * 2 / 5).clamp(12.min(room), 40);
     let task = truncate_chars(a.task.lines().next().unwrap_or(""), task_w);
-    let step = if a.phase.is_empty() {
+    let step = if a.failed() {
+        format!("failed · {}", a.detail.replace('\n', " "))
+    } else if a.phase.is_empty() {
         String::new()
     } else if a.phase == "provider_request" {
         // A model turn starting: "Starting model turn 3" says nothing more.
@@ -232,6 +246,28 @@ mod tests {
         assert!(t.contains("❯ ◐ t7"), "{t}");
         assert!(!t.contains("t0  "), "window moved past the top: {t}");
         assert!(t.contains("esc back"), "{t}");
+        assert!(t.contains("enter view · r switch · i insert"), "{t}");
+        assert!(t.contains("↑ 2 above"), "{t}");
+        assert!(!t.contains("more"), "nothing below the last row: {t}");
+    }
+
+    #[test]
+    fn hidden_rows_below_are_counted_while_focused() {
+        let agents: Vec<_> = (0..8).map(|i| agent(&format!("t{i}"), true, 0)).collect();
+        let rows: Vec<usize> = (0..8).collect();
+        let t = text(&panel_lines(&agents, &rows, Some(0), 80));
+        assert!(t.contains("↓ 2 more"), "{t}");
+        assert!(!t.contains("above"), "{t}");
+    }
+
+    #[test]
+    fn a_failed_agent_says_so() {
+        let mut a = agent("broken", false, 0);
+        a.phase = "done".into();
+        a.detail = "error: provider timed out".into();
+        let t = text(&panel_lines(&[a], &[0], None, 100));
+        assert!(t.contains("✗ broken"), "{t}");
+        assert!(t.contains("failed · error"), "{t}");
     }
 
     #[test]
