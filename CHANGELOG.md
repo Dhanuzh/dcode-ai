@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.3.7 — 2026-12-10
+
+### New
+- **`wait_for_port` tool.** The agent waits until a local dev server
+  answers on a port (optionally an HTTP path; self-signed https accepted)
+  before opening it in the browser or testing it, instead of hitting
+  "Cannot GET" or sleeping. Local hosts only, read-only, loaded on demand;
+  browser helper agents always have it.
+- **Terminal pane toggle.** `Alt+T` shows / hides the terminal pane — the
+  shell keeps running while hidden. `Alt+W` ends it from anywhere (the
+  conversation, or while hidden). Both can be remapped:
+  `/keymap terminal <key>`, `/keymap close_pane <key>`. A hidden shell that
+  exits tells you once.
+- **`/queue`** lists the messages typed during a turn; `/queue drop <n>`
+  and `/queue clear` remove them. Works while the agent runs.
+- **Sub-agent view keys:** `t` folds tool calls into a count, `]` / `[`
+  jump between messages.
+
+### Fixed
+- Windows build: clippy's unused `mut` in process hardening.
+
 ## 1.3.6 — 2026-12-10
 
 ### New
