@@ -53,6 +53,8 @@ pub fn default_action_key(action: &str) -> Option<KeyCombo> {
         "subagents" | "subagent" => (Char('g'), KeyModifiers::CONTROL),
         "thinking" => (Char('t'), KeyModifiers::CONTROL),
         "clear" => (Char('l'), KeyModifiers::CONTROL),
+        "terminal" | "term" => (Char('t'), KeyModifiers::ALT),
+        "close_pane" | "close" => (Char('w'), KeyModifiers::ALT),
         _ => return None,
     })
 }
@@ -67,6 +69,8 @@ const REMAPPABLE_ACTIONS: &[&str] = &[
     "subagents",
     "thinking",
     "clear",
+    "terminal",
+    "close_pane",
 ];
 
 /// A remappable action's built-in default key and its effective (possibly

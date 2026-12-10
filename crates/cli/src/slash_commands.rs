@@ -137,6 +137,7 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/dashboard",
     "/split",
     "/term",
+    "/queue",
     "/cost",
     "/stats",
     "/insights",
@@ -364,7 +365,10 @@ pub fn slash_command_description(command: &str) -> &'static str {
             "panes beside the conversation: /split [right|below|next|show|term|close] (Alt+\\, Alt+-, Alt+O, Alt+A, Alt+W)"
         }
         "/term" | "/terminal" => {
-            "a shell in a pane beside the conversation (Alt+T) · Alt+O leaves it, Alt+W ends it"
+            "a shell in a pane beside the conversation (Alt+T shows / hides it, the shell keeps running) · Alt+O leaves it, Alt+W ends it"
+        }
+        "/queue" => {
+            "messages typed during a turn: list · drop <n> · clear (works while the agent runs)"
         }
         "/cost" => {
             "token cost for this session · /cost today|week|month: history with cache hits and sub-agents"

@@ -6,6 +6,8 @@
 
 /// What was applied, for `/doctor`.
 pub fn apply() -> Vec<&'static str> {
+    // Nothing is applied on Windows, so `done` is never pushed to there.
+    #[cfg_attr(not(unix), allow(unused_mut))]
     let mut done = Vec::new();
     if std::env::var_os("DCODE_AI_NO_HARDENING").is_some_and(|v| v != "0") {
         return done;

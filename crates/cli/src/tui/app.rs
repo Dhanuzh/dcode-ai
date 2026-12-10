@@ -1425,6 +1425,10 @@ pub fn run_blocking(
             if g.subagent_view.is_some() {
                 crate::tui::subagent_nav::tick_view(&mut g);
             }
+            // A hidden terminal whose shell ended says so, once.
+            if g.split.term.is_some() {
+                g.tick_hidden_terminal();
+            }
             // ── Draw only when it would show something new ──
             let size = crossterm::terminal::size().unwrap_or((0, 0));
             let key = (g.transcript_rev, g.ui_rev, size.0, size.1);
@@ -1903,7 +1907,9 @@ fn keybindings_cheatsheet(bindings: &[crate::tui::keymap::KeyBinding]) -> Vec<St
         "".into(),
         "─── Tools ────────────────────────────────────────────".into(),
         format!("  {}Fold / unfold tool output", k("expand")),
-        "  Alt+\\ / Alt+-      Split: a pane right / below (Alt+O next, Alt+A change, Alt+W close; /split)".into(),
+        "  Alt+\\ / Alt+-      Split: a pane right / below (Alt+O next, Alt+A change; /split)".into(),
+        format!("  {}Terminal pane: open / hide (the shell keeps running)", k("terminal")),
+        format!("  {}Close the focused pane, or end the terminal", k("close_pane")),
         "  Ctrl+X V           Full-screen transcript (expand/scroll/raw)".into(),
         "  Ctrl+X T           Toggle latest tool block collapsed/expanded".into(),
         "  Ctrl+X X           Ctrl+X leader (prefix for shortcuts below)".into(),

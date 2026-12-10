@@ -980,6 +980,23 @@ impl TuiSessionState {
         Ok(())
     }
 
+    /// A hidden terminal (Alt+T) whose shell ended: drop it and say so once,
+    /// so the next Alt+T starts a fresh shell knowingly.
+    pub fn tick_hidden_terminal(&mut self) {
+        let hidden = !self
+            .split
+            .panes
+            .contains(&crate::tui::split::PaneKind::Terminal);
+        if hidden && self.split.term.as_ref().is_some_and(|t| t.exited()) {
+            self.split.term = None;
+            self.split.term_from_inline = false;
+            self.show_toast(
+                "Hidden terminal's shell exited · Alt+T starts a new one",
+                ToastKind::Info,
+            );
+        }
+    }
+
     /// The terminal pane has focus in the dashboard (keys and pastes go to
     /// the shell); with zoom on it fills the screen.
     pub fn terminal_focused(&self) -> bool {
@@ -1008,16 +1025,47 @@ impl TuiSessionState {
                     "Nothing more to show — the side chat is open; sub-agents get panes when they run".to_string()
                 }
             }
+            // Alt+T toggles: a shown terminal hides (its shell keeps
+            // running), a hidden one comes back as it was.
+            A::Term if self.view_mode == ViewMode::Dashboard && self.split.terminal_shown() => {
+                self.split.hide_terminal();
+                self.dash_hits.zoom = false;
+                if self.split.term_from_inline && !self.split.is_split() {
+                    self.toggle_view_mode();
+                }
+                self.split.term_from_inline = false;
+                "Terminal hidden — the shell keeps running · Alt+T shows it again".to_string()
+            }
             A::Term => {
+                let resumed = self.split.term.as_ref().is_some_and(|t| !t.exited());
                 if self.view_mode != ViewMode::Dashboard {
                     self.toggle_view_mode();
+                    self.split.term_from_inline = true;
                 }
                 self.rail_focus = false;
                 self.dash_hits.zoom = false;
                 match self.open_terminal() {
-                    Ok(()) => "Terminal — keys go to the shell · Alt+O back to the conversation · Alt+W ends it".to_string(),
+                    Ok(()) if resumed => "Terminal back — Alt+T hides it · Alt+O to the conversation · Alt+W ends it".to_string(),
+                    Ok(()) => "Terminal — keys go to the shell · Alt+T hides it · Alt+O to the conversation · Alt+W ends it".to_string(),
                     Err(e) => format!("Couldn't start a shell: {e}"),
                 }
+            }
+            // Alt+W in the terminal, or from the conversation while a
+            // terminal exists (shown or hidden): end the shell.
+            A::Close
+                if (self.split.focus == 0
+                    || self.split.focused() == Some(&crate::tui::split::PaneKind::Terminal))
+                    && self.split.close_terminal() =>
+            {
+                self.dash_hits.zoom = false;
+                if self.split.term_from_inline
+                    && !self.split.is_split()
+                    && self.view_mode == ViewMode::Dashboard
+                {
+                    self.toggle_view_mode();
+                }
+                self.split.term_from_inline = false;
+                "Terminal closed — the shell ended · Alt+T starts a new one".to_string()
             }
             A::Close if self.split.close_focused() => "Pane closed".to_string(),
             A::Close if self.split.is_split() => {

@@ -2505,6 +2505,7 @@ fn concurrency_safe(tool: &str) -> bool {
             | "query_symbols"
             | "web_search"
             | "fetch_url"
+            | "wait_for_port"
             | "tool_search"
     )
 }

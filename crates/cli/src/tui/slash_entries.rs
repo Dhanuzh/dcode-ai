@@ -275,12 +275,19 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
         &[("open", false, "the files panel full screen (Esc returns)")],
     ),
     (
+        "/queue",
+        &[
+            ("drop", true, "<n>: remove one queued message"),
+            ("clear", false, "remove all queued messages"),
+        ],
+    ),
+    (
         "/split",
         &[
             ("right", false, "a pane to the right (Alt+\\)"),
             ("below", false, "a pane below (Alt+-)"),
             ("next", false, "write to the next pane (Alt+O)"),
-            ("term", false, "a shell in a pane (Alt+T)"),
+            ("term", false, "a shell in a pane (Alt+T shows / hides)"),
             ("show", false, "change what the focused pane shows (Alt+A)"),
             ("close", false, "close the focused pane (Alt+W)"),
         ],
@@ -1004,6 +1011,7 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
                 "/dash",
                 "/split",
                 "/term",
+                "/queue",
                 "/transcript",
             ],
         ),

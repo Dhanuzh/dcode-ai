@@ -1049,8 +1049,9 @@ pub async fn spawn_child_session(
     }
     if cfg.browser_task {
         // The browser (loaded, not behind a search) and reading files.
-        const KEEP: [&str; 7] = [
+        const KEEP: [&str; 8] = [
             "browser",
+            "wait_for_port",
             "tool_search",
             "read_file",
             "list_directory",
@@ -1062,6 +1063,7 @@ pub async fn spawn_child_session(
             .tools
             .retain_by_name(|name| KEEP.contains(&name));
         sup.agent_mut().tools.activate("browser");
+        sup.agent_mut().tools.activate("wait_for_port");
     }
 
     if !cfg.resume {

@@ -19,6 +19,17 @@ pub fn view_lines(
     messages: &[Message],
     changes: &[String],
 ) -> Vec<String> {
+    view_lines_with(row, id, messages, changes, false)
+}
+
+/// [`view_lines`], with tool-call lines left out when `hide_tools`.
+pub fn view_lines_with(
+    row: Option<&SubagentRow>,
+    id: &str,
+    messages: &[Message],
+    changes: &[String],
+    hide_tools: bool,
+) -> Vec<String> {
     let mut out = Vec::new();
     if let Some(r) = row {
         out.push(format!("Task: {}", r.task.lines().next().unwrap_or("")));
@@ -41,9 +52,9 @@ pub fn view_lines(
     }
     out.push(format!("Session: {id}"));
     out.push(if changes.is_empty() {
-        "esc close · updates live · r in the list switches to it · /back returns".into()
+        "esc close · ] / [ next / previous message · t tools · updates live · r in the list switches to it".into()
     } else {
-        "esc close · m merge / keep / discard its changes · updates live".into()
+        "esc close · m merge / keep / discard its changes · ] / [ messages · t tools · updates live".into()
     });
     out.push(String::new());
     if !changes.is_empty() {
@@ -74,13 +85,19 @@ pub fn view_lines(
                     any = true;
                     push_text(&mut out, "● ", t.trim());
                 }
-                let mut calls = false;
-                for c in m.tool_calls.iter().flatten() {
+                let n = m.tool_calls.as_ref().map_or(0, Vec::len);
+                if n > 0 {
                     any = true;
-                    calls = true;
-                    out.push(format!("  ⎿ {}", tool_call_summary(&c.name, &c.arguments)));
-                }
-                if calls {
+                    if hide_tools {
+                        out.push(format!(
+                            "  ⎿ {n} tool call{} (t shows them)",
+                            if n == 1 { "" } else { "s" }
+                        ));
+                    } else {
+                        for c in m.tool_calls.iter().flatten() {
+                            out.push(format!("  ⎿ {}", tool_call_summary(&c.name, &c.arguments)));
+                        }
+                    }
                     out.push(String::new());
                 }
             }
@@ -195,6 +212,8 @@ pub struct SubagentView {
     checked: std::time::Instant,
     /// (activity lines, running, messages) last drawn.
     drawn: (usize, bool, usize),
+    /// `t`: tool-call lines folded into a count.
+    pub hide_tools: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -232,6 +251,7 @@ impl SubagentView {
             mtime,
             checked: std::time::Instant::now(),
             drawn: (usize::MAX, false, usize::MAX),
+            hide_tools: false,
         }
     }
 }
@@ -292,9 +312,57 @@ fn refresh_view(g: &mut TuiSessionState, force: bool) {
         return;
     }
     view.drawn = sig;
-    let lines = view_lines(row.as_ref(), &view.id, &view.messages, &view.changes);
+    let lines = view_lines_with(
+        row.as_ref(),
+        &view.id,
+        &view.messages,
+        &view.changes,
+        view.hide_tools,
+    );
     g.info_modal_lines = lines;
     g.touch_transcript();
+}
+
+/// `t` in the view: fold tool-call lines into a count, or show them again.
+/// False when no sub-agent view is open.
+pub fn toggle_tools(g: &mut TuiSessionState) -> bool {
+    let Some(view) = g.subagent_view.as_mut() else {
+        return false;
+    };
+    view.hide_tools = !view.hide_tools;
+    refresh_view(g, true);
+    true
+}
+
+/// `]` / `[` in the view: scroll to the next / previous message (yours or
+/// the agent's). False when no sub-agent view is open.
+pub fn jump_message(g: &mut TuiSessionState, forward: bool) -> bool {
+    if g.subagent_view.is_none() {
+        return false;
+    }
+    let starts = |l: &String| l.starts_with("> ") || l.starts_with("● ");
+    let at = g.info_modal_scroll;
+    let target = if forward {
+        g.info_modal_lines
+            .iter()
+            .enumerate()
+            .skip(at + 1)
+            .find(|(_, l)| starts(l))
+            .map(|(i, _)| i)
+    } else {
+        g.info_modal_lines
+            .iter()
+            .enumerate()
+            .take(at)
+            .rev()
+            .find(|(_, l)| starts(l))
+            .map(|(i, _)| i)
+    };
+    if let Some(i) = target {
+        g.info_modal_scroll = i;
+        g.touch_transcript();
+    }
+    true
 }
 
 /// `m` in the view: the sub-agent's merge / keep / discard prompt.
@@ -601,6 +669,19 @@ mod tests {
             tool_call_summary("browser", &serde_json::json!({"action": "snapshot"})),
             "browser snapshot"
         );
+    }
+
+    #[test]
+    fn hidden_tools_fold_into_a_count() {
+        let mut call = Message::assistant("Looking.");
+        call.tool_calls = Some(vec![dcode_ai_common::message::MessageToolCall {
+            id: "t1".into(),
+            name: "read_file".into(),
+            arguments: serde_json::json!({"path": "a.rs"}),
+        }]);
+        let t = view_lines_with(None, "c4", &[call], &[], true).join("\n");
+        assert!(t.contains("1 tool call (t shows them)"), "{t}");
+        assert!(!t.contains("read_file"), "{t}");
     }
 
     #[test]

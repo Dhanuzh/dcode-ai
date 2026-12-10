@@ -2370,6 +2370,7 @@ impl ToolExecutor for BrowserTool {
             name: "browser".into(),
             description: "Control a real web browser (Chrome/Edge, opened in its own window). \
                 Use it to open and test web pages and apps, fill forms and click through flows. \
+                For a local dev server you just started, call wait_for_port first. \
                 Actions: navigate {url}; snapshot (the page as text with numbered elements); \
                 find {query} (only the elements and text that mention it — cheaper than a \
                 snapshot when you know what you are looking for); \

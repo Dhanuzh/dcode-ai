@@ -255,7 +255,10 @@ pub(super) fn handle_key_event(
             KeyCode::Char('\\') | KeyCode::Char('|') => Some(A::Right),
             KeyCode::Char('-') | KeyCode::Char('_') => Some(A::Below),
             KeyCode::Char('o') | KeyCode::Char('O') if open => Some(A::Next),
-            KeyCode::Char('w') | KeyCode::Char('W') if open => Some(A::Close),
+            // Alt+W also ends a terminal that is hidden or not focused.
+            KeyCode::Char('w') | KeyCode::Char('W') if open || g.split.term.is_some() => {
+                Some(A::Close)
+            }
             KeyCode::Char('a') | KeyCode::Char('A') if open => Some(A::Show),
             KeyCode::Char('t') | KeyCode::Char('T') => Some(A::Term),
             _ => None,

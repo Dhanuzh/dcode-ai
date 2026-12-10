@@ -54,6 +54,7 @@ fn hint(name: &str) -> Option<&'static str> {
         "video_render" => {
             "render a recorded demo video: narration, cuts, zooms, cursor, captions, cards, 9:16 short, chapters, thumbnails, music"
         }
+        "wait_for_port" => "wait until a local dev server answers on a port (before opening it)",
         "notebook_edit" => "edit Jupyter notebooks",
         "inspect_binary" => "look inside binary files",
         "query_symbols" => "find code symbols",

@@ -12,6 +12,18 @@ pub(super) fn info(key: KeyEvent, g: &mut TuiSessionState) -> KeyFlow {
     {
         return KeyFlow::Continue;
     }
+    // `t` folds tool calls, `]` / `[` jump between messages.
+    if key.modifiers == KeyModifiers::NONE || key.modifiers == KeyModifiers::SHIFT {
+        let done = match key.code {
+            KeyCode::Char('t') => crate::tui::subagent_nav::toggle_tools(g),
+            KeyCode::Char(']') => crate::tui::subagent_nav::jump_message(g, true),
+            KeyCode::Char('[') => crate::tui::subagent_nav::jump_message(g, false),
+            _ => false,
+        };
+        if done {
+            return KeyFlow::Continue;
+        }
+    }
     let mapped = match (key.code, key.modifiers) {
         (KeyCode::Esc, _) | (KeyCode::Enter, _) | (KeyCode::Char('q'), KeyModifiers::NONE) => {
             Some(InfoModalKey::Close)

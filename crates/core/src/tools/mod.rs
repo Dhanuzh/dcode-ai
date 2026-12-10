@@ -30,6 +30,7 @@ pub mod tool_search;
 pub mod types;
 pub mod update_plan;
 pub mod video;
+pub mod wait_for_port;
 pub mod web_search;
 pub mod write_file;
 
@@ -151,8 +152,9 @@ impl ToolRegistry {
 
     /// Built-in tools used rarely enough to load only on demand: their
     /// schemas would otherwise be sent with every request.
-    pub const RARELY_USED: [&'static str; 13] = [
+    pub const RARELY_USED: [&'static str; 14] = [
         "browser",
+        "wait_for_port",
         "record_start",
         "record_stop",
         "record_note",
@@ -212,6 +214,7 @@ impl ToolRegistry {
         )));
         registry.register(Box::new(web_search::WebSearchTool::new(web_config.clone())));
         registry.register(Box::new(fetch_url::FetchUrlTool::new(web_config)));
+        registry.register(Box::new(wait_for_port::WaitForPortTool));
         registry.register(Box::new(update_plan::UpdatePlanTool::new()));
         registry
     }

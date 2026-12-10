@@ -23,6 +23,7 @@ pub fn metadata(name: &str) -> ToolUi {
         "list_directory" => ("L", "List", "file"),
         "search" | "search_code" => ("S", "Search", "search"),
         "fetch_url" => ("F", "Fetch", "web"),
+        "wait_for_port" => ("⧗", "Wait", "web"),
         "web_search" => ("W", "Web Search", "web"),
         "write_file" => ("W", "Write", "edit"),
         "edit_file" => ("E", "Update", "edit"),
@@ -177,6 +178,7 @@ fn preview_keys(tool: &str) -> &'static [&'static str] {
         "web_search" => &["query", "q"],
         "browser" => &["url", "action", "expression", "key"],
         "fetch_url" => &["url"],
+        "wait_for_port" => &["port", "path"],
         "search" | "search_code" => &["pattern", "query", "path"],
         "read_file" | "list_directory" | "write_file" | "edit_file" | "notebook_edit"
         | "replace_match" | "create_directory" | "rename_path" | "move_path" | "copy_path"

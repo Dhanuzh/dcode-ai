@@ -68,6 +68,9 @@ pub struct SplitWorkspace {
     /// The shell behind a terminal pane; kept while the pane shows
     /// something else, ended when the pane closes.
     pub term: Option<std::sync::Arc<crate::tui::term_pane::TermSession>>,
+    /// Alt+T switched from the inline view to the dashboard to show the
+    /// terminal: hiding it goes back to inline.
+    pub term_from_inline: bool,
 }
 
 /// What's kept between runs (`~/.dcode-ai/tui.json`): how many panes of
@@ -137,6 +140,37 @@ impl SplitWorkspace {
         let i = self.focus.checked_sub(1).unwrap_or(self.panes.len() - 1);
         self.panes[i] = PaneKind::Terminal;
         self.focus = i + 1;
+    }
+
+    /// Whether the terminal pane is on screen with a live shell.
+    pub fn terminal_shown(&self) -> bool {
+        self.panes.contains(&PaneKind::Terminal) && self.term.as_ref().is_some_and(|t| !t.exited())
+    }
+
+    /// Takes the terminal pane off the screen; the shell keeps running and
+    /// comes back with it (Alt+T). False when no terminal pane is shown.
+    pub fn hide_terminal(&mut self) -> bool {
+        let Some(i) = self.panes.iter().position(|p| *p == PaneKind::Terminal) else {
+            return false;
+        };
+        self.panes.remove(i);
+        self.focus = 0;
+        true
+    }
+
+    /// Ends the shell and takes its pane away, shown or hidden. False when
+    /// there is no terminal.
+    pub fn close_terminal(&mut self) -> bool {
+        let pane = self.panes.iter().position(|p| *p == PaneKind::Terminal);
+        if pane.is_none() && self.term.is_none() {
+            return false;
+        }
+        if let Some(i) = pane {
+            self.panes.remove(i);
+        }
+        self.term = None;
+        self.focus = 0;
+        true
     }
 
     /// Adds a pane (right, or below) and focuses it. False when full.
@@ -512,6 +546,28 @@ pub fn render_terminal(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_the_terminal_keeps_the_other_panes() {
+        let mut w = SplitWorkspace::default();
+        w.show_terminal(false);
+        w.panes.push(PaneKind::Side);
+        assert!(w.hide_terminal());
+        assert_eq!(w.panes, vec![PaneKind::Side]);
+        assert_eq!(w.focus, 0);
+        assert!(!w.hide_terminal(), "nothing left to hide");
+    }
+
+    #[test]
+    fn closing_the_terminal_ends_it_shown_or_hidden() {
+        let mut w = SplitWorkspace::default();
+        assert!(!w.close_terminal(), "no terminal yet");
+        w.show_terminal(false);
+        w.panes.push(PaneKind::Side);
+        assert!(w.close_terminal());
+        assert_eq!(w.panes, vec![PaneKind::Side]);
+        assert!(w.term.is_none());
+    }
 
     fn agent(id: &str, running: bool) -> SubagentRow {
         SubagentRow {

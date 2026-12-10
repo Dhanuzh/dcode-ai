@@ -40,7 +40,7 @@ Press `?` on an empty prompt (or `F1`) for the full list.
 | `Ctrl+F` | Find in the conversation: type to search, Enter/↓ next match, ↑ previous, Esc close |
 | `Ctrl+R` | Search prompt history |
 | `Enter` while the agent works | Send now: the agent reads the message at its next step (after the current tool calls) and answers it in the same turn |
-| `Tab` / `Alt+Enter` while the agent works | Queue the message to send after the turn (commands like `/…` and `!…` queue too, except UI-only ones — `/term`, `/split …`, `/btw`, `/agents running`, `/browser [use …]` — and Enter on an agent in the agents panel, which act at once) |
+| `Tab` / `Alt+Enter` while the agent works | Queue the message to send after the turn (commands like `/…` and `!…` queue too, except UI-only ones — `/term`, `/split …`, `/btw`, `/agents running`, `/browser [use …]`, `/queue` — and Enter on an agent in the agents panel, which act at once). `/queue` lists queued messages; `/queue drop <n>` and `/queue clear` remove them |
 | `↑` on an empty prompt | Take unsent messages back to edit; `Esc` also puts them back |
 
 ### In the prompt

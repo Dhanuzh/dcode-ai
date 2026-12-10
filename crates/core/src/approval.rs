@@ -332,6 +332,8 @@ impl ApprovalPolicy {
                 | "query_symbols"
                 | "web_search"
                 | "fetch_url"
+                // Connects only to a local port until it answers.
+                | "wait_for_port"
                 | "ask_question"
                 | "update_plan"
                 | "context_archive"

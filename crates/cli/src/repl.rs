@@ -2744,6 +2744,20 @@ impl Repl {
                     self.handle_command("/sessions", ReplOutput::Tui(&tui_state))
                         .await?;
                 }
+                // `/queue`: the messages typed during a turn (also runs
+                // mid-turn, see `tui::mid_turn`).
+                TuiCmd::Submit(line)
+                    if line.trim() == "/queue" || line.trim_start().starts_with("/queue ") =>
+                {
+                    if !crate::tui::mid_turn::run(&line, &tui_state).await
+                        && let Ok(mut g) = tui_state.lock()
+                    {
+                        g.push_block(DisplayBlock::System(
+                            "usage: /queue · /queue drop <n> · /queue clear".into(),
+                        ));
+                        g.touch_transcript();
+                    }
+                }
                 // `/resume` opens the picker; `/resume <id>` (or its last
                 // digits) switches straight to that session — Claude Code's
                 // `/resume`.

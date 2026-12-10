@@ -171,9 +171,9 @@ pub(super) fn queued_lines(g: &TuiSessionState, width: usize) -> Vec<Line<'stati
     }
     let more = total.saturating_sub(4);
     let hint = if more > 0 {
-        format!("    +{more} more · ↑ to edit")
+        format!("    +{more} more · ↑ to edit · /queue to drop")
     } else {
-        "    ↑ to edit".to_string()
+        "    ↑ to edit · /queue to drop".to_string()
     };
     out.push(Line::from(Span::styled(hint, muted)));
     out
