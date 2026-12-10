@@ -2515,6 +2515,14 @@ pub struct WebConfig {
     pub user_agent: String,
     #[serde(default)]
     pub webhooks: Vec<WebhookConfig>,
+    /// Which browser the `browser` tool drives: `auto` (a running dsurf,
+    /// else Chrome/Edge), `chrome` or `dsurf`. `/browser use …` changes it.
+    #[serde(default = "default_browser_backend")]
+    pub browser: String,
+}
+
+fn default_browser_backend() -> String {
+    "auto".into()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
@@ -2532,6 +2540,7 @@ impl Default for WebConfig {
             default_search_limit: 5,
             user_agent: "dcode-ai/0.5 (+https://github.com/user/dcode-ai)".into(),
             webhooks: Vec::new(),
+            browser: default_browser_backend(),
         }
     }
 }
@@ -2552,6 +2561,9 @@ impl WebConfig {
         }
         if let Some(webhooks) = partial.webhooks {
             self.webhooks = webhooks;
+        }
+        if let Some(browser) = partial.browser {
+            self.browser = browser;
         }
     }
 }
@@ -3009,6 +3021,7 @@ struct PartialWebConfig {
     default_search_limit: Option<usize>,
     user_agent: Option<String>,
     webhooks: Option<Vec<WebhookConfig>>,
+    browser: Option<String>,
 }
 
 fn default_true() -> bool {

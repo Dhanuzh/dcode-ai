@@ -40,7 +40,7 @@ Press `?` on an empty prompt (or `F1`) for the full list.
 | `Ctrl+F` | Find in the conversation: type to search, Enter/↓ next match, ↑ previous, Esc close |
 | `Ctrl+R` | Search prompt history |
 | `Enter` while the agent works | Send now: the agent reads the message at its next step (after the current tool calls) and answers it in the same turn |
-| `Tab` / `Alt+Enter` while the agent works | Queue the message to send after the turn (commands like `/…` and `!…` always queue) |
+| `Tab` / `Alt+Enter` while the agent works | Queue the message to send after the turn (commands like `/…` and `!…` queue too, except UI-only ones — `/term`, `/split …`, `/btw`, `/agents running`, `/browser [use …]` — and Enter on an agent in the agents panel, which act at once) |
 | `↑` on an empty prompt | Take unsent messages back to edit; `Esc` also puts them back |
 
 ### In the prompt
@@ -97,7 +97,7 @@ Type `/` to see them all with descriptions. The most used:
 | `/diff` | Full-screen diff of every changed file (↑↓ file · Tab · `n`/`p` hunk · `r r` revert hunk · `q` close); `/diff <args>` prints a git diff |
 | `/new`, `/resume`, `/sessions`, `/fork`, `/rename` | Manage sessions (`/resume <id>` jumps straight in; the picker searches titles and what was said; sessions name themselves after the first turn, bare `/rename` picks a new name) |
 | `/export [file\|copy]`, `/share` | The conversation as Markdown with secrets masked: to a file, the clipboard, or a secret GitHub gist (`gh`) |
-| `/browser` | The agent's web browser: `open [url]`, `connect <port>`, `close` (see *Browser control*) |
+| `/browser` | The agent's web browser: `use <auto\|chrome\|dsurf>`, `open [url]`, `connect <port>`, `close` (see *Browser control*) |
 | `/project-config` | Shared `.dcode.toml`: `model` / `mode` save the current one for the team |
 | `/plan`, `/review`, `/fix`, `/test` | Switch agent profile |
 | `/verify` | Read-only review of the uncommitted diff |
@@ -641,6 +641,12 @@ theft). Sign in once in dcode-ai's browser instead — the logins stay.
   in the tab you're looking at instead (dsurf asks first); `/browser dsurf`
   goes back to the agent window. Cookies stay inside dsurf (`/browser
   remember` is not needed). `DCODE_AI_BROWSER_BACKEND=chrome` turns this off.
+- **Pick the browser:** `/browser use chrome`, `/browser use dsurf` or
+  `/browser use auto` (dsurf when it's running, else Chrome — the default)
+  switches at once, even while the agent is working, and saves the choice as
+  the default (`[web] browser = "auto" | "chrome" | "dsurf"` in
+  `~/.dcode-ai/config.toml`). With `dsurf` chosen and dsurf not running,
+  the `browser` tool says so instead of opening Chrome.
 - dsurf's agent panel can also run **on** dcode-ai (dsurf → agent settings →
   dcode-ai): dsurf starts `dcode-ai acp`, and the `browser` tool follows the
   tab you're on, without separate prompts. The panel needs dcode-ai 1.1.3+;

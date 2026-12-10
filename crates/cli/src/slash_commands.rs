@@ -225,7 +225,7 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/speak" => "read the last reply aloud",
         "/terminal-setup" => "make Shift+Enter insert a newline in this terminal",
         "/browser" => {
-            "the agent's web browser: status, open [url], connect <port>, save [name] (recorded steps), close"
+            "the agent's web browser: status, use <auto|chrome|dsurf> (saved default), open [url], connect <port>, dsurf [tab], save [name] (recorded steps), close"
         }
         "/record" => {
             "the agent records itself doing something in the browser, then edits and narrates the video (zooms, highlights, privacy blur, voice, captions, chapters, music): /record [--stills] <what to show>"

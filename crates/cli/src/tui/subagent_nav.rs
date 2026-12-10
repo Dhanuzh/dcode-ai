@@ -62,22 +62,26 @@ pub fn view_lines(
                     continue;
                 }
                 any = true;
-                push_text(&mut out, "> ", &t);
+                let (task, hidden) = task_part(&t);
+                if hidden {
+                    out.push("  (spawn instructions and parent context hidden)".into());
+                }
+                push_text(&mut out, "> ", task);
             }
             Role::Assistant => {
                 let t = m.content.event_preview();
                 if !t.trim().is_empty() {
                     any = true;
-                    push_text(&mut out, "⏺ ", t.trim());
+                    push_text(&mut out, "● ", t.trim());
                 }
+                let mut calls = false;
                 for c in m.tool_calls.iter().flatten() {
                     any = true;
-                    let args = c.arguments.to_string().replace('\n', " ");
-                    out.push(format!(
-                        "  ⎿ {}({})",
-                        c.name,
-                        truncate_chars(&args, VIEW_ARGS_CHARS)
-                    ));
+                    calls = true;
+                    out.push(format!("  ⎿ {}", tool_call_summary(&c.name, &c.arguments)));
+                }
+                if calls {
+                    out.push(String::new());
                 }
             }
             Role::Tool => {}
@@ -93,6 +97,77 @@ pub fn view_lines(
         out.extend(r.log.iter().map(|l| format!("  {l}")));
     }
     out
+}
+
+/// A spawned agent's first message is its instructions, the parent's
+/// context and then `## Your Task`: only the task is worth reading. Returns
+/// the part to show and whether anything was left out.
+fn task_part(text: &str) -> (&str, bool) {
+    const MARK: &str = "## Your Task";
+    match text.rfind(MARK) {
+        Some(i) if i > 0 => (text[i + MARK.len()..].trim(), true),
+        _ => (text, false),
+    }
+}
+
+/// `browser navigate · https://…`, `read_file · src/main.rs`: the tool and
+/// its telling arguments, not the raw JSON.
+fn tool_call_summary(name: &str, args: &serde_json::Value) -> String {
+    const KEYS: &[&str] = &[
+        "url",
+        "path",
+        "file_path",
+        "command",
+        "query",
+        "pattern",
+        "ref",
+        "text",
+        "key",
+        "task",
+        "description",
+        "prompt",
+    ];
+    let one_line = |s: &str| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let Some(obj) = args.as_object() else {
+        let raw = one_line(&args.to_string());
+        return if raw == "null" || raw.is_empty() {
+            name.to_string()
+        } else {
+            format!("{name} · {}", truncate_chars(&raw, VIEW_ARGS_CHARS))
+        };
+    };
+    let mut head = name.to_string();
+    if let Some(a) = obj.get("action").and_then(|v| v.as_str()) {
+        head.push(' ');
+        head.push_str(a);
+    }
+    let mut parts: Vec<String> = KEYS
+        .iter()
+        .filter_map(|k| match obj.get(*k)? {
+            serde_json::Value::String(v) if !v.trim().is_empty() => Some(one_line(v)),
+            serde_json::Value::Number(n) => Some(format!("{k} {n}")),
+            _ => None,
+        })
+        .take(2)
+        .collect();
+    if parts.is_empty() {
+        let rest: serde_json::Map<String, serde_json::Value> = obj
+            .iter()
+            .filter(|(k, _)| k.as_str() != "action")
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if !rest.is_empty() {
+            parts.push(one_line(&serde_json::Value::Object(rest).to_string()));
+        }
+    }
+    if parts.is_empty() {
+        head
+    } else {
+        format!(
+            "{head} · {}",
+            truncate_chars(&parts.join(" · "), VIEW_ARGS_CHARS)
+        )
+    }
 }
 
 fn push_text(out: &mut Vec<String>, lead: &str, text: &str) {
@@ -495,13 +570,36 @@ mod tests {
         assert!(t.contains("Status: running"), "{t}");
         assert!(t.contains("Branch: dcode-ai/c1"), "{t}");
         assert!(t.contains("> audit the UI"), "{t}");
-        assert!(t.contains("⏺ Looking now."), "{t}");
-        assert!(t.contains("⎿ read_file({\"path\":\"src/main.rs\"})"), "{t}");
+        assert!(t.contains("● Looking now."), "{t}");
+        assert!(t.contains("⎿ read_file · src/main.rs"), "{t}");
         assert!(!t.contains("fn main"), "tool output is left out: {t}");
         assert!(!t.contains("sys"), "{t}");
         assert!(
             t.contains("Recent activity:\n  read_file · src/main.rs"),
             "{t}"
+        );
+    }
+
+    #[test]
+    fn view_shows_only_the_task_of_a_spawn_prompt() {
+        let prompt = "You are a browser helper agent.\n\n## Parent Context\n[User]: long\n\n## Your Task\nOpen https://example.com";
+        let msgs = vec![Message::user(prompt)];
+        let t = view_lines(None, "c3", &msgs, &[]).join("\n");
+        assert!(t.contains("> Open https://example.com"), "{t}");
+        assert!(t.contains("parent context hidden"), "{t}");
+        assert!(!t.contains("[User]: long"), "{t}");
+    }
+
+    #[test]
+    fn tool_calls_read_as_a_short_line() {
+        let s = tool_call_summary(
+            "browser",
+            &serde_json::json!({"action": "navigate", "url": "https://example.com"}),
+        );
+        assert_eq!(s, "browser navigate · https://example.com");
+        assert_eq!(
+            tool_call_summary("browser", &serde_json::json!({"action": "snapshot"})),
+            "browser snapshot"
         );
     }
 
@@ -549,7 +647,7 @@ mod tests {
         std::fs::write(&file, serde_json::to_string(&state).unwrap()).unwrap();
         g.subagent_view.as_mut().unwrap().checked -= VIEW_REFRESH;
         tick_view(&mut g);
-        assert!(g.info_modal_lines.join("\n").contains("⏺ halfway there"));
+        assert!(g.info_modal_lines.join("\n").contains("● halfway there"));
         state.messages.clear();
 
         // Closed: forgotten.

@@ -243,6 +243,11 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
         "/browser",
         &[
             ("status", false, "what it's connected to"),
+            (
+                "use",
+                true,
+                "<auto|chrome|dsurf>: which browser (saved as default)",
+            ),
             ("open", false, "open it (optionally a url)"),
             ("connect", true, "<port>"),
             ("save", false, "save the recorded steps"),

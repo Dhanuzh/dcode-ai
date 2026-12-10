@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.3.6 — 2026-12-10
+
+### New
+- **Pick the agent's browser.** `/browser use chrome`, `/browser use dsurf`
+  or `/browser use auto` (dsurf when it's running, else Chrome — as before)
+  switches at once and saves the default as `[web] browser` in
+  `~/.dcode-ai/config.toml`. With `dsurf` chosen and dsurf not running, the
+  `browser` tool says so instead of opening Chrome. `/browser` shows the
+  choice.
+
+### Fixed
+- **Enter in the agents panel works while the agent runs.** The sub-agent
+  view opened only after the turn ended; now it opens at once.
+- **UI-only commands don't wait for the turn.** `/term`, `/split <where>`,
+  `/btw …`, `/agents running` and `/browser [use …]` act immediately instead
+  of queueing "after this turn". Commands that need the session still queue,
+  in order.
+- **Readable sub-agent view.** A spawned agent's first message shows only
+  its task (instructions and parent context hidden), tool calls read as one
+  line (`browser navigate · https://…`) instead of raw JSON, replies use `●`
+  (the wide `⏺` overlapped text in some fonts), long lines wrap under their
+  own text, and messages, replies and tool lines are coloured.
+
 ## 1.3.5 — 2026-12-09
 
 ### New

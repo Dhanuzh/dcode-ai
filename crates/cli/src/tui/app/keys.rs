@@ -1618,6 +1618,12 @@ pub(super) fn handle_key_event(
                 // Enter: the agent reads it at its next step. Alt+Enter, and
                 // commands (`/…`, `!…`, `#…`), wait for the turn to end.
                 let command = matches!(expanded.trim_start().chars().next(), Some('/' | '!' | '#'));
+                // UI-only commands (`/term`, `/split …`, `/browser use …`)
+                // run now: the session loop takes them between turn steps.
+                if command && crate::tui::mid_turn::runs_mid_turn(&expanded) {
+                    let _ = cmd_tx.send(TuiCmd::Submit(expanded));
+                    return KeyFlow::Continue;
+                }
                 if mods.contains(KeyModifiers::ALT) || command || !g.steer(expanded.clone()) {
                     g.followup_queue.push_back(expanded);
                 }

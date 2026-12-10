@@ -2838,44 +2838,7 @@ impl Repl {
                     }
                 }
                 TuiCmd::ViewSubagent(id) => {
-                    let state = self.load_session_state(&id).await;
-                    let session_file = self.sessions_dir().join(format!("{id}.json"));
-                    let (messages, worktree, base) = match state {
-                        Some(s) => (s.messages, s.meta.worktree_path, s.meta.base_branch),
-                        None => (Vec::new(), None, None),
-                    };
-                    let task = tui_state
-                        .lock()
-                        .ok()
-                        .and_then(|g| {
-                            g.subagents
-                                .iter()
-                                .find(|r| r.id == id)
-                                .map(|r| r.task.clone())
-                        })
-                        .unwrap_or_default();
-                    let (changes, merge) = match (worktree, base) {
-                        (Some(wt), Some(base)) if wt.exists() => {
-                            tokio::task::spawn_blocking(move || {
-                                crate::tui::subagent_nav::worktree_changes(&wt, &base, &task)
-                            })
-                            .await
-                            .unwrap_or_default()
-                        }
-                        _ => (Vec::new(), None),
-                    };
-                    if let Ok(mut g) = tui_state.lock() {
-                        crate::tui::subagent_nav::open_view(
-                            &mut g,
-                            crate::tui::subagent_nav::SubagentView::new(
-                                id,
-                                session_file,
-                                messages,
-                                changes,
-                                merge,
-                            ),
-                        );
-                    }
+                    view_subagent(id, self.sessions_dir(), &tui_state).await;
                 }
                 TuiCmd::SwitchToSubagent(id) => {
                     let current = self.runtime.session_id().to_string();
@@ -3496,12 +3459,32 @@ impl Repl {
                     let before = git_change_snapshot(self.runtime.workspace_root());
                     let turn_started = std::time::Instant::now();
                     let tokens_at_start = self.runtime.tokens_processed();
-                    let turn = if attachments.is_empty() {
-                        self.runtime.run_turn(&expanded).await
-                    } else {
-                        self.runtime
-                            .run_turn_with_images(&expanded, attachments)
-                            .await
+                    // Keys sent while the turn runs: UI-only ones (viewing a
+                    // sub-agent, `/term`, `/browser use …`) act now, the
+                    // rest wait for the turn to end, in order.
+                    let sessions_dir = self.sessions_dir();
+                    let turn = {
+                        let runtime = &mut self.runtime;
+                        let fut = async move {
+                            if attachments.is_empty() {
+                                runtime.run_turn(&expanded).await
+                            } else {
+                                runtime.run_turn_with_images(&expanded, attachments).await
+                            }
+                        };
+                        tokio::pin!(fut);
+                        loop {
+                            tokio::select! {
+                                r = &mut fut => break r,
+                                Some(cmd) = cmd_rx.recv() => {
+                                    if let Some(later) =
+                                        run_mid_turn(cmd, &sessions_dir, &tui_state).await
+                                    {
+                                        pending_cmds.push_back(later);
+                                    }
+                                }
+                            }
+                        }
                     };
                     if let Some(saved) = effort_restore {
                         let _ = self.runtime.apply_dcode_ai_config(saved);
@@ -4550,6 +4533,71 @@ fn spawn_auto_update(st: Arc<Mutex<TuiSessionState>>) {
             g.touch_transcript();
         }
     });
+}
+
+/// A command that came in while a turn runs: handled now when it needs no
+/// runtime, else handed back to run after the turn.
+async fn run_mid_turn(
+    cmd: TuiCmd,
+    sessions_dir: &std::path::Path,
+    tui_state: &Arc<Mutex<crate::tui::state::TuiSessionState>>,
+) -> Option<TuiCmd> {
+    match cmd {
+        TuiCmd::ViewSubagent(id) => {
+            view_subagent(id, sessions_dir.to_path_buf(), tui_state).await;
+            None
+        }
+        TuiCmd::Submit(line) => {
+            if crate::tui::mid_turn::run(&line, tui_state).await {
+                None
+            } else {
+                Some(TuiCmd::Submit(line))
+            }
+        }
+        other => Some(other),
+    }
+}
+
+/// Open the read-only view of a sub-agent's conversation (Enter in the
+/// agents panel). It needs no runtime, so it also runs while a turn goes.
+async fn view_subagent(
+    id: String,
+    sessions_dir: std::path::PathBuf,
+    tui_state: &Arc<Mutex<crate::tui::state::TuiSessionState>>,
+) {
+    let state = dcode_ai_runtime::session_store::SessionStore::new(sessions_dir.clone())
+        .load(&id)
+        .await
+        .ok();
+    let session_file = sessions_dir.join(format!("{id}.json"));
+    let (messages, worktree, base) = match state {
+        Some(s) => (s.messages, s.meta.worktree_path, s.meta.base_branch),
+        None => (Vec::new(), None, None),
+    };
+    let task = tui_state
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.subagents
+                .iter()
+                .find(|r| r.id == id)
+                .map(|r| r.task.clone())
+        })
+        .unwrap_or_default();
+    let (changes, merge) = match (worktree, base) {
+        (Some(wt), Some(base)) if wt.exists() => tokio::task::spawn_blocking(move || {
+            crate::tui::subagent_nav::worktree_changes(&wt, &base, &task)
+        })
+        .await
+        .unwrap_or_default(),
+        _ => (Vec::new(), None),
+    };
+    if let Ok(mut g) = tui_state.lock() {
+        crate::tui::subagent_nav::open_view(
+            &mut g,
+            crate::tui::subagent_nav::SubagentView::new(id, session_file, messages, changes, merge),
+        );
+    }
 }
 
 /// `TuiCmd::Exit`, or `/exit` (`/quit`, `/q`) sent as a line.

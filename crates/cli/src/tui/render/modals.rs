@@ -2,7 +2,7 @@ use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, Clear as ClearWidget, Paragraph, Wrap},
+    widgets::{Block, Clear as ClearWidget, Paragraph},
 };
 
 use crate::tui::connect_modal::{
@@ -404,23 +404,73 @@ pub(crate) fn render_info_modal(frame: &mut ratatui::Frame<'_>, area: Rect, g: &
     let popup = centered_rect(area, 88, want_h.min(max_h));
     frame.render_widget(ClearWidget, popup);
     let inner_h = popup.height.saturating_sub(2) as usize;
+    let inner_w = popup.width.saturating_sub(2).max(10) as usize;
     let start = g
         .info_modal_scroll
         .min(g.info_modal_lines.len().saturating_sub(1));
+    // Long lines wrap under their own text (past `> `, `● `, `⎿ ` and the
+    // indent), so a wrapped message or tool call stays readable.
+    let conversation = g.subagent_view.is_some();
     let lines: Vec<Line> = g
         .info_modal_lines
         .iter()
         .skip(start)
+        .flat_map(|l| {
+            let style = Style::default().fg(if conversation {
+                info_line_color(l)
+            } else {
+                theme::text()
+            });
+            wrap_hanging(l, inner_w)
+                .into_iter()
+                .map(move |row| Line::from(Span::styled(row, style)))
+        })
         .take(inner_h)
-        .map(|l| Line::from(Span::styled(l.clone(), Style::default().fg(theme::text()))))
         .collect();
     frame.render_widget(
         Paragraph::new(Text::from(lines))
             .style(Style::default().bg(theme::surface()))
-            .block(popup_block(g.info_modal_title.as_str()))
-            .wrap(Wrap { trim: false }),
+            .block(popup_block(g.info_modal_title.as_str())),
         popup,
     );
+}
+
+/// Colour of a line in a sub-agent's conversation view.
+fn info_line_color(line: &str) -> Color {
+    let t = line.trim_start();
+    if line.starts_with("> ") {
+        theme::user()
+    } else if line.starts_with("● ") {
+        theme::assistant()
+    } else if t.starts_with("⎿ ") || t.starts_with('(') {
+        theme::muted()
+    } else {
+        theme::text()
+    }
+}
+
+/// Wrap `line` to `width` columns; rows after the first start under the
+/// text, past the leading indent and a `> ` / `● ` / `⎿ ` marker.
+pub(crate) fn wrap_hanging(line: &str, width: usize) -> Vec<String> {
+    use unicode_width::UnicodeWidthStr;
+    if line.width() <= width {
+        return vec![line.to_string()];
+    }
+    let spaces = line.len() - line.trim_start_matches(' ').len();
+    let after = &line[spaces..];
+    let marker = ["> ", "● ", "⎿ ", "- ", "* "]
+        .iter()
+        .find(|m| after.starts_with(**m))
+        .map_or(0, |m| m.width());
+    let hang = (spaces + marker).min(width / 2);
+    let pad = " ".repeat(hang);
+    let opts = textwrap::Options::new(width)
+        .subsequent_indent(&pad)
+        .break_words(true);
+    textwrap::wrap(line, opts)
+        .into_iter()
+        .map(|c| c.into_owned())
+        .collect()
 }
 
 /// Per-hunk staging view for a file-edit approval (`h`).

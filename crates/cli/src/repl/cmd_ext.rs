@@ -228,6 +228,13 @@ impl Repl {
                         None => Err("usage: /browser connect <port> — start your browser with --remote-debugging-port=<port>".into()),
                     },
                     Some("dsurf") => browser::connect_dsurf(words.next() == Some("tab")).await,
+                    Some("use") => match words.next() {
+                        Some(name) => browser::use_backend(name).await,
+                        None => Err(format!(
+                            "usage: /browser use <auto|chrome|dsurf> — now: {} (saved as [web] browser)",
+                            browser::backend().as_str()
+                        )),
+                    },
                     Some("close") => browser::close().await,
                     Some("remember") => browser::remember_site(words.next()).await,
                     Some("test") => {

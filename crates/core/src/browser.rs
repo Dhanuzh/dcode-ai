@@ -26,6 +26,110 @@ const MAX_ELEMENTS: usize = 150;
 /// Page text kept in a snapshot.
 const MAX_TEXT: usize = 6_000;
 
+/// Which browser the `browser` tool drives (`[web] browser`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Backend {
+    /// A running dsurf, else dcode-ai's own Chrome/Edge window.
+    Auto,
+    /// Always Chrome/Edge/Chromium/Brave (launched on port 9333).
+    Chrome,
+    /// Always dsurf (errors when it isn't running).
+    Dsurf,
+}
+
+impl Backend {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "auto" | "" => Some(Self::Auto),
+            "chrome" | "edge" | "chromium" | "brave" => Some(Self::Chrome),
+            "dsurf" => Some(Self::Dsurf),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Auto => "auto",
+            Self::Chrome => "chrome",
+            Self::Dsurf => "dsurf",
+        }
+    }
+
+    fn code(self) -> u8 {
+        match self {
+            Self::Auto => 1,
+            Self::Chrome => 2,
+            Self::Dsurf => 3,
+        }
+    }
+}
+
+/// 0 = not read yet; else [`Backend::code`].
+static BACKEND: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// The browser backend in use: set by [`set_backend`], else
+/// `DCODE_AI_BROWSER_BACKEND`, else `[web] browser` in the global config.
+pub fn backend() -> Backend {
+    match BACKEND.load(Ordering::Relaxed) {
+        1 => return Backend::Auto,
+        2 => return Backend::Chrome,
+        3 => return Backend::Dsurf,
+        _ => {}
+    }
+    let b = std::env::var("DCODE_AI_BROWSER_BACKEND")
+        .ok()
+        .and_then(|v| Backend::parse(&v))
+        .or_else(|| {
+            dcode_ai_common::config::DcodeAiConfig::load_global_file()
+                .ok()
+                .and_then(|c| Backend::parse(&c.web.browser))
+        })
+        .unwrap_or(Backend::Auto);
+    BACKEND.store(b.code(), Ordering::Relaxed);
+    b
+}
+
+/// Use `b` from now on in this process.
+pub fn set_backend(b: Backend) {
+    BACKEND.store(b.code(), Ordering::Relaxed);
+}
+
+/// `/browser use <auto|chrome|dsurf>`: switch now and remember it as the
+/// default (`[web] browser` in the global config). A connected page from
+/// the other browser is dropped, so the next browser step uses the new one.
+pub async fn use_backend(name: &str) -> Result<String, String> {
+    let b = Backend::parse(name)
+        .ok_or_else(|| format!("unknown browser `{name}` — use auto, chrome or dsurf"))?;
+    set_backend(b);
+    {
+        let mut slot = shared().lock().await;
+        let keep = match (b, slot.as_ref()) {
+            (_, None) => true,
+            (Backend::Auto, Some(_)) => true,
+            (Backend::Chrome, Some(p)) => !p.is_dsurf(),
+            (Backend::Dsurf, Some(p)) => p.is_dsurf(),
+        };
+        if !keep {
+            *slot = None;
+        }
+    }
+    let saved = dcode_ai_common::config::DcodeAiConfig::update_global(|c| {
+        c.web.browser = b.as_str().to_string();
+    });
+    let what = match b {
+        Backend::Auto => "auto (dsurf when it's running, else Chrome/Edge)",
+        Backend::Chrome => "Chrome/Edge",
+        Backend::Dsurf => "dsurf",
+    };
+    Ok(match saved {
+        Ok(()) => format!(
+            "browser: {what} · saved as the default ([web] browser = \"{}\")",
+            b.as_str()
+        ),
+        Err(e) => format!("browser: {what} for this session (could not save the default: {e})"),
+    })
+}
+
 type Pending = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>;
 
 /// A CDP connection to one page.
@@ -1057,9 +1161,21 @@ async fn ensure_page(
             return Err("that app isn't connected any more — /app open it again".into());
         }
         None => {
-            // A running dsurf is used first: no debug port, and the user
-            // sees the agent work in their own browser.
-            if let Some(link) = crate::dsurf_link::link().await {
+            // `auto`: a running dsurf is used first (no debug port, and the
+            // user sees the agent work in their own browser). `chrome` and
+            // `dsurf` pin the choice (`/browser use …`).
+            let want = backend();
+            let link = if want == Backend::Chrome {
+                None
+            } else {
+                crate::dsurf_link::link().await
+            };
+            if want == Backend::Dsurf && link.is_none() {
+                return Err(
+                    "dsurf is not running — start it, or switch with /browser use chrome".into(),
+                );
+            }
+            if let Some(link) = link {
                 *slot = Some(if crate::dsurf_link::follow_user() {
                     connect_user_tab(&link).await?
                 } else {
@@ -2334,8 +2450,15 @@ pub async fn status() -> String {
                 format!("connected on port {} · {url}", p.port)
             }
         }
-        _ if crate::dsurf_link::find_running().is_some() => {
-            "not connected · dsurf is running and will be used on first use".into()
+        _ if backend() == Backend::Dsurf => {
+            if crate::dsurf_link::find_running().is_some() {
+                "not connected · browser: dsurf (running, used on first use)".into()
+            } else {
+                "not connected · browser: dsurf, but it is not running (/browser use chrome to switch)".into()
+            }
+        }
+        _ if backend() == Backend::Auto && crate::dsurf_link::find_running().is_some() => {
+            "not connected · browser: auto · dsurf is running and will be used on first use".into()
         }
         _ => match find_browser() {
             Some(b) => format!(

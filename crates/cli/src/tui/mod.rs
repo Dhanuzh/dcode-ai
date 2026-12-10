@@ -33,6 +33,7 @@ pub mod markdown;
 pub(crate) mod math;
 pub mod mcp_panel;
 pub mod menus;
+pub mod mid_turn;
 pub mod motion;
 pub mod mouse;
 pub mod mouse_select;
