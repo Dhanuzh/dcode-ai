@@ -6,28 +6,28 @@
 class DcodeAi < Formula
   desc "Rust terminal coding agent for Claude and GitHub Copilot"
   homepage "https://github.com/Dhanuzh/dcode-ai"
-  version "1.3.6"
+  version "1.3.7"
   license "MIT"
 
   on_macos do
     on_arm do
-      url "https://github.com/Dhanuzh/dcode-ai/releases/download/v1.3.6/dcode-ai-aarch64-apple-darwin.tar.gz"
-      sha256 "1d1451a6b3062a3eb14f182d3b292a23b8a2560dcc12e069ee6df0d171ec5c39"
+      url "https://github.com/Dhanuzh/dcode-ai/releases/download/v1.3.7/dcode-ai-aarch64-apple-darwin.tar.gz"
+      sha256 "c943a3ff2386540e6210a1bb488c05b5395121172f21f301d4215cde9d711ca6"
     end
     on_intel do
-      url "https://github.com/Dhanuzh/dcode-ai/releases/download/v1.3.6/dcode-ai-x86_64-apple-darwin.tar.gz"
-      sha256 "b6c5cb5b5f9d369aa7462c3e1b8010b90b3ab8b8cb8f33fedfcd8545bb8aef40"
+      url "https://github.com/Dhanuzh/dcode-ai/releases/download/v1.3.7/dcode-ai-x86_64-apple-darwin.tar.gz"
+      sha256 "e2ed15930bc775d9cf462c73d9698001cb34bdd3cf71c0d4211934a6c4344891"
     end
   end
 
   on_linux do
     on_arm do
-      url "https://github.com/Dhanuzh/dcode-ai/releases/download/v1.3.6/dcode-ai-aarch64-unknown-linux-gnu.tar.gz"
-      sha256 "039e89e0a7ab76f760ad3faa53819547e71dbba707a983aa0c7602872f52d1b7"
+      url "https://github.com/Dhanuzh/dcode-ai/releases/download/v1.3.7/dcode-ai-aarch64-unknown-linux-gnu.tar.gz"
+      sha256 "87de2365885375787206785e4b872556e5d387a12412722055bcff74e3aa9275"
     end
     on_intel do
-      url "https://github.com/Dhanuzh/dcode-ai/releases/download/v1.3.6/dcode-ai-x86_64-unknown-linux-gnu.tar.gz"
-      sha256 "522f9af82a99208f7fd10d87245cb1903083fed50c521a530057dfabb25f39fd"
+      url "https://github.com/Dhanuzh/dcode-ai/releases/download/v1.3.7/dcode-ai-x86_64-unknown-linux-gnu.tar.gz"
+      sha256 "dfd277af25cf119d91c705c2a88cbeee996a4461b68aed6308158f484a3f7154"
     end
   end
 
