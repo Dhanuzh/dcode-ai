@@ -192,7 +192,7 @@ Sub-agents work in their own git worktrees and you merge, keep or discard their 
 <td valign="top">
 
 #### 🌐 A real browser — and desktop apps
-The agent drives Chrome or Edge, sees screenshots, follows your tabs, and records steps you can replay. `/app open vscode|slack|teams|outlook|…` (or just asking it) lets it drive Electron and WebView2 desktop apps the same way — `--new` opens a separate copy beside your own, `/app connect` attaches to one already running. Long web or app jobs run in a `browser_task` helper.
+The agent drives Chrome or Edge — or dsurf; `/browser use chrome|dsurf|auto` picks one, even mid-turn, and saves it as the default — sees screenshots, follows your tabs, and records steps you can replay. `/app open vscode|slack|teams|outlook|…` (or just asking it) lets it drive Electron and WebView2 desktop apps the same way — `--new` opens a separate copy beside your own, `/app connect` attaches to one already running. Long web or app jobs run in a `browser_task` helper.
 
 </td>
 <td valign="top">
@@ -268,7 +268,7 @@ Edits and unfamiliar commands ask first. Commands are parsed, not pattern-matche
 | --- | --- |
 | **Permission modes** | `Shift+Tab` cycles default → ⏵⏵ accept edits → ⏸ plan → ⏵⏵ **auto** (everything except deletions and risky commands) |
 | **Options in the `/` menu** | Type `/video ` (with a space) and its options drop down — the same for every command that has them; Tab or Enter picks one |
-| **Talk while it works** | `Enter` steers the running turn; `Tab` queues a message for after it |
+| **Talk while it works** | `Enter` steers the running turn; `Tab` queues a message for after it. UI-only commands (`/term`, `/split`, `/btw`, `/agents running`, `/browser use …`) act at once instead of queueing |
 | **Stop just one thing** | `Esc` stops a running shell command and the agent carries on; `Esc` again stops the turn. Long commands show a spinner, elapsed time and live output |
 | **Find** | `Ctrl+F` searches the whole conversation; `Enter` (or a click, in the dashboard) goes to the match — in place in the dashboard, in the full transcript inline (`/` searches there, `n`/`N` next/previous). `Ctrl+S` takes the search to past sessions, and resuming one lands on the match; `dcode-ai sessions --search "<words>"` does the same from the shell. `Ctrl+R` searches the prompts you sent. In the full transcript, `y` copies the code block in view; paste a session id (or a `dcode-ai://session/<id>` link) into `Ctrl+P` to jump to it |
 | **Pins** | `Ctrl+K` on an empty prompt pins the latest reply; `Ctrl+X K` lists your pins (`Enter` puts one back in the prompt, `F6` copies) |
@@ -366,7 +366,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 
 ### 🤖 Agents and automation
 
-- **Sub-agents** in isolated git worktrees, with parent/child lineage. Merge, keep or discard their changes. They can run in the background while you keep chatting, within a token and time budget (`[harness] subagent_max_tokens`, `subagent_max_minutes`). The agents panel under the composer shows each one's task, latest step, time and tokens (failed ones marked `✗`); `↓` on an empty composer (or `Ctrl+G`, or `/agents running`) focuses it: **Enter** views a sub-agent's conversation read-only and live, with its worktree diff (`m` merges, keeps or discards it; Esc back to the main agent), **`r`** switches to its session and **`/back`** returns (the footer shows `⎇ sub-agent` while you're in one), **`i`** puts its report in the composer, and `x` stops it. Background agents keep running across a switch and their results still reach the main agent; switching while it's busy or agents run asks for a second `r`.
+- **Sub-agents** in isolated git worktrees, with parent/child lineage. Merge, keep or discard their changes. They can run in the background while you keep chatting, within a token and time budget (`[harness] subagent_max_tokens`, `subagent_max_minutes`). The agents panel under the composer shows each one's task, latest step, time and tokens (failed ones marked `✗`); `↓` on an empty composer (or `Ctrl+G`, or `/agents running`) focuses it: **Enter** views a sub-agent's conversation read-only and live — even while the main agent is busy — showing its task (spawn boilerplate hidden), one-line tool calls and its worktree diff (`m` merges, keeps or discards it; Esc back to the main agent), **`r`** switches to its session and **`/back`** returns (the footer shows `⎇ sub-agent` while you're in one), **`i`** puts its report in the composer, and `x` stops it. Background agents keep running across a switch and their results still reach the main agent; switching while it's busy or agents run asks for a second `r`.
 - **Continue, fork, fleet:** the agent continues a sub-agent with `send_message` (history intact, same worktree) instead of starting over; `fork: true` gives a helper the whole conversation; **`/fleet [n] <task>`** splits a task into parallel sub-agents with dependencies and merges their branches as they finish; **`/bestof [n] [--models opus,sonnet] <task>`** has 2–4 sub-agents each do the whole task in their own worktree (on different models if you like), compares their diffs and checks, and merges the one you pick.
 - **Swarm board:** sub-agents share a board (`swarm_post` / `swarm_read`): they claim their piece so nobody duplicates it, post findings and ask each other questions; new posts reach the others at their next step. `/fleet board` or the dashboard's swarm tab shows it.
 - **Workflow fan-out (`run_workflow`):** the agent runs a list of tasks (or one task per item: every file, every module, every failing test) with up to 8 sub-agents at a time, up to 100 tasks, each up to 2 hours, and gets every report back; progress (`12/40 done · 2 failed · ~6 min left`) shows on the swarm board, and cancelling stops them.
@@ -488,6 +488,9 @@ subagent_max_tokens = 2000000  # per sub-agent; 0 = no limit
 subagent_max_minutes = 20
 code_mode = true               # offer run_script (chain tool calls in one script)
 # browser_task_model = "claude-haiku-5-5"   # cheaper model for browser_task helpers
+
+[web]
+browser = "auto"               # auto (dsurf when running, else Chrome) | chrome | dsurf — /browser use changes it
 
 [ui]
 theme = "claude"
