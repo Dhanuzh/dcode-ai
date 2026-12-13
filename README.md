@@ -408,7 +408,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
   - `--json`, `--stream ndjson`, Unix-socket IPC, stable exit codes;
   - `dcode-ai ci` writes a GitHub step summary and is also a GitHub Action;
   - `dcode-ai --ask "…"` starts a session with a first message.
-- **Editors:** `dcode-ai acp` speaks the Agent Client Protocol (Zed and others).
+- **Editors:** `dcode-ai acp` speaks the Agent Client Protocol (Zed and others): the agent's questions become editor prompts, and editors can ask for live token/cost totals.
 
 ### 🧩 Extensible the Claude Code way
 

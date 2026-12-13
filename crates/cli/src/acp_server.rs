@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use dcode_ai_common::config::DcodeAiConfig;
-use dcode_ai_common::event::AgentEvent;
+use dcode_ai_common::event::{AgentEvent, InteractiveQuestionPayload, QuestionSelection};
 use dcode_ai_common::tool::ToolCall;
 use dcode_ai_core::approval::{ApprovalHandler, ApprovalVerdict};
 use serde_json::{Value, json};
@@ -173,6 +173,77 @@ pub fn event_update(ev: &AgentEvent, tools: &mut HashMap<String, String>) -> Vec
     }
 }
 
+/// Session totals so far (tokens, estimated cost) as a `session/update`,
+/// for clients that asked for them (`_meta.dcode.usage` in
+/// `initialize.clientCapabilities`). The numbers are cumulative.
+pub fn usage_update(ev: &AgentEvent) -> Option<Value> {
+    match ev {
+        AgentEvent::CostUpdated {
+            input_tokens,
+            output_tokens,
+            estimated_cost_usd,
+            ..
+        } => Some(json!({
+            "sessionUpdate": "usage_update",
+            "_meta": { "dcode": {
+                "inputTokens": input_tokens,
+                "outputTokens": output_tokens,
+                "costUsd": estimated_cost_usd,
+            }},
+        })),
+        _ => None,
+    }
+}
+
+/// An `ask_question` as a `session/request_permission` request: one option
+/// per choice, with the full question under `_meta.dcode.question` for
+/// clients that can show it (free text, several choices, the suggestion).
+pub fn question_request(session_id: &str, q: &InteractiveQuestionPayload) -> Value {
+    let options: Vec<Value> = q
+        .options
+        .iter()
+        .map(|o| json!({ "optionId": o.id, "name": o.label, "kind": "allow_once" }))
+        .collect();
+    json!({
+        "sessionId": session_id,
+        "toolCall": {
+            "toolCallId": q.call_id,
+            "title": q.prompt,
+            "kind": "think",
+            "status": "pending",
+        },
+        "options": options,
+        "_meta": { "dcode": { "question": q } },
+    })
+}
+
+/// The client's answer to `question_request` as a selection: an option,
+/// several (`_meta.dcode.optionIds`), free text (`_meta.dcode.text`), or the
+/// suggested answer when the client cancelled.
+pub fn question_selection(result: &Value) -> QuestionSelection {
+    let meta = &result["_meta"]["dcode"];
+    if let Some(text) = meta["text"].as_str().filter(|t| !t.trim().is_empty()) {
+        return QuestionSelection::Custom {
+            text: text.to_string(),
+        };
+    }
+    if let Some(ids) = meta["optionIds"].as_array() {
+        let ids: Vec<String> = ids
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        if !ids.is_empty() {
+            return QuestionSelection::Options { option_ids: ids };
+        }
+    }
+    match result.pointer("/outcome/optionId").and_then(Value::as_str) {
+        Some(id) => QuestionSelection::Option {
+            option_id: id.to_string(),
+        },
+        None => QuestionSelection::Suggested,
+    }
+}
+
 /// Tool approvals become `session/request_permission` requests.
 struct AcpApproval {
     out: Arc<Outbox>,
@@ -229,6 +300,9 @@ pub struct ClientCaps {
     pub read_text_file: bool,
     pub write_text_file: bool,
     pub terminal: bool,
+    /// The client asked for token/cost updates
+    /// (`clientCapabilities._meta.dcode.usage`, sent by dsurf).
+    pub usage: bool,
 }
 
 impl ClientCaps {
@@ -238,6 +312,7 @@ impl ClientCaps {
             read_text_file: c["fs"]["readTextFile"].as_bool().unwrap_or(false),
             write_text_file: c["fs"]["writeTextFile"].as_bool().unwrap_or(false),
             terminal: c["terminal"].as_bool().unwrap_or(false),
+            usage: c["_meta"]["dcode"]["usage"].as_bool().unwrap_or(false),
         }
     }
 }
@@ -323,13 +398,40 @@ impl Server {
             runtime.replace_tool(Box::new(EditorTerminal(editor)));
         }
 
-        // Stream this session's events to the client.
+        // Stream this session's events to the client. An `ask_question`
+        // goes to the client as a request with its choices; its answer
+        // resolves the waiting tool.
         if let Some(mut rx) = runtime.take_event_rx() {
             let out = Arc::clone(&self.out);
             let sid = session_id.clone();
+            let questions = runtime.question_pending();
             tokio::spawn(async move {
                 let mut tools = HashMap::new();
+                let usage = caps.usage;
                 while let Some(ev) = rx.recv().await {
+                    if usage && let Some(u) = usage_update(&ev) {
+                        out.update(&sid, u);
+                    }
+                    if let AgentEvent::QuestionRequested { question } = &ev {
+                        let (out, sid, q, pending) = (
+                            Arc::clone(&out),
+                            sid.clone(),
+                            question.clone(),
+                            questions.clone(),
+                        );
+                        tokio::spawn(async move {
+                            let params = question_request(&sid, &q);
+                            let answer = out.request("session/request_permission", params).await;
+                            let selection = answer
+                                .as_ref()
+                                .map_or(QuestionSelection::Suggested, question_selection);
+                            crate::runner::dispatch_question_answer(
+                                &pending,
+                                &q.question_id,
+                                selection,
+                            );
+                        });
+                    }
                     for update in event_update(&ev, &mut tools) {
                         out.update(&sid, update);
                     }
@@ -830,6 +932,73 @@ mod tests {
     use dcode_ai_common::tool::ToolResult;
 
     #[test]
+    fn usage_goes_only_to_clients_that_ask() {
+        let ev = AgentEvent::CostUpdated {
+            input_tokens: 1200,
+            output_tokens: 300,
+            estimated_cost_usd: 0.25,
+            context_tokens: 900,
+        };
+        let u = usage_update(&ev).expect("update");
+        assert_eq!(u["sessionUpdate"], "usage_update");
+        assert_eq!(u["_meta"]["dcode"]["inputTokens"], 1200);
+        assert_eq!(u["_meta"]["dcode"]["costUsd"], 0.25);
+        assert!(usage_update(&AgentEvent::TokensStreamed { delta: "x".into() }).is_none());
+        let asks = ClientCaps::from_initialize(
+            &json!({"clientCapabilities": {"_meta": {"dcode": {"usage": true}}}}),
+        );
+        assert!(asks.usage);
+        assert!(!ClientCaps::from_initialize(&json!({"clientCapabilities": {}})).usage);
+    }
+
+    #[test]
+    fn questions_go_to_the_client_and_answers_come_back() {
+        let q = InteractiveQuestionPayload {
+            question_id: "q1".into(),
+            call_id: "c1".into(),
+            prompt: "Which stack?".into(),
+            options: vec![dcode_ai_common::event::QuestionOption {
+                id: "node".into(),
+                label: "Node".into(),
+                description: None,
+            }],
+            allow_custom: true,
+            suggested_answer: "Node".into(),
+            header: None,
+            multi_select: false,
+        };
+        let r = question_request("s1", &q);
+        assert_eq!(r["toolCall"]["title"], "Which stack?");
+        assert_eq!(r["options"][0]["optionId"], "node");
+        assert_eq!(r["_meta"]["dcode"]["question"]["allow_custom"], true);
+        let pick = json!({"outcome": {"outcome": "selected", "optionId": "node"}});
+        assert_eq!(
+            question_selection(&pick),
+            QuestionSelection::Option {
+                option_id: "node".into()
+            }
+        );
+        let text = json!({"outcome": {"outcome": "selected", "optionId": "__custom"}, "_meta": {"dcode": {"text": "Rust"}}});
+        assert_eq!(
+            question_selection(&text),
+            QuestionSelection::Custom {
+                text: "Rust".into()
+            }
+        );
+        let many = json!({"outcome": {"outcome": "selected", "optionId": "__multi"}, "_meta": {"dcode": {"optionIds": ["a", "b"]}}});
+        assert_eq!(
+            question_selection(&many),
+            QuestionSelection::Options {
+                option_ids: vec!["a".into(), "b".into()]
+            }
+        );
+        assert_eq!(
+            question_selection(&json!({"outcome": {"outcome": "cancelled"}})),
+            QuestionSelection::Suggested
+        );
+    }
+
+    #[test]
     fn events_map_to_session_updates() {
         let mut tools = HashMap::new();
         let u = event_update(
@@ -897,7 +1066,8 @@ mod tests {
             ClientCaps {
                 read_text_file: true,
                 write_text_file: false,
-                terminal: true
+                terminal: true,
+                usage: false,
             }
         );
         assert_eq!(

@@ -285,6 +285,13 @@ sees unsaved changes and the editor tracks its edits — and runs shell commands
 in editor terminals (`terminal/*`), shown live in the tool call. If an editor
 request fails it falls back to the disk and its own shell.
 
+`ask_question` reaches the editor as a `session/request_permission` request,
+one option per choice, with the full question (free text, several choices,
+the suggested answer) under `_meta.dcode.question`; the editor can answer with
+`_meta.dcode.text` or `_meta.dcode.optionIds`, and cancelling picks the
+suggested answer. Editors that set `clientCapabilities._meta.dcode.usage`
+also get running token and cost totals as `usage_update` session updates.
+
 ## CI
 
 ```bash
