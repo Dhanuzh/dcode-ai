@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.3.8 — 2026-12-13
+
+### New
+- **Questions in editors (ACP).** When the agent calls `ask_question`,
+  `dcode-ai acp` sends it to the editor as a `session/request_permission`
+  prompt with one option per choice. The full question rides along under
+  `_meta.dcode.question`, so editors that can show free text or several
+  choices may answer with `_meta.dcode.text` / `_meta.dcode.optionIds`.
+  Cancelling picks the suggested answer.
+- **Token and cost updates over ACP.** Editors that set
+  `clientCapabilities._meta.dcode.usage` (dsurf does) get cumulative input /
+  output tokens and estimated cost as `usage_update` session updates.
+
 ## 1.3.7 — 2026-12-10
 
 ### New
