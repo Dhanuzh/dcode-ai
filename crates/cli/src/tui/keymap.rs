@@ -55,6 +55,8 @@ pub fn default_action_key(action: &str) -> Option<KeyCombo> {
         "clear" => (Char('l'), KeyModifiers::CONTROL),
         "terminal" | "term" => (Char('t'), KeyModifiers::ALT),
         "close_pane" | "close" => (Char('w'), KeyModifiers::ALT),
+        "left_panel" | "left" => (Char('l'), KeyModifiers::ALT),
+        "right_panel" | "right" => (Char('r'), KeyModifiers::ALT),
         _ => return None,
     })
 }
@@ -71,6 +73,8 @@ const REMAPPABLE_ACTIONS: &[&str] = &[
     "clear",
     "terminal",
     "close_pane",
+    "left_panel",
+    "right_panel",
 ];
 
 /// A remappable action's built-in default key and its effective (possibly
@@ -162,6 +166,26 @@ pub(crate) fn translate_key(key: KeyEvent, bindings: &[KeyBinding]) -> Option<Ke
 #[cfg(test)]
 mod label_tests {
     use super::*;
+
+    #[test]
+    fn dashboard_panel_keys_default_and_remap() {
+        assert_eq!(
+            default_action_key("left_panel"),
+            Some((KeyCode::Char('l'), KeyModifiers::ALT))
+        );
+        assert_eq!(
+            default_action_key("right_panel"),
+            Some((KeyCode::Char('r'), KeyModifiers::ALT))
+        );
+        let mut map = std::collections::BTreeMap::new();
+        map.insert("left_panel".to_string(), "f7".to_string());
+        let b = build_key_bindings(&map);
+        assert!(
+            b.iter()
+                .any(|k| k.default == (KeyCode::Char('l'), KeyModifiers::ALT)
+                    && k.effective == (KeyCode::F(7), KeyModifiers::NONE))
+        );
+    }
 
     #[test]
     fn hints_follow_the_remap() {

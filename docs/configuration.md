@@ -15,7 +15,7 @@ then the environment variable named by `api_key_env`, then the OAuth auth store.
 
 ```toml
 [provider]
-default = "anthropic"   # anthropic | copilot | google | local
+default = "anthropic"   # anthropic | copilot | codex | local
 
 [provider.anthropic]
 backend       = "claude-code"       # claude-code (your Claude account, default) | api
@@ -37,22 +37,25 @@ model       = ""                    # e.g. "qwen3-coder:30b"; empty = the server
 temperature = 0.2
 max_tokens  = 8192
 
-[provider.google]                   # Gemini on Vertex AI — `dcode-ai login google`
-project     = ""                    # empty: GOOGLE_CLOUD_PROJECT, then `gcloud config get-value project`
-location    = "global"              # or a region, e.g. "us-central1"
-model       = "google/gemini-3.5-flash"   # a bare "gemini-…" id gets the "google/" prefix
-temperature = 0.2
-max_tokens  = 8192
-base_url    = ""                    # override the Vertex endpoint (proxies, tests)
+[provider.codex]                    # your ChatGPT plan — `dcode-ai login codex`
+model       = "gpt-6.2-sol"         # any slug /models lists for your account
+base_url    = ""                    # empty: https://api.openai.com/v1 (proxies, tests)
+auth_url    = ""                    # empty: https://auth.openai.com
+plain_tools = false                 # true: send tools top-level instead of in a namespace
 ```
 
-**`default = "google"`** uses Gemini through Vertex AI's OpenAI-compatible
-endpoint in your Google Cloud project. Google's own `gcloud` does the sign-in
-(`gcloud auth application-default login`, run for you by `dcode-ai login google`);
-dcode-ai asks it for a short-lived access token when needed and stores none
-(`DCODE_AI_GOOGLE_ACCESS_TOKEN` supplies one in CI). The project needs the
-Vertex AI API on (`gcloud services enable aiplatform.googleapis.com`) and your
-account the "Vertex AI User" role.
+**`default = "codex"`** uses OpenAI models on your own ChatGPT plan through
+OpenAI's **Sign in with ChatGPT** for open-source apps (a preview from OpenAI).
+`dcode-ai login codex` opens the browser; the first time, dcode-ai registers its
+own OAuth client for your account and this machine (never the Codex CLI's) and
+reuses it afterwards. Tokens live in `~/.dcode-ai/auth.json`; the one-hour access
+token is refreshed automatically (refresh tokens last 30 days).
+`dcode-ai logout codex` revokes them. Requests go to the Responses API with
+dcode-ai's own tools, stateless (`store: false`). Usage counts against your plan's
+limits; when one is reached dcode-ai stops and says so — it never moves the
+request to other billing. `DCODE_AI_CODEX_ACCESS_TOKEN` supplies a token in CI.
+`plain_tools` is a fallback switch while OpenAI's preview settles how the route
+takes function tools.
 
 **`default = "local"`** talks to a model server on this machine through its
 OpenAI-compatible API (`/v1/chat/completions`, `/v1/models`). There is nothing to
@@ -62,7 +65,7 @@ calls (qwen3-coder, qwen2.5-coder, llama3.1, mistral-small, gpt-oss…); one tha
 doesn't gets a clear error.
 
 Older configs that name removed providers (`openai`, `openrouter`, `opencodezen`,
-`antigravity`, …) still load: those sections are ignored and the default falls back
+`antigravity`, `google`, …) still load: those sections are ignored and the default falls back
 to Claude.
 
 **`backend = "claude-code"` (default)** uses your Claude account through your own

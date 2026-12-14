@@ -2321,9 +2321,7 @@ fn default_provider_ready(config: &DcodeAiConfig) -> bool {
         }
         // Nothing to sign in to; a missing server is reported when used.
         ProviderKind::Local => true,
-        ProviderKind::Google => {
-            store.google.is_some() && dcode_ai_common::provider_runtime::google_signed_in()
-        }
+        ProviderKind::Codex => dcode_ai_core::provider::codex::signed_in(),
     }
 }
 
@@ -2412,10 +2410,8 @@ fn apply_logged_provider_preference(config: &mut DcodeAiConfig) {
         Some(LoggedProvider::Copilot) if store.copilot.is_some() => {
             config.set_default_provider(ProviderKind::Copilot);
         }
-        Some(LoggedProvider::Google)
-            if store.google.is_some() && dcode_ai_common::provider_runtime::google_signed_in() =>
-        {
-            config.set_default_provider(ProviderKind::Google);
+        Some(LoggedProvider::Codex) if dcode_ai_core::provider::codex::signed_in() => {
+            config.set_default_provider(ProviderKind::Codex);
         }
         _ => {
             if !default_provider_ready(config) && store.copilot.is_some() {
@@ -2432,7 +2428,14 @@ fn runtime_provider_from_auth(store: &AuthStore) -> Option<ProviderKind> {
     match store.preferred_provider {
         Some(LoggedProvider::Anthropic) if claude_available => Some(ProviderKind::Anthropic),
         Some(LoggedProvider::Copilot) if store.copilot.is_some() => Some(ProviderKind::Copilot),
-        Some(LoggedProvider::Google) if store.google.is_some() => Some(ProviderKind::Google),
+        Some(LoggedProvider::Codex)
+            if store
+                .codex
+                .as_ref()
+                .is_some_and(dcode_ai_common::auth::CodexAuth::signed_in) =>
+        {
+            Some(ProviderKind::Codex)
+        }
         _ if store.copilot.is_some() => Some(ProviderKind::Copilot),
         _ if store.anthropic.is_some() => Some(ProviderKind::Anthropic),
         _ => None,

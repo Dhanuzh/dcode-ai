@@ -1144,6 +1144,13 @@ pub async fn attach(port: u16) -> Result<Page, String> {
     }
 }
 
+/// The error when dcode-ai runs in dsurf's agent panel but cannot reach
+/// dsurf: it stops instead of opening Chrome.
+fn dsurf_unreachable() -> &'static str {
+    "cannot reach dsurf (its dsurf-mcp relay did not connect); not opening Chrome \
+     because you started dcode-ai from dsurf's agent panel. Restart dsurf and try again."
+}
+
 /// The connected page, launching dcode-ai's browser first if needed. When
 /// the tab it drives was closed or left blank while the user opened
 /// another one, it follows the user's tab. Returns a note when it moved.
@@ -1174,6 +1181,11 @@ async fn ensure_page(
                 return Err(
                     "dsurf is not running — start it, or switch with /browser use chrome".into(),
                 );
+            }
+            // Started from dsurf's agent panel: the user is watching their
+            // dsurf tab, so never open a separate Chrome behind their back.
+            if link.is_none() && crate::dsurf_link::follow_user() {
+                return Err(dsurf_unreachable().into());
             }
             if let Some(link) = link {
                 *slot = Some(if crate::dsurf_link::follow_user() {
@@ -2791,6 +2803,12 @@ pub async fn close() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn panel_runs_say_why_chrome_stays_closed() {
+        let e = dsurf_unreachable();
+        assert!(e.contains("dsurf") && e.contains("not opening Chrome"));
+    }
 
     #[test]
     fn screencast_ack_uses_a_32_bit_id() {

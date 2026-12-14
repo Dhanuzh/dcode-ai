@@ -193,15 +193,6 @@ pub async fn fetch_provider_model_ids(
             })?;
         return finish_catalog(provider.display_name(), ids);
     }
-    // Vertex has no documented model list for its OpenAI-compatible API:
-    // the known Gemini ids (any other can be typed with /model).
-    if provider == ProviderKind::Google {
-        let ids = dcode_ai_core::provider::google::GEMINI_MODELS
-            .iter()
-            .map(|m| m.to_string())
-            .collect();
-        return finish_catalog(provider.display_name(), ids);
-    }
     let cache_tag = disk_cache_tag(config);
     if let Some(ids) = disk_cache_read(&cache_tag) {
         tracing::debug!(provider = %provider.display_name(), "model catalog loaded from disk cache");
@@ -210,11 +201,24 @@ pub async fn fetch_provider_model_ids(
     let ids = match provider {
         ProviderKind::Anthropic => fetch_claude_model_ids(config).await?,
         ProviderKind::Copilot => fetch_copilot_model_ids(config).await?,
-        ProviderKind::Local | ProviderKind::Google => unreachable!("handled above"),
+        ProviderKind::Codex => fetch_codex_model_ids(config).await?,
+        ProviderKind::Local => unreachable!("handled above"),
     };
     let ids = finish_catalog(provider.display_name(), ids)?;
     disk_cache_write(&cache_tag, &ids);
     Ok(ids)
+}
+
+/// The models the signed-in ChatGPT plan lists (a catalog, not a promise:
+/// a finished turn proves access).
+async fn fetch_codex_model_ids(config: &DcodeAiConfig) -> Result<Vec<String>, ModelCatalogError> {
+    dcode_ai_core::provider::codex::list_models(&config.provider.codex)
+        .await
+        .map(|models| models.into_iter().map(|(slug, _)| slug).collect())
+        .map_err(|e| ModelCatalogError::Request {
+            provider: ProviderKind::Codex.display_name(),
+            message: e.to_string(),
+        })
 }
 
 async fn fetch_claude_model_ids(config: &DcodeAiConfig) -> Result<Vec<String>, ModelCatalogError> {
@@ -333,7 +337,16 @@ fn disk_cache_tag(config: &DcodeAiConfig) -> String {
             .map(|k| secret_tag(&k))
             .unwrap_or(0),
         ProviderKind::Local => secret_tag(&config.provider.local.base_url),
-        ProviderKind::Google => secret_tag(&config.provider.google.project),
+        // Per account: the ChatGPT subject (models differ by plan).
+        ProviderKind::Codex => secret_tag(&format!(
+            "{}/{}",
+            config.provider.codex.api_base(),
+            dcode_ai_common::auth::AuthStore::load()
+                .ok()
+                .and_then(|s| s.codex)
+                .map(|c| c.subject)
+                .unwrap_or_default()
+        )),
         ProviderKind::Anthropic => secret_tag(&format!(
             "{:?}/{}",
             config.provider.anthropic.backend,

@@ -1878,6 +1878,8 @@ fn keybindings_cheatsheet(bindings: &[crate::tui::keymap::KeyBinding]) -> Vec<St
         "  /                  Commands (plugins: /plugin:command)".into(),
         "  1 / 2 / 3          Answer a permission prompt".into(),
         "  Ctrl+\\             Full-screen dashboard (Alt+1/2/3/4 rail tabs, Ctrl+D focus rail, ←/→ switch)".into(),
+        format!("  {}Dashboard: hide / show the left panel", k("left_panel")),
+        format!("  {}Dashboard: hide / show the right panel", k("right_panel")),
         "".into(),
         "─── Navigation ───────────────────────────────────────".into(),
         "  ↑ / ↓              Scroll transcript one line".into(),

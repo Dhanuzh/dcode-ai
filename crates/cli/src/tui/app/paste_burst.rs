@@ -14,8 +14,10 @@ use crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers, pol
 /// is the last key (a pasted paragraph that ends with a newline).
 const LONG_BURST: usize = 16;
 
-/// A plain typing key: a character, Enter or Tab, without Ctrl/Alt.
+/// A plain typing key: a character, Enter or Tab, without Ctrl/Alt
+/// (an AltGr character on Windows counts as typed text).
 fn burst_key(key: &KeyEvent) -> bool {
+    let key = &super::keys::altgr_as_text(*key, cfg!(windows));
     let plain = !key
         .modifiers
         .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT);

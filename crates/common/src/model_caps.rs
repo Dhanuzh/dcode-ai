@@ -37,8 +37,8 @@ pub fn model_accepts_native_images(kind: ProviderKind, model: &str) -> bool {
                 || m.contains("gemma3")
                 || m.contains("minicpm-v")
         }
-        // Every Gemini model on Vertex takes images.
-        ProviderKind::Google => m.contains("gemini"),
+        // OpenAI's GPT-5 and later take images.
+        ProviderKind::Codex => m.starts_with("gpt-") && !m.starts_with("gpt-3"),
     }
 }
 

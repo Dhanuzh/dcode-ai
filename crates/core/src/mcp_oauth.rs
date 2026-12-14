@@ -803,6 +803,8 @@ mod tests {
         let server = Server::http("127.0.0.1:0").expect("start mock server");
         let base = match server.server_addr() {
             tiny_http::ListenAddr::IP(addr) => format!("http://{addr}"),
+            // Unix sockets exist only on Unix (`ListenAddr::Unix`).
+            #[allow(unreachable_patterns)]
             other => panic!("unsupported listen addr: {other:?}"),
         };
         (server, base)

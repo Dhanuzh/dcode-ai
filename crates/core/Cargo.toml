@@ -43,6 +43,8 @@ object = { version = "0.36", default-features = false, features = ["read", "std"
 flate2 = "1"
 sha2 = "0.10"
 rand = "0.8"
+# RS256 check of the ChatGPT sign-in ID token (already in the tree via rustls).
+ring = "0.17"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -50,5 +52,6 @@ libc = "0.2"
 [dev-dependencies]
 proptest = "1"
 tiny_http = "0.12.0"
+url = "2"
 tokio = { workspace = true, features = ["test-util"] }
 filetime = "0.2"

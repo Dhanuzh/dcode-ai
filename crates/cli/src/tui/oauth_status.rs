@@ -11,7 +11,10 @@ pub(crate) fn oauth_logged_in_for_slug(store: &AuthStore, slug: &str) -> bool {
     match slug {
         "anthropic" => store.anthropic.is_some() || has_claude_cli() || has_ant_cli(),
         "copilot" => store.copilot.is_some(),
-        "google" => store.google.is_some() && dcode_ai_common::provider_runtime::google_signed_in(),
+        "codex" => store
+            .codex
+            .as_ref()
+            .is_some_and(dcode_ai_common::auth::CodexAuth::signed_in),
         _ => false,
     }
 }
@@ -20,7 +23,7 @@ pub(crate) fn oauth_switch_command_for_slug(slug: &str) -> Option<&'static str> 
     match slug {
         "copilot" => Some("/provider copilot"),
         "anthropic" => Some("/provider anthropic"),
-        "google" => Some("/provider google"),
+        "codex" => Some("/provider codex"),
         _ => None,
     }
 }

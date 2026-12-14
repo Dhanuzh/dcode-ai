@@ -8,6 +8,7 @@ pub mod apps;
 pub mod browser;
 pub mod code_intel;
 pub mod code_map;
+pub mod codex_oauth;
 pub mod command_safety;
 pub mod cost;
 pub mod dsurf_link;

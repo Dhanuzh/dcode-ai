@@ -550,6 +550,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     async fn run_one(h: &HookCommand, event: HookEventKind, timeout_ms: u64) -> HookOutcome {
         run_hook_command_with(
             h,

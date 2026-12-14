@@ -31,10 +31,11 @@ fn provider_connected(
             }
             // Chosen on purpose (`/provider local`); no sign-in.
             ProviderKind::Local => config.provider.default == ProviderKind::Local,
-            // Chosen with `dcode-ai login google` and gcloud credentials on disk.
-            ProviderKind::Google => {
-                auth.google.is_some() && dcode_ai_common::provider_runtime::google_signed_in()
-            }
+            // Signed in with ChatGPT (`dcode-ai login codex`).
+            ProviderKind::Codex => auth
+                .codex
+                .as_ref()
+                .is_some_and(dcode_ai_common::auth::CodexAuth::signed_in),
         }
 }
 

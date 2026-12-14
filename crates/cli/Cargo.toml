@@ -3,6 +3,8 @@ name = "dcode-ai-cli"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 publish = false
 description = "Interactive TUI shell and CLI entrypoint for dcode-ai"
 

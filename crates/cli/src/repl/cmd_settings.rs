@@ -547,11 +547,8 @@ impl Repl {
                     out.println("[connect] Choose a provider (↑↓ · Enter · type to search · Esc).");
                 } else {
                     out.println("Connect an LLM provider (non-TUI):");
-                    out.println("  dcode-ai login <anthropic|openai|codex|copilot|antigravity>");
-                    out.println("  /apikey <openrouter|opencodezen>");
-                    out.println(
-                        "  /provider <openai|copilot|anthropic|openrouter|antigravity|opencodezen>",
-                    );
+                    out.println("  dcode-ai login <anthropic|copilot|codex>");
+                    out.println("  /provider <anthropic|copilot|codex|local>");
                     out.println(
                         "  /model <name>                 — set model after switching provider",
                     );
@@ -576,9 +573,7 @@ impl Repl {
                         Err(e) => out.eprintln(&format!("[logout] {e}")),
                     }
                 } else {
-                    out.eprintln(
-                        "usage: /logout [anthropic|openai|copilot|antigravity|opencodezen|all]",
-                    );
+                    out.eprintln("usage: /logout [anthropic|copilot|codex|all]");
                 }
             }
             "/auth" => {
@@ -609,6 +604,15 @@ impl Repl {
                         "logged in"
                     } else {
                         "not logged in"
+                    }
+                ));
+                out.println(&format!(
+                    "  codex:       {}",
+                    match store.codex.as_ref().filter(|c| c.signed_in()) {
+                        Some(c) if !c.email.is_empty() =>
+                            format!("signed in with ChatGPT ({})", c.email),
+                        Some(_) => "signed in with ChatGPT".to_string(),
+                        None => "not logged in".to_string(),
                     }
                 ));
             }
@@ -1140,7 +1144,7 @@ impl Repl {
             "/apikey" => {
                 let _ = rest;
                 out.eprintln(
-                    "API keys are not used. Sign in instead: /login anthropic (your Claude account) or /login copilot",
+                    "API keys are not used. Sign in instead: /login anthropic (your Claude account), /login copilot or /login codex (ChatGPT)",
                 );
             }
             "/editor" => {

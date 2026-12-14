@@ -12,10 +12,9 @@ pub struct AuthStore {
     pub anthropic: Option<ProviderAuth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub copilot: Option<CopilotAuth>,
-    /// Google (Vertex AI) chosen with `dcode-ai login google`. Only the
-    /// project is kept: the Google sign-in itself stays with `gcloud`.
+    /// ChatGPT plan sign-in for Codex models ("Sign in with ChatGPT").
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub google: Option<GoogleAuth>,
+    pub codex: Option<CodexAuth>,
     /// Last provider selected by successful login.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_provider: Option<LoggedProvider>,
@@ -28,8 +27,8 @@ pub enum LoggedProvider {
     Copilot,
     /// A model on this machine (Ollama / LM Studio).
     Local,
-    /// Gemini on Vertex AI (signed in with `gcloud`).
-    Google,
+    /// OpenAI models on the user's ChatGPT plan.
+    Codex,
     /// A provider that is no longer supported.
     #[serde(other)]
     Other,
@@ -42,11 +41,39 @@ pub struct ProviderAuth {
     pub expires_at: Option<i64>,
 }
 
-/// Google sign-in marker: no token here (gcloud keeps the credentials).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GoogleAuth {
-    /// Google Cloud project chosen at sign-in.
-    pub project: String,
+/// "Sign in with ChatGPT" registration and tokens. `host_id` and
+/// `client_id` outlive sign-out: OpenAI binds the issued client to this
+/// user and host, and asks apps to reuse both.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct CodexAuth {
+    /// Stable `ext_agent_host_id` for this machine (`urn:uuid:…`).
+    pub host_id: String,
+    /// Client id OpenAI issued at first registration (empty before).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub client_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_token: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_token: Option<String>,
+    /// Kept for re-authorization (`id_token_hint`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id_token: Option<String>,
+    /// Unix seconds when the access token expires.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// Validated ID-token subject (the account this registration belongs to).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub email: String,
+}
+
+impl CodexAuth {
+    /// Tokens present (a refresh token is what keeps the sign-in alive).
+    pub fn signed_in(&self) -> bool {
+        self.refresh_token.as_deref().is_some_and(|t| !t.is_empty())
+            || self.access_token.as_deref().is_some_and(|t| !t.is_empty())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -77,7 +104,9 @@ impl AuthStore {
     }
 
     pub fn any_auth_present(&self) -> bool {
-        self.anthropic.is_some() || self.copilot.is_some() || self.google.is_some()
+        self.anthropic.is_some()
+            || self.copilot.is_some()
+            || self.codex.as_ref().is_some_and(CodexAuth::signed_in)
     }
 }
 
@@ -139,11 +168,13 @@ mod tests {
                 "copilot": {"github_token": "gho_x"},
                 "antigravity": {"access_token": "a", "refresh_token": "r", "project_id": "p"},
                 "openai_oauth": {"access_token": "a", "refresh_token": "r"},
+                "google": {"project": "p"},
                 "preferred_provider": "antigravity"
             }"#,
         )
         .expect("legacy auth.json");
         assert_eq!(store.copilot.expect("copilot kept").github_token, "gho_x");
+        assert!(store.codex.is_none());
         assert!(matches!(
             store.preferred_provider,
             Some(LoggedProvider::Other)

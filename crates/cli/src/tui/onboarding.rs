@@ -39,10 +39,10 @@ const OAUTH_CHOICES: &[OAuthChoice] = &[
         provider: ProviderKind::Copilot,
     },
     OAuthChoice {
-        title: "Google Gemini",
-        subtitle: "Vertex AI, signed in with Google's `gcloud`",
-        login: Some(OAuthProvider::Google),
-        provider: ProviderKind::Google,
+        title: "Codex (ChatGPT)",
+        subtitle: "OpenAI models on your ChatGPT plan — Sign in with ChatGPT",
+        login: Some(OAuthProvider::Codex),
+        provider: ProviderKind::Codex,
     },
     OAuthChoice {
         title: "Local model",
@@ -95,11 +95,9 @@ async fn row_states() -> Vec<RowState> {
                     RowState::Ready
                 }
             }
-            Some(OAuthProvider::Google) => {
-                if crate::oauth_login::google_signed_in() {
+            Some(OAuthProvider::Codex) => {
+                if crate::oauth_login::codex_signed_in() {
                     RowState::SignedIn
-                } else if let Some(why) = crate::oauth_login::google_login_blocker().await {
-                    RowState::Blocked(why.to_string())
                 } else {
                     RowState::Ready
                 }

@@ -473,8 +473,8 @@ You will get a <task-notification> when it finishes."
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
+    #[cfg(unix)]
     fn call(input: serde_json::Value) -> ToolCall {
         ToolCall {
             id: "c".into(),
@@ -491,7 +491,7 @@ mod tests {
         let tool = BackgroundExecTool::with_events(dir.path().to_path_buf(), tx);
         let res = tool
             .execute(&call(
-                json!({"action": "start", "command": "echo hi; exit 3"}),
+                serde_json::json!({"action": "start", "command": "echo hi; exit 3"}),
             ))
             .await;
         assert!(

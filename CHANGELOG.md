@@ -1,5 +1,39 @@
 # Changelog
 
+## Unreleased
+
+### New
+- **Hide the dashboard's side panels.** `Alt+L` hides or shows the left
+  panel (session, agents), `Alt+R` the right one (context, changes, …);
+  remembered. `/dashboard left|right` toggles too; remap with
+  `/keymap left_panel <key>` / `/keymap right_panel <key>`.
+- **Codex (ChatGPT) provider.** `dcode-ai login codex` — *Sign in with
+  ChatGPT* — uses OpenAI models on your own ChatGPT plan through OpenAI's
+  sign-in for open-source apps (preview). dcode-ai registers its own OAuth
+  client for your account and this machine, verifies the ID token, keeps the
+  tokens in `~/.dcode-ai/auth.json` and refreshes them; `/models` lists your
+  plan's models; plan limits stop the turn with a pointer to ChatGPT's Usage
+  page. `dcode-ai logout codex` revokes the sign-in. `[provider.codex]`.
+
+### Removed
+- **Google Gemini (Vertex AI)** provider and `dcode-ai login google`, and the
+  last Antigravity leftovers (web UI, system prompt, help text). Configs with
+  `[provider.google]` or `default = "google"` still load (ignored). Gemini
+  models through Copilot are unaffected.
+
+### Fixed
+- A Responses-API stream that closes before `response.completed` is now an
+  error, not a finished reply (Copilot's codex models too).
+- The web UI no longer asks for an API key when switching to a sign-in
+  provider.
+- `/connect`, `/logout` and `/provider` help listed removed providers.
+- Windows: AltGr characters (`@ \ { } [ ] | ~ €` on German, French,
+  Nordic, Polish … layouts) were dropped by the input box — Windows reports
+  AltGr as Ctrl+Alt — and AltGr+ß (`\`) toggled the dashboard.
+- Windows: `autoresearch` tests ran `echo` / `sleep`, which aren't programs
+  there; Windows-only clippy errors in test code (`--all-targets`).
+- Workspace `repository` / `homepage` fields were unused (cargo warning).
+
 ## 1.3.8 — 2026-12-13
 
 ### New

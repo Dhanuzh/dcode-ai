@@ -278,7 +278,7 @@ pub(super) async fn probe_provider_health(config: &DcodeAiConfig, kind: Provider
                 || AuthStore::load().unwrap_or_default().copilot.is_some()
         }
         ProviderKind::Local => dcode_ai_core::provider::local::local_server_running().await,
-        ProviderKind::Google => dcode_ai_common::provider_runtime::google_signed_in(),
+        ProviderKind::Codex => dcode_ai_core::provider::codex::signed_in(),
     };
     if !signed_in {
         return "skipped (not signed in)".to_string();

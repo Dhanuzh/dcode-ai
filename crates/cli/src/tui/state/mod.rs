@@ -777,6 +777,29 @@ impl TuiSessionState {
         self.touch_transcript();
     }
 
+    /// Alt+L / Alt+R in the dashboard: hide or show the left (session,
+    /// agents) or right (context, changes, …) panel, remembered in
+    /// `~/.dcode-ai/tui.json`. Returns whether the panel now shows. Hiding
+    /// the right panel while it has focus hands focus to the composer.
+    pub fn toggle_dash_panel(&mut self, left: bool) -> bool {
+        let shown = if left {
+            self.dash_hits.hide_left = !self.dash_hits.hide_left;
+            !self.dash_hits.hide_left
+        } else {
+            self.dash_hits.hide_right = !self.dash_hits.hide_right;
+            if self.dash_hits.hide_right {
+                self.rail_focus = false;
+            }
+            !self.dash_hits.hide_right
+        };
+        let mut p = crate::tui::dash_prefs::load();
+        p.hide_left = self.dash_hits.hide_left;
+        p.hide_right = self.dash_hits.hide_right;
+        crate::tui::dash_prefs::save(&p);
+        self.touch_transcript();
+        shown
+    }
+
     /// `Ctrl+D` in the dashboard: focus the tab that is showing, or hand
     /// focus back to the composer when it already has it.
     pub fn toggle_changes_focus(&mut self) {

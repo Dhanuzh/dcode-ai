@@ -31,5 +31,14 @@ fn parses_logout_aliases() {
         parse_logout_target("all"),
         Some(LogoutTarget::All)
     ));
+    assert!(matches!(
+        parse_logout_target("codex"),
+        Some(LogoutTarget::Codex)
+    ));
+    assert!(matches!(
+        parse_logout_target("chatgpt"),
+        Some(LogoutTarget::Codex)
+    ));
     assert!(parse_logout_target("openai").is_none());
+    assert!(parse_logout_target("google").is_none());
 }

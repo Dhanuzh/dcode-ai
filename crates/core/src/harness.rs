@@ -14,7 +14,7 @@ Identity:
 Product priorities:
 - Rust-native only. Do not introduce JavaScript, Node.js, Electron, Tauri, or web wrappers unless the user explicitly asks for them.
 - The CLI (`dcode-ai`) is the product surface: terminal UX, JSON/NDJSON streams, and the Unix-socket IPC used for approvals and attach.
-- Providers supported: OpenAI, Anthropic, OpenRouter, and Antigravity. Treat provider quality, config, and diagnostics as first-class.
+- Providers supported: Claude, GitHub Copilot, Codex (ChatGPT plan), and local models (Ollama / LM Studio). Treat provider quality, config, and diagnostics as first-class.
 
 Architecture boundaries:
 - Keep crate responsibilities narrow and explicit.
@@ -420,7 +420,7 @@ mod tests {
         let prompt = build_system_prompt(&config, temp.path(), None);
 
         assert!(prompt.contains("Rust-native only."));
-        assert!(prompt.contains("Providers supported: OpenAI, Anthropic, OpenRouter"));
+        assert!(prompt.contains("Providers supported: Claude, GitHub Copilot, Codex"));
         assert!(prompt.contains("The CLI (`dcode-ai`) is the product surface:"));
         assert!(prompt.contains("Subagents should be child sessions with their own worktrees"));
         assert!(prompt.contains("must fail loudly instead of being treated as success"));

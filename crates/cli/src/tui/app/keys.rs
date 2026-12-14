@@ -12,6 +12,30 @@ pub(super) fn is_view_toggle(key: &KeyEvent) -> bool {
         && matches!(key.code, KeyCode::Char('\\') | KeyCode::Char('4'))
 }
 
+/// AltGr on Windows: the console reports AltGr+key as Ctrl+Alt+<the
+/// produced char> (`@`, `\`, `{`, `€` … on German, French, Nordic, Polish
+/// and other layouts). Without this those characters were dropped by the
+/// composer, or ran Ctrl shortcuts (AltGr+ß = `\` toggled the dashboard).
+/// A Ctrl+Alt key whose char is not an ASCII letter or digit is the typed
+/// character; Ctrl+Alt+letter shortcuts keep working.
+pub(super) fn altgr_as_text(key: KeyEvent, windows: bool) -> KeyEvent {
+    let ctrl_alt = KeyModifiers::CONTROL | KeyModifiers::ALT;
+    match key.code {
+        KeyCode::Char(c)
+            if windows
+                && key.modifiers.contains(ctrl_alt)
+                && !c.is_ascii_alphanumeric()
+                && !c.is_control() =>
+        {
+            KeyEvent {
+                modifiers: key.modifiers - ctrl_alt,
+                ..key
+            }
+        }
+        _ => key,
+    }
+}
+
 /// Two Esc presses within this window open the rewind picker.
 const DOUBLE_ESC_WINDOW: std::time::Duration = std::time::Duration::from_millis(800);
 
@@ -56,6 +80,7 @@ pub(super) fn handle_key_event(
         }
         return KeyFlow::Continue;
     }
+    let key = altgr_as_text(key, cfg!(windows));
     // A prompt that arrived since the last tick takes the composer first.
     g.sync_prompt_draft();
     // Customizable keybindings: translate the key through the
@@ -329,6 +354,24 @@ pub(super) fn handle_key_event(
         p.right_w = g.dash_hits.right_w;
         crate::tui::dash_prefs::save(&p);
         g.touch_transcript();
+        return KeyFlow::Continue;
+    }
+    // Alt+L / Alt+R hide or show the left (session, agents) and right
+    // (context, changes, …) panels; remembered like `/dashboard left off`.
+    if dashboard_free
+        && key.modifiers == KeyModifiers::ALT
+        && matches!(key.code, KeyCode::Char('l' | 'L' | 'r' | 'R'))
+    {
+        let left = matches!(key.code, KeyCode::Char('l' | 'L'));
+        let shown = g.toggle_dash_panel(left);
+        g.show_toast(
+            format!(
+                "{} panel {}",
+                if left { "left" } else { "right" },
+                if shown { "shown" } else { "hidden" }
+            ),
+            crate::tui::state::ToastKind::Info,
+        );
         return KeyFlow::Continue;
     }
     if dashboard_free
@@ -2178,6 +2221,40 @@ fn switch_warning(g: &crate::tui::state::TuiSessionState, id: &str) -> Option<St
         ));
     }
     Some(format!("{} — r again to switch", why.join(" · ")))
+}
+
+#[cfg(test)]
+mod altgr_tests {
+    use super::*;
+
+    fn k(c: char, m: KeyModifiers) -> KeyEvent {
+        KeyEvent::new(KeyCode::Char(c), m)
+    }
+
+    #[test]
+    fn windows_altgr_chars_are_typed() {
+        let ca = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        for c in ['@', '\\', '{', '}', '[', ']', '|', '~', '€', 'ł'] {
+            let out = altgr_as_text(k(c, ca), true);
+            assert_eq!(out.modifiers, KeyModifiers::NONE, "{c}");
+            assert_eq!(out.code, KeyCode::Char(c));
+            // Not a dashboard toggle.
+            assert!(!is_view_toggle(&out) || c != '\\');
+        }
+        // Shift stays (AltGr+Shift layers).
+        let out = altgr_as_text(k('}', ca | KeyModifiers::SHIFT), true);
+        assert_eq!(out.modifiers, KeyModifiers::SHIFT);
+    }
+
+    #[test]
+    fn shortcuts_and_other_platforms_are_untouched() {
+        let ca = KeyModifiers::CONTROL | KeyModifiers::ALT;
+        assert_eq!(altgr_as_text(k('a', ca), true).modifiers, ca);
+        assert_eq!(altgr_as_text(k('4', ca), true).modifiers, ca);
+        assert_eq!(altgr_as_text(k('@', ca), false).modifiers, ca);
+        let ctrl = KeyModifiers::CONTROL;
+        assert_eq!(altgr_as_text(k('\\', ctrl), true).modifiers, ctrl);
+    }
 }
 
 #[cfg(test)]

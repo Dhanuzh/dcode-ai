@@ -127,27 +127,27 @@ fn system_checks(
                 out.push(problem("GitHub Copilot: not signed in — run /login", None));
             }
         }
-        ProviderKind::Google => {
-            let g = &config.provider.google;
-            let project = g
-                .configured_project()
-                .or_else(|| {
-                    dcode_ai_common::auth::AuthStore::load()
-                        .ok()
-                        .and_then(|s| s.google)
-                        .map(|a| a.project)
-                })
-                .unwrap_or_else(|| "gcloud's default project".into());
-            if dcode_ai_common::provider_runtime::google_signed_in() {
-                out.push(ok(format!(
-                    "Google Gemini: signed in with gcloud · project {project} · {}",
-                    g.location
-                )));
-            } else {
-                out.push(problem(
-                    "Google Gemini: not signed in — run `dcode-ai login google` (needs the Google Cloud CLI, `gcloud`)",
+        ProviderKind::Codex => {
+            let auth = dcode_ai_common::auth::AuthStore::load()
+                .ok()
+                .and_then(|s| s.codex)
+                .filter(|c| c.signed_in());
+            match auth {
+                Some(a) if !a.email.is_empty() => out.push(ok(format!(
+                    "Codex: signed in with ChatGPT ({}) · model {}",
+                    a.email, config.provider.codex.model
+                ))),
+                Some(_) => out.push(ok(format!(
+                    "Codex: signed in with ChatGPT · model {}",
+                    config.provider.codex.model
+                ))),
+                None if config.provider.api_key_present_for(ProviderKind::Codex) => {
+                    out.push(ok("Codex: access token from DCODE_AI_CODEX_ACCESS_TOKEN"))
+                }
+                None => out.push(problem(
+                    "Codex: not signed in — run `dcode-ai login codex` (Sign in with ChatGPT)",
                     None,
-                ));
+                )),
             }
         }
         ProviderKind::Local => {

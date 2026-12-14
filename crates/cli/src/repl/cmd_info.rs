@@ -437,6 +437,18 @@ impl Repl {
                                 if show { "shown" } else { "hidden" }
                             ));
                         }
+                        // `/dashboard left`: toggle (same as Alt+L / Alt+R).
+                        [side @ ("left" | "right")] => {
+                            let shown = match st.lock() {
+                                Ok(mut g) => g.toggle_dash_panel(*side == "left"),
+                                Err(_) => return Ok(true),
+                            };
+                            out.println(&format!(
+                                "[dashboard] {side} panel {} — Alt+{} toggles it",
+                                if shown { "shown" } else { "hidden" },
+                                if *side == "left" { "L" } else { "R" }
+                            ));
+                        }
                         ["reset"] => {
                             crate::tui::dash_prefs::save(
                                 &crate::tui::dash_prefs::DashPrefs::default(),
@@ -457,7 +469,7 @@ impl Repl {
                                 g.toggle_view_mode();
                             }
                         }
-                        _ => out.println("usage: /dashboard [left|right on|off · reset]"),
+                        _ => out.println("usage: /dashboard [left|right [on|off] · reset] (Alt+L / Alt+R toggle the panels)"),
                     }
                 } else {
                     out.println("[dashboard] available in TUI mode");

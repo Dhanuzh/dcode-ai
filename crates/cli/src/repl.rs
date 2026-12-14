@@ -508,7 +508,7 @@ pub(crate) fn parse_oauth_provider(value: &str) -> Option<OAuthProvider> {
     match value.trim().to_ascii_lowercase().as_str() {
         "anthropic" | "claude" => Some(OAuthProvider::Anthropic),
         "copilot" | "github" => Some(OAuthProvider::Copilot),
-        "google" | "gemini" | "vertex" => Some(OAuthProvider::Google),
+        "codex" | "chatgpt" => Some(OAuthProvider::Codex),
         _ => None,
     }
 }
@@ -517,7 +517,7 @@ fn parse_logout_target(value: &str) -> Option<LogoutTarget> {
     match value.trim().to_ascii_lowercase().as_str() {
         "anthropic" | "claude" => Some(LogoutTarget::Anthropic),
         "copilot" | "github" => Some(LogoutTarget::Copilot),
-        "google" | "gemini" | "vertex" => Some(LogoutTarget::Google),
+        "codex" | "chatgpt" => Some(LogoutTarget::Codex),
         "all" | "*" => Some(LogoutTarget::All),
         _ => None,
     }
@@ -1178,7 +1178,7 @@ impl Repl {
         let target = match provider {
             OAuthProvider::Copilot => ProviderKind::Copilot,
             OAuthProvider::Anthropic => ProviderKind::Anthropic,
-            OAuthProvider::Google => ProviderKind::Google,
+            OAuthProvider::Codex => ProviderKind::Codex,
         };
         cfg.set_default_provider(target);
         match self.runtime.apply_dcode_ai_config(cfg) {
@@ -4253,7 +4253,7 @@ fn persist_model_choice(
         ProviderKind::Anthropic => dcode_ai_common::auth::LoggedProvider::Anthropic,
         ProviderKind::Copilot => dcode_ai_common::auth::LoggedProvider::Copilot,
         ProviderKind::Local => dcode_ai_common::auth::LoggedProvider::Local,
-        ProviderKind::Google => dcode_ai_common::auth::LoggedProvider::Google,
+        ProviderKind::Codex => dcode_ai_common::auth::LoggedProvider::Codex,
     });
     auth.save().map_err(|e| e.to_string())
 }

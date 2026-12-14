@@ -105,19 +105,28 @@ pub async fn copilot() -> Option<Signin> {
     })
 }
 
-/// Google's sign-in (only when chosen with `dcode-ai login google`): can
-/// gcloud still mint an access token?
-pub async fn google() -> Option<Signin> {
-    dcode_ai_common::auth::AuthStore::load().ok()?.google?;
-    let problem = dcode_ai_core::provider::google::fetch_access_token()
-        .await
-        .err()
-        .map(|_| "gcloud can't get a token (signed out or expired)".to_string());
+/// The ChatGPT sign-in (Codex): can it still get an access token? (This
+/// refreshes it when due; refresh tokens last 30 days and rotate.)
+pub async fn codex() -> Option<Signin> {
+    let auth = dcode_ai_common::auth::AuthStore::load().ok()?.codex?;
+    if !auth.signed_in() {
+        return None;
+    }
+    let config = dcode_ai_common::config::DcodeAiConfig::load().unwrap_or_default();
+    let problem = match dcode_ai_core::provider::codex::access_token(
+        &dcode_ai_core::http::client(),
+        &config.provider.codex,
+    )
+    .await
+    {
+        Err(dcode_ai_core::provider::ProviderError::AuthError(e)) => Some(e),
+        _ => None,
+    };
     Some(Signin {
-        provider: "Google".into(),
+        provider: "ChatGPT".into(),
         expires: None,
         problem,
-        renew: "dcode-ai login google".into(),
+        renew: "dcode-ai login codex".into(),
     })
 }
 
@@ -211,7 +220,7 @@ pub async fn check(config: &dcode_ai_common::config::DcodeAiConfig, fresh: bool)
     if let Some(c) = copilot().await {
         out.push(c);
     }
-    if let Some(c) = google().await {
+    if let Some(c) = codex().await {
         out.push(c);
     }
     if let Some(p) = path {

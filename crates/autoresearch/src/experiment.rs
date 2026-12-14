@@ -360,9 +360,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_successful_experiment() {
+        // `echo` is a shell builtin on Windows, not a program.
+        #[cfg(windows)]
+        let (command, args) = ("cmd", vec!["/C", "echo", "val_bpb:", "1.234"]);
+        #[cfg(not(windows))]
+        let (command, args) = ("echo", vec!["val_bpb: 1.234\npeak_vram_mb: 4096.0"]);
         let config = ExperimentConfig {
-            command: "echo".to_string(),
-            args: vec!["val_bpb: 1.234\npeak_vram_mb: 4096.0".to_string()],
+            command: command.to_string(),
+            args: args.into_iter().map(String::from).collect(),
             time_budget_seconds: 5,
             ..Default::default()
         };
@@ -391,9 +396,14 @@ mod tests {
 
     #[tokio::test]
     async fn test_timeout() {
+        // No `sleep` program on Windows; `ping` waits ~1 s per echo.
+        #[cfg(windows)]
+        let (command, args) = ("ping", vec!["-n", "11", "127.0.0.1"]);
+        #[cfg(not(windows))]
+        let (command, args) = ("sleep", vec!["10"]);
         let config = ExperimentConfig {
-            command: "sleep".to_string(),
-            args: vec!["10".to_string()],
+            command: command.to_string(),
+            args: args.into_iter().map(String::from).collect(),
             time_budget_seconds: 1,
             kill_timeout_factor: 1, // Aggressive kill
             ..Default::default()

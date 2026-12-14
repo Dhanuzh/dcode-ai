@@ -34,10 +34,10 @@ pub const CONNECT_CATALOG: &[CatalogEntry] = &[
     },
     CatalogEntry {
         section: "Providers",
-        kind: ProviderKind::Google,
-        title: "Google Gemini",
-        subtitle: "Vertex AI, signed in with Google's `gcloud`",
-        action: ConnectAction::OAuthLogin("google"),
+        kind: ProviderKind::Codex,
+        title: "Codex (ChatGPT)",
+        subtitle: "OpenAI models on your ChatGPT plan — Sign in with ChatGPT",
+        action: ConnectAction::OAuthLogin("codex"),
     },
 ];
 

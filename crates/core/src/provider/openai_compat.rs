@@ -273,7 +273,11 @@ pub fn openai_responses_request_body(
 
 fn responses_model_reasons(model: &str) -> bool {
     let m = model.to_ascii_lowercase();
-    m.contains("gpt-5") || m.starts_with("o1") || m.starts_with("o3") || m.starts_with("o4")
+    m.contains("gpt-5")
+        || m.contains("gpt-6")
+        || m.starts_with("o1")
+        || m.starts_with("o3")
+        || m.starts_with("o4")
 }
 
 const STREAM_CHUNK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
@@ -606,9 +610,20 @@ pub fn spawn_openai_responses_stream(
                             .or_else(|| event.get("message"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("responses stream error");
-                        let _ = tx
-                            .send(StreamChunk::Error(format!("{provider_name}: {msg}")))
-                            .await;
+                        let code = event
+                            .pointer("/response/error/code")
+                            .or_else(|| event.pointer("/error/code"))
+                            .or_else(|| event.get("code"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        let chunk = match fatal_responses_error(code) {
+                            Some(why) => StreamChunk::FatalError(format!("{provider_name}: {why}")),
+                            None if code.is_empty() => {
+                                StreamChunk::Error(format!("{provider_name}: {msg}"))
+                            }
+                            None => StreamChunk::Error(format!("{provider_name}: {msg} ({code})")),
+                        };
+                        let _ = tx.send(chunk).await;
                         let _ = tx.send(StreamChunk::Done).await;
                         return;
                     }
@@ -616,11 +631,43 @@ pub fn spawn_openai_responses_stream(
                 }
             }
         }
-        flush_openai_tool_calls(&tx, &mut tool_calls).await;
+        // The connection closed before `response.completed`: whatever
+        // arrived may be cut short, so it is not a finished reply.
+        let _ = tx
+            .send(StreamChunk::Error(format!(
+                "{provider_name} stream ended before the response completed"
+            )))
+            .await;
         let _ = tx.send(StreamChunk::Done).await;
     });
 
     rx
+}
+
+/// Responses-API error codes that retrying cannot fix, with what to do.
+/// (ChatGPT plan usage: OpenAI never moves such a request to other billing.)
+pub fn fatal_responses_error(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "subscription_sharing_usage_limit_exceeded" => {
+            "your ChatGPT plan's usage limit is reached — see ChatGPT settings → Usage, \
+             or switch provider with /provider"
+        }
+        "subscription_sharing_user_not_eligible" => {
+            "this ChatGPT account's plan can't be used by other apps"
+        }
+        "subscription_sharing_invalid_user" => {
+            "the ChatGPT sign-in is no longer valid — run `dcode-ai login codex`"
+        }
+        "subscription_sharing_route_not_supported"
+        | "chatpass_v2_scope_not_authorized"
+        | "chatpass_v2_invalid_authorization_context" => {
+            "the ChatGPT sign-in doesn't allow this request — run `dcode-ai login codex` and allow plan usage"
+        }
+        "subscription_sharing_unsupported_capability" => {
+            "the ChatGPT plan route doesn't support part of this request"
+        }
+        _ => return None,
+    })
 }
 
 pub fn map_provider_error(status: reqwest::StatusCode, body_text: String) -> ProviderError {

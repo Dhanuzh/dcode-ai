@@ -1670,8 +1670,8 @@ function renderErrorRow(msg) {
   }
 }
 
-/* OAuth login started from the web UI (e.g. "missing Antigravity OAuth
-   login") — kicks off `login_with_output` server-side (same code path the
+/* OAuth login started from the web UI (e.g. "not signed in to ChatGPT —
+   run `dcode-ai login codex`") — kicks off `login_with_output` server-side (same code path the
    CLI's `dcode-ai login` uses), polls its progress, surfaces the consent URL
    as a clickable link (server-side `xdg-open` rarely works headless/WSL, so
    don't depend on it), and retries the provider switch once logged in. */
@@ -2762,14 +2762,9 @@ function populateModels() {
       : "list (switch to load live)";
   }
 }
-// Providers that prefer a real `dcode-ai login` (OAuth) over a pasted API
-// key. Antigravity OAuth now routes through the same Cloud Code Assist
-// backend "Antigravity" uses (a real Google-account login, not the plain
-// Gemini Developer API) — same as Antigravity, skip the key prompt and let
-// the switch proceed; a failed switch offers the in-page Login flow below.
-// It still accepts an API key as a fallback if you'd rather use that
-// (enter one via `dcode-ai login` output or set it before switching here).
-const OAUTH_ONLY_KEYS = new Set(["antigravity", "antigravity-oauth"]);
+// Every provider signs in (OAuth) or needs nothing (local): never prompt
+// for an API key; a failed switch offers the in-page Login flow below.
+const OAUTH_ONLY_KEYS = new Set(["anthropic", "copilot", "codex", "local"]);
 
 providerSel.onchange = async () => {
   if (applyingInfo) return;
@@ -2812,7 +2807,7 @@ function applyModelSwitch() {
     // A failed switch because this provider needs `dcode-ai login` first —
     // offer to run that login right here instead of just printing the error
     // and telling the user to go find a terminal.
-    if (OAUTH_ONLY_KEYS.has(provider) && /oauth login/i.test(msg)) {
+    if (OAUTH_ONLY_KEYS.has(provider) && provider !== "local" && /login/i.test(msg)) {
       renderOAuthLoginPrompt(provider, msg);
       return true; // handled — suppress the generic error row
     }
@@ -2995,7 +2990,7 @@ function handleSlash(text) {
   }
   if (cmd === "/provider") {
     if (arg) lifecycle("/api/model", { provider: arg }, "Provider switch");
-    else row("sys").textContent = "usage: /provider <openai|anthropic|openrouter|minimax|antigravity>";
+    else row("sys").textContent = "usage: /provider <anthropic|copilot|codex|local>";
     return true;
   }
   if (cmd === "/help") {

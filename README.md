@@ -124,7 +124,7 @@ The first launch opens a sign-in picker (also `dcode-ai login`): each choice sho
 | --- | --- | --- |
 | **Claude** | `dcode-ai login anthropic` | Runs your own signed-in `claude` as the model, so usage counts against your Claude plan. dcode-ai's own tools do the work. |
 | **GitHub Copilot** | `dcode-ai login copilot` | GitHub device login. `/models` lists everything on your plan (Claude, GPT, Gemini, …). Only your own prompts count as premium requests. |
-| **Google Gemini** | `dcode-ai login google` | Vertex AI in your Google Cloud project, signed in with Google's own `gcloud`. dcode-ai asks gcloud for short-lived tokens and stores none. |
+| **Codex (ChatGPT)** | `dcode-ai login codex` | **Sign in with ChatGPT**: OpenAI models billed to your own ChatGPT plan, through OpenAI's sign-in for open-source apps (preview). dcode-ai registers its own client for you and this machine; `/models` lists what your plan offers. |
 
 Switch any time with `/provider` and `/model` (Claude aliases: `opus`, `sonnet`, `haiku`, `fable`). Prefer API billing? Set `[provider.anthropic] backend = "api"` and sign in with Anthropic's `ant` CLI. See [configuration](docs/configuration.md).
 
@@ -292,6 +292,8 @@ Edits and unfamiliar commands ask first. Commands are parsed, not pattern-matche
 | `Alt+7` **scratch** | What the agent made along the way, live: test logs, screenshots, API responses, previewed (pictures as colour thumbnails) |
 | `Alt+8` **swarm** | The swarm board: what each sub-agent claimed, its findings and questions, and workflow progress |
 
+**Hide the side panels:** `Alt+L` hides or shows the left panel (session, agents), `Alt+R` the right one (the tabs above); the conversation takes the room, and the choice is remembered. Also `/dashboard left` / `/dashboard right`, remappable with `/keymap left_panel <key>` / `/keymap right_panel <key>`.
+
 **Split workspace:** `Alt+\` (right) or `Alt+-` (below) opens a pane next to the conversation — a sub-agent at work, or a side chat. The message box writes to the focused pane (`Alt+O` or click to move, `Alt+A` changes what it shows, `Alt+W` closes it); the layout is remembered. `/split right|below|next|show|close` does the same (and `Ctrl+X` then `|` where the terminal doesn't take Ctrl+X).
 
 **Terminal pane:** `/term` (or `Alt+T`) opens your shell — press it again to hide the pane while the shell keeps running, and again to bring it back — (PowerShell on Windows; `DCODE_AI_SHELL` picks another) in a pane beside the conversation, in the workspace folder, so you can run commands without leaving dcode-ai. From the inline view it switches to the dashboard first. While the pane has focus every key goes to the shell, including Ctrl+C, Tab and arrows, so vim, htop and the like work. `Alt+Z` gives it the whole screen, `Shift+PgUp` or the mouse wheel scrolls its history, `Alt+O` returns to the conversation and `Alt+W` ends the shell (from the conversation too, or while hidden); a hidden shell that exits tells you. Both keys can be remapped (`/keymap terminal <key>`, `/keymap close_pane <key>`). `Ctrl+\` back to inline keeps the shell running.
@@ -445,7 +447,7 @@ Rarely used tools load on demand through `tool_search`, which keeps every reques
 ```toml
 # ~/.dcode-ai/config.toml     (per project: .dcode.toml, shared · .dcode-ai/config.local.toml, yours)
 [provider]
-default = "anthropic"          # anthropic | copilot | google | local
+default = "anthropic"          # anthropic | copilot | codex | local
 
 [provider.anthropic]
 backend = "claude-code"        # your Claude account; "api" = Console OAuth via `ant`
@@ -463,10 +465,8 @@ model = "claude-sonnet-5-5"    # or "auto": cheap model for quick ones, strong f
 # base_url = "http://127.0.0.1:11434/v1"
 # tool_calls = "auto"          # a model without tool support gets them as <tool_call> text; "native" | "text"
 
-# [provider.google]            # Gemini on Vertex AI (`dcode-ai login google`)
-# project = "my-gcp-project"   # empty = GOOGLE_CLOUD_PROJECT, then gcloud's default
-# location = "global"
-# model = "google/gemini-3.5-flash"
+# [provider.codex]             # your ChatGPT plan (`dcode-ai login codex`)
+# model = "gpt-6.2-sol"        # any slug /models lists for your account
 
 [session]
 # max_cost_usd = 5.0           # a cost budget per session: asks before going over (/budget changes it)

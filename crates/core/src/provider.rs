@@ -1,9 +1,9 @@
 pub mod anthropic;
 pub mod anthropic_compat;
 pub mod claude_code;
+pub mod codex;
 pub mod copilot;
 pub mod factory;
-pub mod google;
 pub mod local;
 pub mod openai_compat;
 pub mod retry;
@@ -76,7 +76,7 @@ pub enum StopReason {
     Other(String),
 }
 
-/// Abstraction over LLM providers (Anthropic, OpenAI, Gemini, etc.).
+/// Abstraction over LLM providers (Claude, Copilot, Codex, local models).
 #[async_trait]
 pub trait Provider: Send + Sync {
     /// Rewrite conversation history before an HTTP request (provider-specific preprocessing).

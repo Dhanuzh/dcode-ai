@@ -1796,6 +1796,7 @@ dependencies = [
  "rayon",
  "regex",
  "reqwest",
+ "ring",
  "rustls",
  "scraper",
  "serde",
@@ -1811,6 +1812,7 @@ dependencies = [
  "tokio-tungstenite",
  "toml",
  "tracing",
+ "url",
  "urlencoding",
 ]
 

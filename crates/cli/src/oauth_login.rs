@@ -1,7 +1,10 @@
-//! Sign-in flows. dcode-ai supports two providers:
+//! Sign-in flows:
 //! - Claude: the user's own Claude Code login (`claude auth login`), or
 //!   Anthropic Console OAuth via the official `ant` CLI for the API backend.
 //! - GitHub Copilot: GitHub device-flow login, token stored in `auth.json`.
+//! - Codex: OpenAI's "Sign in with ChatGPT" for open-source apps (browser,
+//!   loopback callback, dcode-ai's own registered client), tokens stored in
+//!   `auth.json`.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -37,8 +40,8 @@ const ANT_INSTALL_HINT: &str = "Anthropic sign-in needs Anthropic's `ant` CLI: h
 pub enum OAuthProvider {
     Anthropic,
     Copilot,
-    /// Gemini on Vertex AI: Google's own `gcloud` signs you in.
-    Google,
+    /// OpenAI models on your ChatGPT plan ("Sign in with ChatGPT").
+    Codex,
 }
 
 #[derive(Debug, Clone)]
@@ -51,7 +54,7 @@ pub struct AnthropicLoginPrompt {
 pub enum LogoutTarget {
     Anthropic,
     Copilot,
-    Google,
+    Codex,
     All,
 }
 
@@ -83,11 +86,15 @@ pub fn show_auth_status() -> anyhow::Result<()> {
         pad_status(mark(store.copilot.is_some()))
     );
     println!(
-        "  │ google       │ {} │",
-        pad_status(mark(google_signed_in()))
+        "  │ codex        │ {} │",
+        pad_status(mark(codex_signed_in()))
     );
-    if let Some(g) = &store.google {
-        println!("  │   project    │ {} │", pad_status(&g.project));
+    if let Some(c) = store
+        .codex
+        .as_ref()
+        .filter(|c| c.signed_in() && !c.email.is_empty())
+    {
+        println!("  │   account    │ {} │", pad_status(&c.email));
     }
     println!("  └──────────────┴──────────────────────────────┘");
     println!();
@@ -132,18 +139,55 @@ where
             store.preferred_provider = None;
         }
     }
-    if matches!(target, LogoutTarget::Google | LogoutTarget::All) && store.google.is_some() {
-        store.google = None;
-        if matches!(store.preferred_provider, Some(LoggedProvider::Google)) {
+    if matches!(target, LogoutTarget::Codex | LogoutTarget::All)
+        && let Some(codex) = store.codex.as_mut()
+        && codex.signed_in()
+    {
+        if let Some(refresh) = codex.refresh_token.clone()
+            && !codex.client_id.is_empty()
+        {
+            revoke_codex(&codex.client_id, &refresh, &mut emit);
+        }
+        // Keep the host id and issued client: OpenAI asks apps to reuse them.
+        codex.access_token = None;
+        codex.refresh_token = None;
+        codex.id_token = None;
+        codex.expires_at = None;
+        if matches!(store.preferred_provider, Some(LoggedProvider::Codex)) {
             store.preferred_provider = None;
         }
-        emit(
-            "dcode-ai no longer uses Google. Your gcloud sign-in is untouched (other tools share it; `gcloud auth application-default revoke` signs it out).",
-        );
     }
     store.save()?;
     emit("Logged out.");
     Ok(())
+}
+
+/// Revoke the ChatGPT refresh token (best effort: a failure is reported,
+/// the local sign-in is dropped either way).
+fn revoke_codex<F: FnMut(&str)>(client_id: &str, refresh_token: &str, emit: &mut F) {
+    let config = dcode_ai_common::config::DcodeAiConfig::load().unwrap_or_default();
+    let auth_base = config.provider.codex.auth_base();
+    let (client_id, refresh_token) = (client_id.to_string(), refresh_token.to_string());
+    // Logout runs from sync and async callers alike: own thread, own runtime.
+    let result = std::thread::spawn(move || -> Result<(), String> {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        rt.block_on(async {
+            let http = dcode_ai_core::http::builder()
+                .build()
+                .map_err(|e| e.to_string())?;
+            dcode_ai_core::codex_oauth::revoke(&http, &auth_base, &client_id, &refresh_token).await
+        })
+    })
+    .join()
+    .unwrap_or_else(|_| Err("revocation thread panicked".into()));
+    if let Err(e) = result {
+        emit(&format!(
+            "warning: couldn't revoke the ChatGPT sign-in at OpenAI ({e}); it is removed here"
+        ));
+    }
 }
 
 /// Sign out of the `ant` OAuth profile dcode-ai uses for Anthropic.
@@ -175,7 +219,7 @@ where
     let already = match provider {
         OAuthProvider::Anthropic => anthropic_ready(),
         OAuthProvider::Copilot => copilot_signed_in(),
-        OAuthProvider::Google => google_signed_in(),
+        OAuthProvider::Codex => codex_signed_in(),
     };
     if already {
         emit("Already logged in. Use `dcode-ai logout ...` first if you want to re-login.");
@@ -184,92 +228,177 @@ where
     match provider {
         OAuthProvider::Anthropic => login_anthropic(&mut emit).await,
         OAuthProvider::Copilot => login_copilot(&mut emit).await,
-        OAuthProvider::Google => login_google(&mut emit).await,
+        OAuthProvider::Codex => login_codex(&mut emit).await,
     }
 }
 
-/// Chosen with `dcode-ai login google` and gcloud credentials on disk.
-pub fn google_signed_in() -> bool {
-    AuthStore::load().unwrap_or_default().google.is_some()
-        && dcode_ai_common::provider_runtime::google_signed_in()
+/// A ChatGPT sign-in is stored (or a token is in the env).
+pub fn codex_signed_in() -> bool {
+    dcode_ai_core::provider::codex::signed_in()
 }
 
-/// Why Google can't be signed in to right now (for the picker), if so.
-pub async fn google_login_blocker() -> Option<&'static str> {
-    if dcode_ai_core::provider::google::gcloud_installed().await {
-        None
-    } else {
-        Some(dcode_ai_core::provider::google::GCLOUD_INSTALL_HINT)
-    }
-}
+/// How long the browser sign-in may take.
+const CODEX_LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 
-/// Google sign-in through Google's own CLI: `gcloud auth application-default
-/// login` opens the browser; dcode-ai only keeps which project to use.
-async fn login_google<F>(emit: &mut F) -> anyhow::Result<()>
+/// "Sign in with ChatGPT": the first time, dcode-ai registers its own client
+/// for this user and host; later sign-ins reuse it.
+async fn login_codex<F>(emit: &mut F) -> anyhow::Result<()>
 where
     F: FnMut(&str),
 {
-    use dcode_ai_core::provider::google;
-    use tokio::io::AsyncBufReadExt;
-    if !google::gcloud_installed().await {
-        bail!("{}", google::GCLOUD_INSTALL_HINT);
+    use dcode_ai_core::codex_oauth as siwc;
+
+    let config = dcode_ai_common::config::DcodeAiConfig::load().unwrap_or_default();
+    let auth_base = config.provider.codex.auth_base();
+    let mut store = AuthStore::load().unwrap_or_default();
+    let mut saved = store.codex.clone().unwrap_or_default();
+    if saved.host_id.is_empty() {
+        // Chosen once per machine, before the first sign-in.
+        saved.host_id = siwc::new_host_id();
+        store.codex = Some(saved.clone());
+        store.save()?;
     }
+
+    let listener = match tokio::net::TcpListener::bind(("127.0.0.1", siwc::PREFERRED_PORT)).await {
+        Ok(l) => l,
+        Err(_) => tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?,
+    };
+    let redirect_uri = siwc::redirect_uri(listener.local_addr()?.port());
+    let pkce = siwc::Pkce::new();
+    let state = siwc::random_token();
+    let nonce = siwc::random_token();
+    let url = siwc::authorize_url(&siwc::AuthorizeRequest {
+        auth_base: &auth_base,
+        client_id: &saved.client_id,
+        host_id: &saved.host_id,
+        redirect_uri: &redirect_uri,
+        pkce: &pkce,
+        state: &state,
+        nonce: &nonce,
+        id_token_hint: saved.id_token.as_deref(),
+    });
+
     emit("");
-    emit("Google (Vertex AI) login — gcloud opens your browser");
-    if !dcode_ai_common::provider_runtime::google_signed_in() {
-        let mut child = dcode_ai_common::provider_runtime::windows_compat_command_tokio("gcloud")
-            .args(["auth", "application-default", "login"])
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .kill_on_drop(true)
-            .spawn()?;
-        // gcloud prints the sign-in link on stderr; pass its lines on (the
-        // TUI has no terminal for it to write to).
-        let mut lines = tokio::io::BufReader::new(child.stderr.take().expect("piped")).lines();
-        let status = loop {
-            tokio::select! {
-                line = lines.next_line() => match line {
-                    Ok(Some(l)) => {
-                        let l = l.trim();
-                        if !l.is_empty() {
-                            emit(&format!("  {l}"));
-                        }
-                    }
-                    _ => break child.wait().await?,
-                },
-                _ = tokio::signal::ctrl_c() => {
-                    let _ = child.kill().await;
-                    bail!("Google login cancelled");
-                }
-            }
-        };
-        if !status.success() {
+    emit("Sign in with ChatGPT — Codex models on your own ChatGPT plan");
+    emit(&format!("  Open this link if the browser didn't: {url}"));
+    try_open_browser(&url);
+
+    let callback = tokio::select! {
+        r = tokio::time::timeout(
+            CODEX_LOGIN_TIMEOUT,
+            wait_codex_callback(&listener, &state, &saved.client_id),
+        ) => r.map_err(|_| anyhow::anyhow!("ChatGPT sign-in timed out"))??,
+        _ = tokio::signal::ctrl_c() => bail!("ChatGPT sign-in cancelled"),
+    };
+
+    let http = dcode_ai_core::http::builder().build()?;
+    let tokens = siwc::exchange_code(
+        &http,
+        &auth_base,
+        &callback.client_id,
+        &callback.code,
+        &pkce,
+        &redirect_uri,
+    )
+    .await
+    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    if !tokens.plan_granted() {
+        bail!(
+            "ChatGPT sign-in didn't grant plan usage (scopes: {}). Run `dcode-ai login codex` again and allow access.",
+            tokens.scope.as_deref().unwrap_or("none")
+        );
+    }
+    let id_token = tokens
+        .id_token
+        .clone()
+        .context("ChatGPT sign-in returned no ID token")?;
+    let identity = siwc::verify_id_token(&http, &auth_base, &id_token, &callback.client_id, &nonce)
+        .await
+        .map_err(|e| anyhow::anyhow!("ChatGPT sign-in: {e}"))?;
+    if !saved.subject.is_empty() && saved.subject != identity.subject {
+        // A different account: its registration is its own (never mix one
+        // registration's client with another account's tokens).
+        if !saved.client_id.is_empty() && saved.client_id == callback.client_id {
             bail!(
-                "gcloud sign-in didn't finish — run `gcloud auth application-default login` to see why"
+                "this registration belongs to another ChatGPT account; run `dcode-ai logout codex` and sign in again"
             );
         }
     }
-    let config = dcode_ai_common::config::DcodeAiConfig::load_global_file().unwrap_or_default();
-    let project = match google::resolve_project(&config.provider.google).await {
-        Ok(p) => p,
-        Err(_) => bail!(
-            "signed in to Google, but no Google Cloud project is set — `gcloud config set project <id>` (or set [provider.google] project), then `dcode-ai login google` again"
-        ),
-    };
-    google::fetch_access_token()
-        .await
-        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
     let mut store = AuthStore::load().unwrap_or_default();
-    store.google = Some(dcode_ai_common::auth::GoogleAuth {
-        project: project.clone(),
+    store.codex = Some(dcode_ai_common::auth::CodexAuth {
+        host_id: saved.host_id,
+        client_id: callback.client_id,
+        access_token: Some(tokens.access_token),
+        refresh_token: tokens.refresh_token,
+        id_token: Some(id_token),
+        expires_at: tokens.expires_at,
+        subject: identity.subject,
+        email: identity.email.clone(),
     });
-    store.preferred_provider = Some(LoggedProvider::Google);
+    store.preferred_provider = Some(LoggedProvider::Codex);
     store.save()?;
-    emit(&format!(
-        "Logged in to Google ✓ (project {project}; Vertex AI needs the API on: `gcloud services enable aiplatform.googleapis.com`)"
-    ));
+    if identity.email.is_empty() {
+        emit("Logged in with ChatGPT ✓");
+    } else {
+        emit(&format!("Logged in with ChatGPT ✓ ({})", identity.email));
+    }
     Ok(())
+}
+
+fn html_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+}
+
+/// Serve the loopback callback once; other paths get a 404.
+async fn wait_codex_callback(
+    listener: &tokio::net::TcpListener,
+    state: &str,
+    saved_client_id: &str,
+) -> anyhow::Result<dcode_ai_core::codex_oauth::Callback> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    loop {
+        let (mut sock, _) = listener.accept().await?;
+        let mut buf = vec![0u8; 16 * 1024];
+        let n = sock.read(&mut buf).await.unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+        let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+        if !path.starts_with(dcode_ai_core::codex_oauth::CALLBACK_PATH) {
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+            continue;
+        }
+        let parsed = url::Url::parse(&format!("http://127.0.0.1{path}"))?;
+        let pairs: Vec<(String, String)> = parsed
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let result = dcode_ai_core::codex_oauth::check_callback(
+            |k| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()),
+            state,
+            saved_client_id,
+        );
+        let message = match &result {
+            Ok(_) => "Signed in to dcode-ai with ChatGPT. You can close this tab.".to_string(),
+            Err(e) => format!("Sign-in failed: {e}"),
+        };
+        let body = format!(
+            "<!doctype html><html><body style=\"font-family:sans-serif\"><h3>{}</h3></body></html>",
+            html_escape(&message)
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+        return result.map_err(anyhow::Error::msg);
+    }
 }
 
 fn anthropic_config() -> dcode_ai_common::config::AnthropicConfig {
