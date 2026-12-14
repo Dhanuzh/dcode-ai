@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.9 — 2026-12-14
 
 ### New
 - **Hide the dashboard's side panels.** `Alt+L` hides or shows the left
