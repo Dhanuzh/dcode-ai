@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.10 — 2026-12-14
 
 ### Fixed
 - Windows: sign-in links (ChatGPT, and any link with a query string)
