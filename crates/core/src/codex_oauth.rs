@@ -254,8 +254,20 @@ async fn token_request(
             .as_str()
             .or_else(|| value.pointer("/error/message").and_then(Value::as_str))
             .unwrap_or("");
+        // Without a description, show OpenAI's reply (it may name the
+        // field it disliked); never a token, as this is an error body.
+        let detail = if desc.is_empty() {
+            let raw: String = text.trim().chars().take(300).collect();
+            if raw.is_empty() || raw.contains("access_token") {
+                String::new()
+            } else {
+                format!(" — {raw}")
+            }
+        } else {
+            format!(" {desc}")
+        };
         return Err(TokenError {
-            message: format!("ChatGPT sign-in rejected ({status}): {code} {desc}")
+            message: format!("ChatGPT sign-in rejected ({status}): {code}{detail}")
                 .trim()
                 .to_string(),
             code,

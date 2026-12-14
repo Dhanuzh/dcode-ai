@@ -291,6 +291,15 @@ where
         _ = tokio::signal::ctrl_c() => bail!("ChatGPT sign-in cancelled"),
     };
 
+    // Keep the issued client now: OpenAI says a failed exchange starts a
+    // fresh sign-in "with the issued client ID retained".
+    if saved.client_id.is_empty() {
+        let mut store = AuthStore::load().unwrap_or_default();
+        let entry = store.codex.get_or_insert_with(|| saved.clone());
+        entry.client_id = callback.client_id.clone();
+        store.save()?;
+    }
+
     let http = dcode_ai_core::http::builder().build()?;
     let tokens = siwc::exchange_code(
         &http,
@@ -301,7 +310,15 @@ where
         &redirect_uri,
     )
     .await
-    .map_err(|e| anyhow::anyhow!("{e}"))?;
+    .map_err(|e| {
+        if e.code == "invalid_grant" {
+            anyhow::anyhow!(
+                "{e} — OpenAI refused this sign-in code; run `dcode-ai login codex` again (it reuses this machine's registration)"
+            )
+        } else {
+            anyhow::anyhow!("{e}")
+        }
+    })?;
     if !tokens.plan_granted() {
         bail!(
             "ChatGPT sign-in didn't grant plan usage (scopes: {}). Run `dcode-ai login codex` again and allow access.",
@@ -701,10 +718,12 @@ fn open_browser(url: &str) -> bool {
     let mut cmd = std::process::Command::new("open");
     #[cfg(target_os = "linux")]
     let mut cmd = std::process::Command::new("xdg-open");
+    // Not `cmd /c start`: cmd cuts a URL at its first `&`, so the sign-in
+    // page got only `?response_type=code` ("missing required parameter").
     #[cfg(target_os = "windows")]
     let mut cmd = {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/c", "start", ""]);
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
         c
     };
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]

@@ -331,8 +331,9 @@ pub fn open(path: &Path) -> std::io::Result<()> {
     }
     #[cfg(target_os = "windows")]
     {
-        let mut c = std::process::Command::new("cmd");
-        c.args(["/C", "start", ""]).arg(path);
+        // Not `cmd /C start`: cmd splits at `&` (paths and URLs alike).
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler").arg(path);
         detached(c)?;
     }
     #[cfg(target_os = "macos")]

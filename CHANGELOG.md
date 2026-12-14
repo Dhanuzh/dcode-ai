@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+- Windows: sign-in links (ChatGPT, and any link with a query string)
+  opened cut off at the first `&` — `cmd /c start` splits there — so
+  OpenAI showed "missing required parameter". Links now open through
+  `rundll32 url.dll,FileProtocolHandler`.
+- ChatGPT sign-in keeps the client OpenAI issued even when the code
+  exchange fails, so trying again reuses this machine's registration (as
+  OpenAI asks), and a refused exchange shows OpenAI's full reply.
+
 ## 1.3.9 — 2026-12-14
 
 ### New
