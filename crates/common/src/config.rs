@@ -2198,6 +2198,12 @@ pub struct McpServerConfig {
     pub headers: BTreeMap<String, String>,
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Seconds to wait for the server to start (default 30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub startup_timeout_sec: Option<u64>,
+    /// Seconds one tool call may take (default 300).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_timeout_sec: Option<u64>,
     /// Where the server was declared (`config`, `local`, `project`, `user`,
     /// `plugin:<name>`). Not persisted.
     #[serde(skip)]

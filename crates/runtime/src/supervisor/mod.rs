@@ -1024,6 +1024,84 @@ impl Supervisor {
                 Err(e) => tracing::warn!("MCP load task failed: {e}"),
             }
         }
+        self.refresh_stale_mcp().await;
+    }
+
+    /// Servers that sent `notifications/tools/list_changed`: list their
+    /// tools again. Gone tools are dropped; new ones are added (behind
+    /// `tool_search` once the model has seen the list, so the cached
+    /// prefix stays valid). Unchanged tools stay as they are.
+    async fn refresh_stale_mcp(&mut self) {
+        for name in self.mcp_manager.take_stale() {
+            let Some(server) = self
+                .config
+                .mcp
+                .servers
+                .iter()
+                .find(|s| s.name == name && s.enabled)
+                .cloned()
+            else {
+                continue;
+            };
+            let loaded = tokio::time::timeout(
+                std::time::Duration::from_secs(20),
+                dcode_ai_core::tools::mcp::load_mcp_tools(
+                    &self.mcp_manager,
+                    std::slice::from_ref(&server),
+                ),
+            )
+            .await;
+            let Ok(Ok(loaded)) = loaded else {
+                tracing::warn!("MCP server `{name}`: could not list its changed tools");
+                continue;
+            };
+            let prefix = dcode_ai_core::tools::mcp::mcp_tool_prefix(&name);
+            let have: std::collections::HashSet<String> = self
+                .agent
+                .tools
+                .names_matching(|n| n.starts_with(&prefix))
+                .into_iter()
+                .collect();
+            let now: std::collections::HashSet<String> =
+                loaded.iter().map(|t| t.definition().name).collect();
+            let gone: Vec<String> = have.difference(&now).cloned().collect();
+            if !gone.is_empty() {
+                self.agent
+                    .tools
+                    .retain_by_name(|n| !gone.iter().any(|g| g == n));
+            }
+            let mut added = Vec::new();
+            for tool in loaded {
+                let n = tool.definition().name;
+                if !have.contains(&n) {
+                    added.push(n);
+                    self.agent.tools.register(tool);
+                }
+            }
+            if added.is_empty() && gone.is_empty() {
+                continue;
+            }
+            tracing::info!(
+                "MCP server `{name}`: tools changed (+{} −{})",
+                added.len(),
+                gone.len()
+            );
+            if self.agent.tools.list_sent() && !added.is_empty() {
+                let names = self
+                    .agent
+                    .tools
+                    .defer_late(|n| added.iter().any(|a| a == n));
+                if !names.is_empty() {
+                    self.add_turn_note(late_tools_note(&names));
+                }
+            }
+            if !gone.is_empty() {
+                self.add_turn_note(format!(
+                    "(Note from dcode-ai: MCP server `{name}` no longer offers: {}.)",
+                    gone.join(", ")
+                ));
+            }
+        }
     }
 
     /// A note for the model, sent with the next prompt (tools that arrived,

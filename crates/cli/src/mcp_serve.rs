@@ -10,7 +10,9 @@ use dcode_ai_core::tools::ToolRegistry;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
-const PROTOCOL_VERSION: &str = "2024-11-05";
+/// Revisions this server speaks, newest first: a client gets the one it
+/// asked for when listed here, else the newest.
+const PROTOCOL_VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 /// Tools that only make sense inside a dcode-ai session.
 const SESSION_ONLY: [&str; 1] = ["update_plan"];
@@ -31,7 +33,11 @@ async fn handle(registry: &ToolRegistry, msg: &Value) -> Option<Value> {
     let method = msg.get("method").and_then(Value::as_str).unwrap_or("");
     let result = match method {
         "initialize" => Ok(json!({
-            "protocolVersion": PROTOCOL_VERSION,
+            "protocolVersion": msg
+                .pointer("/params/protocolVersion")
+                .and_then(Value::as_str)
+                .filter(|v| PROTOCOL_VERSIONS.contains(v))
+                .unwrap_or(PROTOCOL_VERSIONS[0]),
             "capabilities": { "tools": { "listChanged": false } },
             "serverInfo": { "name": "dcode-ai", "version": env!("CARGO_PKG_VERSION") },
         })),

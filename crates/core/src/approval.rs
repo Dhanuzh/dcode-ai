@@ -367,7 +367,9 @@ impl ApprovalPolicy {
                 | "spawn_subagent"
                 | "send_message"
         );
-        let destructive = matches!(tool_name, "delete_path");
+        // An MCP tool its server marks `destructiveHint` asks like delete_path.
+        let destructive = matches!(tool_name, "delete_path")
+            || crate::tools::mcp::is_destructive_mcp_tool(tool_name);
         // The browser tool is tiered by action: reading the page is like a
         // read tool, acting on it like an edit, running JavaScript always asks.
         let browser_action = (tool_name == "browser").then(|| {

@@ -222,6 +222,7 @@ impl Repl {
                 let mut words = rest.split_whitespace();
                 let msg = match words.next() {
                     None | Some("status") => Ok(browser::status().await),
+                    Some("doctor") => Ok(browser::doctor().await),
                     Some("open") => browser::open(words.next()).await,
                     Some("connect") => match words.next().and_then(|p| p.parse::<u16>().ok()) {
                         Some(port) => browser::connect(port).await,

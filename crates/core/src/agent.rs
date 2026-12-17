@@ -2494,20 +2494,23 @@ fn fallback_worthy(error: &str) -> bool {
 
 /// Tools that only read, so several can run at once.
 fn concurrency_safe(tool: &str) -> bool {
-    matches!(
-        tool,
-        "read_file"
-            | "list_directory"
-            | "search_code"
-            | "git_status"
-            | "git_diff"
-            | "inspect_binary"
-            | "query_symbols"
-            | "web_search"
-            | "fetch_url"
-            | "wait_for_port"
-            | "tool_search"
-    )
+    // MCP tools their server marks `readOnlyHint` (each server now takes
+    // concurrent calls).
+    crate::tools::mcp::is_read_only_mcp_tool(tool)
+        || matches!(
+            tool,
+            "read_file"
+                | "list_directory"
+                | "search_code"
+                | "git_status"
+                | "git_diff"
+                | "inspect_binary"
+                | "query_symbols"
+                | "web_search"
+                | "fetch_url"
+                | "wait_for_port"
+                | "tool_search"
+        )
 }
 
 fn format_tool_result(result: &dcode_ai_common::tool::ToolResult) -> String {

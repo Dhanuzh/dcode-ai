@@ -97,7 +97,7 @@ Type `/` to see them all with descriptions. The most used:
 | `/diff` | Full-screen diff of every changed file (↑↓ file · Tab · `n`/`p` hunk · `r r` revert hunk · `q` close); `/diff <args>` prints a git diff |
 | `/new`, `/resume`, `/sessions`, `/fork`, `/rename` | Manage sessions (`/resume <id>` jumps straight in; the picker searches titles and what was said; sessions name themselves after the first turn, bare `/rename` picks a new name) |
 | `/export [file\|copy]`, `/share` | The conversation as Markdown with secrets masked: to a file, the clipboard, or a secret GitHub gist (`gh`) |
-| `/browser` | The agent's web browser: `use <auto\|chrome\|dsurf>`, `open [url]`, `connect <port>`, `close` (see *Browser control*) |
+| `/browser` | The agent's web browser: `use <auto\|chrome\|dsurf>`, `doctor`, `open [url]`, `connect <port>`, `close` (see *Browser control*) |
 | `/project-config` | Shared `.dcode.toml`: `model` / `mode` save the current one for the team |
 | `/plan`, `/review`, `/fix`, `/test` | Switch agent profile |
 | `/verify` | Read-only review of the uncommitted diff |
@@ -653,6 +653,16 @@ theft). Sign in once in dcode-ai's browser instead — the logins stay.
   dcode-ai removes dsurf's launch token from its environment at startup, so
   commands it runs never see it. On Windows, dsurf uses a `dcode-ai.exe` on
   the Windows PATH before the one in WSL — keep that copy updated too.
+- If you decline dcode-ai in dsurf, it doesn't ask again this session
+  (`auto` uses Chrome); `/browser dsurf` or `/browser use dsurf` asks again.
+  `/browser` status never waits on dsurf's prompt. A `running.json` left by a
+  dsurf that crashed is ignored (its pid is checked).
+- **`/browser doctor`** checks each step — every `running.json` (pid alive,
+  version, relay), starting the relay, dsurf's answer (version, features),
+  the tab list — and says which one fails. The relay's own error line is
+  included in connect errors.
+- Page loads are awaited on the page's own load events instead of polling,
+  so each step through dsurf (or Chrome) is quicker.
 - dsurf only opens http(s) pages: for local files, serve the folder (e.g.
   `python3 -m http.server`) or use `DCODE_AI_BROWSER_BACKEND=chrome`. If you
   close the agent's tab, the next `browser` call carries on in a new one.

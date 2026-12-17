@@ -101,6 +101,10 @@ pub async fn use_backend(name: &str) -> Result<String, String> {
     let b = Backend::parse(name)
         .ok_or_else(|| format!("unknown browser `{name}` — use auto, chrome or dsurf"))?;
     set_backend(b);
+    if b != Backend::Chrome {
+        // Choosing dsurf (or auto) again means: ask dsurf again.
+        crate::dsurf_link::clear_declined();
+    }
     {
         let mut slot = shared().lock().await;
         let keep = match (b, slot.as_ref()) {
@@ -152,9 +156,71 @@ pub struct Page {
     /// Set when this page is a dsurf tab (reached through dsurf's control
     /// socket rather than a debug port).
     dsurf: Option<Arc<crate::dsurf_link::DsurfLink>>,
+    /// dsurf: (tab, route generation), unrouted when the page goes away.
+    route: Option<(u64, u64)>,
+    /// Loading frames, for `wait_loaded`.
+    nav: Arc<NavState>,
+}
+
+impl Drop for Page {
+    fn drop(&mut self) {
+        if let (Some(link), Some((tab, generation))) = (&self.dsurf, self.route) {
+            link.unroute(tab, generation);
+        }
+    }
 }
 
 type ScreencastSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Value>>>>;
+
+/// Which frames are loading, from the page's CDP events.
+#[derive(Default)]
+struct NavState {
+    frames: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Frame events arrive for this page (else `wait_loaded` polls).
+    seen: std::sync::atomic::AtomicBool,
+    changed: tokio::sync::Notify,
+}
+
+impl NavState {
+    fn seen(&self) -> bool {
+        self.seen.load(Ordering::Relaxed)
+    }
+
+    fn loading(&self) -> bool {
+        self.frames.lock().is_ok_and(|f| !f.is_empty())
+    }
+
+    /// Note one event; false when it isn't about loading.
+    fn on_event(&self, v: &Value) -> bool {
+        let frame = v["params"]["frameId"].as_str().unwrap_or("").to_string();
+        let Ok(mut frames) = self.frames.lock() else {
+            return false;
+        };
+        match v["method"].as_str() {
+            Some("Page.frameStartedLoading") => {
+                frames.insert(frame);
+            }
+            Some("Page.frameStoppedLoading") => {
+                frames.remove(&frame);
+            }
+            Some("Page.loadEventFired") => {
+                frames.clear();
+                drop(frames);
+                self.changed.notify_waiters();
+                // Not proof of start/stop events (dsurf forwards only this
+                // one): `seen` stays as it is; the event still reaches the
+                // console log path, which ignores it.
+                return false;
+            }
+            _ => return false,
+        }
+        drop(frames);
+        // Start/stop events flow for this page: `wait_loaded` can trust them.
+        self.seen.store(true, Ordering::Relaxed);
+        self.changed.notify_waiters();
+        true
+    }
+}
 
 /// Acknowledges screencast frames (the browser sends the next one only
 /// after an ack).
@@ -552,7 +618,11 @@ fn dispatch_incoming(
     pending: &Pending,
     console: &Arc<std::sync::Mutex<VecDeque<String>>>,
     screencast: &ScreencastSink,
+    nav: &NavState,
 ) {
+    if nav.on_event(&v) {
+        return;
+    }
     if let Some(id) = v["id"].as_u64() {
         let tx = pending.lock().ok().and_then(|mut p| p.remove(&id));
         if let Some(tx) = tx {
@@ -586,7 +656,8 @@ impl Page {
             .await
             .ok_or("dsurf is not running")?;
         link.request("cdp.attach", json!({"tab": tab})).await?;
-        let mut events = link.route(tab);
+        let (generation, mut events) = link.route(tab);
+        let nav: Arc<NavState> = Default::default();
         let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
         let pending: Pending = Default::default();
         let console: Arc<std::sync::Mutex<VecDeque<String>>> = Default::default();
@@ -600,15 +671,24 @@ impl Page {
                     let Ok(v) = serde_json::from_str::<Value>(&text) else {
                         continue;
                     };
+                    let params = json!({
+                        "tab": tab,
+                        "method": v["method"],
+                        "params": v.get("params").cloned().unwrap_or_else(|| json!({})),
+                    });
+                    // Sent here, in order (key down before key up); only the
+                    // wait for the reply runs on its own.
+                    let started = link.start_request("cdp.send", params);
                     let link = Arc::clone(&link);
                     let pending = pending.clone();
                     tokio::spawn(async move {
-                        let params = json!({
-                            "tab": tab,
-                            "method": v["method"],
-                            "params": v.get("params").cloned().unwrap_or_else(|| json!({})),
-                        });
-                        let r = link.request("cdp.send", params).await;
+                        let r = match started {
+                            Ok((rid, rx)) => {
+                                link.wait_reply(rid, rx, Duration::from_secs(40), "cdp.send")
+                                    .await
+                            }
+                            Err(e) => Err(e),
+                        };
                         if let Some(id) = v["id"].as_u64()
                             && let Some(tx) = pending.lock().ok().and_then(|mut p| p.remove(&id))
                         {
@@ -619,11 +699,23 @@ impl Page {
             });
         }
         {
-            let (pending, console, screencast) =
-                (pending.clone(), console.clone(), screencast.clone());
+            let (pending, console, screencast, alive, nav) = (
+                pending.clone(),
+                console.clone(),
+                screencast.clone(),
+                alive.clone(),
+                nav.clone(),
+            );
             tokio::spawn(async move {
                 while let Some(v) = events.recv().await {
-                    dispatch_incoming(v, &pending, &console, &screencast);
+                    dispatch_incoming(v, &pending, &console, &screencast, &nav);
+                }
+                // The tab closed (`tab.closed`) or the link died.
+                alive.store(false, Ordering::Relaxed);
+                if let Ok(mut p) = pending.lock() {
+                    for (_, tx) in p.drain() {
+                        let _ = tx.send(Err("the dsurf tab closed".into()));
+                    }
                 }
             });
         }
@@ -638,6 +730,8 @@ impl Page {
             last: std::sync::Mutex::new(None),
             screencast,
             dsurf: Some(link),
+            route: Some((tab, generation)),
+            nav,
         };
         for domain in ["Page.enable", "Runtime.enable", "Log.enable"] {
             page.call(domain, json!({})).await?;
@@ -653,6 +747,7 @@ impl Page {
         let (ws, _) = tokio_tungstenite::connect_async(ws_url)
             .await
             .map_err(|e| format!("could not connect to the browser: {e}"))?;
+        let nav: Arc<NavState> = Default::default();
         let (mut sink, mut stream) = ws.split();
         let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
         let pending: Pending = Default::default();
@@ -671,6 +766,7 @@ impl Page {
             let console = console.clone();
             let alive = alive.clone();
             let screencast = screencast.clone();
+            let nav = nav.clone();
             tokio::spawn(async move {
                 while let Some(Ok(msg)) = stream.next().await {
                     let WsMessage::Text(text) = msg else {
@@ -679,7 +775,7 @@ impl Page {
                     let Ok(v) = serde_json::from_str::<Value>(&text) else {
                         continue;
                     };
-                    dispatch_incoming(v, &pending, &console, &screencast);
+                    dispatch_incoming(v, &pending, &console, &screencast, &nav);
                 }
                 alive.store(false, Ordering::Relaxed);
                 // Fail anything still waiting.
@@ -701,6 +797,8 @@ impl Page {
             last: std::sync::Mutex::new(None),
             screencast,
             dsurf: None,
+            route: None,
+            nav,
         };
         for domain in ["Page.enable", "Runtime.enable", "Log.enable"] {
             page.call(domain, json!({})).await?;
@@ -755,10 +853,44 @@ impl Page {
     }
 
     /// Wait until the page has loaded (or 15 s pass), plus a short settle.
+    /// When the page reports its loading (CDP frame events), waits on those
+    /// instead of polling `readyState` — each poll is a round trip, slower
+    /// still through dsurf's relay.
     async fn wait_loaded(&self) {
         let start = std::time::Instant::now();
+        // Give a click or submit a moment to start its navigation.
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        if self.nav.seen() {
+            while self.nav.loading() && start.elapsed() < Duration::from_secs(15) {
+                let quiet =
+                    tokio::time::timeout(Duration::from_millis(500), self.nav.changed.notified())
+                        .await
+                        .is_err();
+                // A frame that never reports it stopped (a stuck ad iframe)
+                // must not hold up a page that is done.
+                if quiet
+                    && start.elapsed() > Duration::from_secs(2)
+                    && matches!(
+                        self.eval("document.readyState").await,
+                        Ok(Value::String(s)) if s == "complete"
+                    )
+                {
+                    break;
+                }
+            }
+            if matches!(
+                self.eval("document.readyState").await,
+                Ok(Value::String(s)) if s == "complete"
+            ) {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                return;
+            }
+        } else {
+            // Polling: as before, the first look comes after 250 ms so a
+            // navigation a click starts has begun.
+            tokio::time::sleep(Duration::from_millis(70)).await;
+        }
         while start.elapsed() < Duration::from_secs(15) {
-            tokio::time::sleep(Duration::from_millis(250)).await;
             match self.eval("document.readyState").await {
                 Ok(Value::String(s)) if s == "complete" => break,
                 Ok(Value::String(s))
@@ -768,6 +900,7 @@ impl Page {
                 }
                 _ => {}
             }
+            tokio::time::sleep(Duration::from_millis(250)).await;
         }
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
@@ -1146,9 +1279,29 @@ pub async fn attach(port: u16) -> Result<Page, String> {
 
 /// The error when dcode-ai runs in dsurf's agent panel but cannot reach
 /// dsurf: it stops instead of opening Chrome.
-fn dsurf_unreachable() -> &'static str {
-    "cannot reach dsurf (its dsurf-mcp relay did not connect); not opening Chrome \
-     because you started dcode-ai from dsurf's agent panel. Restart dsurf and try again."
+fn dsurf_unreachable() -> String {
+    let why = crate::dsurf_link::last_error()
+        .map(|e| format!(" ({e})"))
+        .unwrap_or_default();
+    format!(
+        "cannot reach dsurf{why}; not opening Chrome because you started dcode-ai from \
+         dsurf's agent panel. Restart dsurf and try again (/browser doctor shows each step)."
+    )
+}
+
+/// The error when `[web] browser = "dsurf"` but there is no link.
+fn dsurf_missing() -> String {
+    if crate::dsurf_link::declined() {
+        return "you declined dcode-ai in dsurf this session — /browser dsurf asks again, \
+                /browser use chrome switches"
+            .into();
+    }
+    match crate::dsurf_link::last_error() {
+        Some(e) if e != "dsurf is not running" => format!(
+            "cannot reach dsurf: {e} — /browser doctor shows each step, /browser use chrome switches"
+        ),
+        _ => "dsurf is not running — start it, or switch with /browser use chrome".into(),
+    }
 }
 
 /// The connected page, launching dcode-ai's browser first if needed. When
@@ -1158,6 +1311,11 @@ async fn ensure_page(
     slot: &mut Option<Page>,
     launch_if_needed: bool,
 ) -> Result<(&Page, Option<String>), String> {
+    // A dsurf tab that died while its link is up: dsurf closed it (with
+    // `tab.closed`, noticed at once instead of by polling the tab list).
+    let dsurf_tab_closed = slot
+        .as_ref()
+        .is_some_and(|p| !p.is_alive() && p.dsurf.as_ref().is_some_and(|l| l.is_alive()));
     if slot.as_ref().is_some_and(|p| !p.is_alive()) {
         *slot = None;
     }
@@ -1178,21 +1336,29 @@ async fn ensure_page(
                 crate::dsurf_link::link().await
             };
             if want == Backend::Dsurf && link.is_none() {
-                return Err(
-                    "dsurf is not running — start it, or switch with /browser use chrome".into(),
-                );
+                return Err(dsurf_missing());
             }
             // Started from dsurf's agent panel: the user is watching their
             // dsurf tab, so never open a separate Chrome behind their back.
             if link.is_none() && crate::dsurf_link::follow_user() {
-                return Err(dsurf_unreachable().into());
+                return Err(dsurf_unreachable());
             }
             if let Some(link) = link {
-                *slot = Some(if crate::dsurf_link::follow_user() {
+                let page = if crate::dsurf_link::follow_user() {
                     connect_user_tab(&link).await?
                 } else {
                     attach(crate::dsurf_link::DSURF_PORT).await?
-                });
+                };
+                if dsurf_tab_closed {
+                    let url = page
+                        .eval("location.href")
+                        .await
+                        .ok()
+                        .and_then(|v| v.as_str().map(str::to_string))
+                        .unwrap_or_default();
+                    note = Some(format!("(The agent's tab was closed; now on {url})"));
+                }
+                *slot = Some(page);
             } else {
                 if !port_alive(DEFAULT_PORT).await {
                     launch(DEFAULT_PORT, None).await?;
@@ -1216,6 +1382,12 @@ async fn ensure_page(
                 *slot = Some(connect_user_tab(&link).await?);
             }
         }
+        // dsurf tells dcode-ai when a tab closes: no need to poll.
+        Some(page)
+            if page
+                .dsurf
+                .as_ref()
+                .is_some_and(|l| l.has_feature("tab.closed")) => {}
         Some(page) => {
             let port = page.port;
             if let Ok(tabs) = list_tabs(port).await {
@@ -2448,7 +2620,15 @@ action drives it instead of the browser."
 
 /// `/browser` status line.
 pub async fn status() -> String {
-    let slot = shared().lock().await;
+    // Never wait here: a browser step (or dsurf's doorbell) may hold the
+    // page for minutes.
+    let Ok(slot) = shared().try_lock() else {
+        return if crate::dsurf_link::connecting() {
+            "connecting to dsurf — allow dcode-ai in dsurf's sidebar".into()
+        } else {
+            "busy · the agent is using the browser".into()
+        };
+    };
     match slot.as_ref() {
         Some(p) if p.is_alive() => {
             let url = p
@@ -2457,11 +2637,18 @@ pub async fn status() -> String {
                 .ok()
                 .and_then(|v| v.as_str().map(str::to_string))
                 .unwrap_or_default();
-            if p.is_dsurf() {
-                format!("connected to dsurf · {url}")
+            if let Some(link) = &p.dsurf {
+                match link.version() {
+                    Some(v) => format!("connected to dsurf {v} · {url}"),
+                    None => format!("connected to dsurf · {url}"),
+                }
             } else {
                 format!("connected on port {} · {url}", p.port)
             }
+        }
+        _ if backend() != Backend::Chrome && crate::dsurf_link::declined() => {
+            "not connected · you declined dcode-ai in dsurf this session (/browser dsurf asks again)"
+                .into()
         }
         _ if backend() == Backend::Dsurf => {
             if crate::dsurf_link::find_running().is_some() {
@@ -2500,9 +2687,16 @@ async fn connect_user_tab(link: &crate::dsurf_link::DsurfLink) -> Result<Page, S
 /// `/browser dsurf [tab]`: use the running dsurf browser — its agent window,
 /// or (`user_tab`) the tab the user is looking at, after they approve.
 pub async fn connect_dsurf(user_tab: bool) -> Result<String, String> {
-    let link = crate::dsurf_link::link()
-        .await
-        .ok_or("dsurf is not running (start it; dcode-ai finds it through its running.json)")?;
+    let link =
+        crate::dsurf_link::link_asking().await.ok_or_else(
+            || match crate::dsurf_link::last_error() {
+                Some(e) if e != "dsurf is not running" => {
+                    format!("cannot reach dsurf: {e} (/browser doctor shows each step)")
+                }
+                _ => "dsurf is not running (start it; dcode-ai finds it through its running.json)"
+                    .to_string(),
+            },
+        )?;
     let page = if user_tab {
         connect_user_tab(&link).await?
     } else {
@@ -2520,6 +2714,103 @@ pub async fn connect_dsurf(user_tab: bool) -> Result<String, String> {
     } else {
         format!("connected to dsurf's agent window · {url}")
     })
+}
+
+/// `/browser doctor`: each step of reaching the browser, and the first one
+/// that fails. Connecting to dsurf may ring its doorbell.
+pub async fn doctor() -> String {
+    use crate::dsurf_link as dl;
+    let mut out = vec![format!("browser backend: {}", backend().as_str())];
+    for var in [
+        "DCODE_AI_BROWSER_BACKEND",
+        "DCODE_AI_DSURF_RELAY",
+        "DCODE_AI_BROWSER",
+    ] {
+        if let Ok(v) = std::env::var(var) {
+            out.push(format!("  {var}={v}"));
+        }
+    }
+    if backend() != Backend::Chrome {
+        let found = dl::candidates();
+        if found.is_empty() {
+            out.push("✗ dsurf: no running.json found — dsurf is not running".into());
+        }
+        for c in &found {
+            let file = c.file.display();
+            match &c.running {
+                None => out.push(format!("✗ {file}: unreadable")),
+                Some(r) => {
+                    let pid = match (r.pid, c.alive) {
+                        (Some(p), Some(true)) => format!("pid {p} running"),
+                        (Some(p), Some(false)) => {
+                            format!("pid {p} is gone (stale file: dsurf did not exit cleanly)")
+                        }
+                        (Some(p), None) => format!("pid {p} (could not check)"),
+                        (None, _) => "no pid".into(),
+                    };
+                    let relay = if r.relay.is_file() {
+                        format!("relay {}", r.relay.display())
+                    } else {
+                        format!("relay {} missing", r.relay.display())
+                    };
+                    let ok = c.alive != Some(false) && r.relay.is_file();
+                    out.push(format!(
+                        "{} {file}: dsurf {} · {pid} · {relay}",
+                        if ok { "✓" } else { "✗" },
+                        r.version.as_deref().unwrap_or("(version unknown)")
+                    ));
+                }
+            }
+        }
+        if dl::declined() {
+            out.push("· you declined dcode-ai in dsurf earlier — asking again now".into());
+        }
+        out.push("· connecting (dsurf may ask you to allow dcode-ai)…".into());
+        match dl::link_asking().await {
+            Some(link) => {
+                let info = link.info();
+                out.push(format!(
+                    "✓ connected · dsurf {} · protocol {} · features: {}",
+                    link.version().unwrap_or_else(|| "(version unknown)".into()),
+                    info.protocol,
+                    if info.features.is_empty() {
+                        "none (older dsurf)".into()
+                    } else {
+                        info.features.join(", ")
+                    }
+                ));
+                match link.tabs().await {
+                    Ok(t) => out.push(format!("✓ tabs.list: {} agent tab(s)", t.len())),
+                    Err(e) => out.push(format!("✗ tabs.list: {e}")),
+                }
+                if link.has_feature("ping") {
+                    match link.request("ping", json!({})).await {
+                        Ok(_) => out.push("✓ ping".into()),
+                        Err(e) => out.push(format!("✗ ping: {e}")),
+                    }
+                }
+            }
+            None => out.push(format!(
+                "✗ connect: {}",
+                dl::last_error().unwrap_or_else(|| "dsurf is not running".into())
+            )),
+        }
+    }
+    if backend() != Backend::Dsurf {
+        match find_browser() {
+            Some(b) => out.push(format!(
+                "✓ Chrome/Edge: {} · port {DEFAULT_PORT} {}",
+                b.display(),
+                if port_alive(DEFAULT_PORT).await {
+                    "open"
+                } else {
+                    "closed (launched on first use)"
+                }
+            )),
+            None => out.push("✗ Chrome/Edge: none found (set DCODE_AI_BROWSER)".into()),
+        }
+    }
+    out.join("\n")
 }
 
 /// `/browser connect <port>`: attach to a browser the user started.
@@ -2808,6 +3099,25 @@ mod tests {
     fn panel_runs_say_why_chrome_stays_closed() {
         let e = dsurf_unreachable();
         assert!(e.contains("dsurf") && e.contains("not opening Chrome"));
+    }
+
+    #[test]
+    fn frame_events_track_loading() {
+        let nav = NavState::default();
+        assert!(!nav.seen() && !nav.loading());
+        let ev = |m: &str, f: &str| json!({"method": m, "params": {"frameId": f}});
+        assert!(nav.on_event(&ev("Page.frameStartedLoading", "main")));
+        assert!(nav.on_event(&ev("Page.frameStartedLoading", "ad")));
+        assert!(nav.seen() && nav.loading());
+        nav.on_event(&ev("Page.frameStoppedLoading", "main"));
+        assert!(nav.loading(), "the iframe is still loading");
+        nav.on_event(&json!({"method": "Page.loadEventFired", "params": {}}));
+        assert!(!nav.loading());
+        // A load event alone (dsurf) doesn't switch off polling.
+        let only_load = NavState::default();
+        only_load.on_event(&json!({"method": "Page.loadEventFired", "params": {}}));
+        assert!(!only_load.seen());
+        assert!(!nav.on_event(&json!({"method": "Runtime.consoleAPICalled"})));
     }
 
     #[test]

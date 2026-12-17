@@ -105,6 +105,27 @@ them; `mcp list` shows `[signed in]`. A configured `Authorization` header
 always wins. Header values like `${TOKEN}` must be set, or the server reports
 which variable is missing.
 
+**Protocol:** dcode-ai speaks MCP `2025-06-18` (older servers keep working).
+Tool schemas reach the model whole (`$defs`, `$ref`, `oneOf`, …). Calls to
+one server run at the same time; a call that times out or that you
+interrupt is cancelled at the server. dcode-ai answers a server's `ping` and
+`roots/list` (the workspace), re-lists tools when a server says they changed,
+and shows `structuredContent` results. Servers that offer resources get
+`mcp__<server>__resources_list` and `mcp__<server>__resource_read`. Tools a
+server marks `readOnlyHint` may run in parallel (approval is unchanged);
+`destructiveHint` tools always ask. A failing stdio server's last stderr
+lines show in its error. Remote servers: answers are read as a stream,
+server messages arrive on a background stream, an expired session is
+started again, and the session is closed on exit.
+
+**Time limits:** `startup_timeout_sec` (default 30) and `tool_timeout_sec`
+(default 300) per server, in `[[mcp.servers]]` or `.mcp.json`.
+
+**dsurf:** the built-in `browser` tool already drives dsurf (through
+`dsurf-mcp --relay`, with full page control). A `dsurf-mcp` server in
+`.mcp.json` still loads, with a one-time note that both exist (dsurf asks
+once for each).
+
 **dcode-ai as a server:** `dcode-ai mcp serve` exposes dcode-ai's read and
 search tools over stdio (`--allow-writes` adds edit tools), for example
 `claude mcp add dcode -- dcode-ai mcp serve`.

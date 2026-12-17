@@ -72,6 +72,15 @@ impl ToolRegistry {
             .count()
     }
 
+    /// Names of registered tools (deferred ones too) that satisfy `pred`.
+    pub fn names_matching(&self, pred: impl Fn(&str) -> bool) -> Vec<String> {
+        self.tools
+            .iter()
+            .map(|t| t.definition().name)
+            .filter(|n| pred(n))
+            .collect()
+    }
+
     /// Hide every tool whose name satisfies `pred` behind `tool_search`, and
     /// register that tool. Returns how many were deferred.
     pub fn defer_behind_search(&mut self, pred: impl Fn(&str) -> bool) -> usize {

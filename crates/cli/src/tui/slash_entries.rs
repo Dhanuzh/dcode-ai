@@ -244,6 +244,11 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
         &[
             ("status", false, "what it's connected to"),
             (
+                "doctor",
+                false,
+                "check each step of reaching dsurf / Chrome",
+            ),
+            (
                 "use",
                 true,
                 "<auto|chrome|dsurf>: which browser (saved as default)",

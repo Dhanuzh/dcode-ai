@@ -199,6 +199,9 @@ pub fn servers_from_value(
                 .get("disabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false),
+            // Codex's names; dcode-ai reads them from `.mcp.json` too.
+            startup_timeout_sec: obj.get("startup_timeout_sec").and_then(Value::as_u64),
+            tool_timeout_sec: obj.get("tool_timeout_sec").and_then(Value::as_u64),
             origin: origin.to_string(),
         });
     }

@@ -1,5 +1,36 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **`/browser doctor`**: checks each step of reaching dsurf or Chrome
+  (running.json, pid, relay, dsurf's answer, tabs) and names the one that fails.
+- **MCP `2025-06-18`**: structured results, resource tools
+  (`mcp__<server>__resources_list` / `resource_read`), `roots/list`,
+  tool-list changes picked up before the next turn, paginated lists,
+  `startup_timeout_sec` / `tool_timeout_sec` per server.
+- **MCP tool annotations**: `readOnlyHint` tools run in parallel,
+  `destructiveHint` tools always ask.
+
+### Fixed
+- **MCP tool schemas** reached the model without `$defs`, `$ref`,
+  `additionalProperties` and the like, so tools using them were called wrong.
+- **MCP servers that ask something mid-call** (`ping`, `roots/list`) no
+  longer hang the call until it times out; calls to one server no longer
+  wait for each other; timed-out or interrupted calls are cancelled at the
+  server; a failing server's stderr shows in its error.
+- **Remote MCP servers**: streamed answers are read as they come (answering
+  server requests on the way), an expired session is started again, and
+  the session is closed on exit.
+- **dsurf**: `/browser` status no longer hangs while dsurf asks you; a
+  "no" is remembered for the session instead of asked on every step; a
+  stale `running.json` from a crashed dsurf is ignored; the relay's error
+  shows in connect errors; CDP messages go out in order.
+- **Faster browser steps**: page loads are awaited on load events instead
+  of fixed sleeps and polling.
+- A `dsurf-mcp` server in `.mcp.json` next to the built-in dsurf browser
+  gets a one-time note (each asks dsurf's permission separately).
+
 ## 1.3.10 — 2026-12-14
 
 ### Fixed
