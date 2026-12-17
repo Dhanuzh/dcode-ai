@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.3.11 — 2026-12-17
 
 ### Added
 - **`/browser doctor`**: checks each step of reaching dsurf or Chrome
