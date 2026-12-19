@@ -2,9 +2,12 @@
 
 # ✻ dcode-ai
 
-### The Rust-native coding agent for your terminal
+### Claude Code's workflow in one open-source Rust binary, on the plan you already pay for
 
-One binary · your Claude or GitHub Copilot sign-in, or a free local model · no API keys, no Electron, no Node
+Sign in with **Claude**, **GitHub Copilot** or **ChatGPT**, or run a **free local model**. Your Claude Code plugins, `.mcp.json`, skills, commands, agents and hooks work unchanged.<br>
+No API keys · no Electron · no Node · MIT
+
+[![GitHub stars](https://img.shields.io/github/stars/Dhanuzh/dcode-ai?style=for-the-badge&color=f0c060&labelColor=211d1b)](https://github.com/Dhanuzh/dcode-ai/stargazers)
 
 [![Release](https://img.shields.io/github/v/release/Dhanuzh/dcode-ai?style=for-the-badge&color=d97757&labelColor=211d1b)](https://github.com/Dhanuzh/dcode-ai/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/Dhanuzh/dcode-ai/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=211d1b)](https://github.com/Dhanuzh/dcode-ai/actions)
@@ -28,7 +31,7 @@ One binary · your Claude or GitHub Copilot sign-in, or a free local model · no
 <td width="50%" valign="top">
 
 ### 💳 Uses what you already pay for
-Your **Claude plan** (through your own signed-in `claude`) or your **GitHub Copilot** subscription. OAuth sign-in only, no API keys to paste. Or **free and offline** with a local model in Ollama or LM Studio (`/provider local`). `model = "auto"` sends quick questions to a cheap model and real work to a strong one.
+Your **Claude plan** (through your own signed-in `claude`), your **GitHub Copilot** subscription, or your **ChatGPT plan** (`dcode-ai login codex`). OAuth sign-in only, no API keys to paste. Or **free and offline** with a local model in Ollama or LM Studio (`/provider local`). `model = "auto"` sends quick questions to a cheap model and real work to a strong one.
 
 </td>
 <td width="50%" valign="top">
@@ -145,20 +148,20 @@ dcode-ai spawn --prompt "refactor the auth module"       # detached; attach late
 <tr>
 <td width="33%" valign="top">
 
-#### 🏢 Agent Office
-Watch your agents work as animated pixel-art people at their desks, typing, reading, running commands, and raising a hand when they need you.
+#### ⏪ Rewind anything
+`Esc` `Esc` takes code, conversation or both back to any earlier message — even after a compaction or a restart. Sessions save after every step and resume in full.
 
 </td>
 <td width="33%" valign="top">
 
-#### 👥 Code together
-`/invite` prints one line for a teammate to join. They get your live session in the same interface, end-to-end encrypted, with no server to set up.
+#### 🤖 Agents that spawn agents
+Sub-agents work in their own git worktrees and you merge, keep or discard their changes. `/goal` keeps going until the job's done.
 
 </td>
 <td width="33%" valign="top">
 
-#### 📞 Voice calls
-`/call` to talk while the agent works, like a Teams call. Echo reduction, push-to-talk, and a volume per person. Never recorded.
+#### 🛡️ Safe by default
+Edits and unfamiliar commands ask first. Commands are parsed, not pattern-matched, and destructive ones are refused. Optional sandbox.
 
 </td>
 </tr>
@@ -177,28 +180,34 @@ A command fails in any terminal: press `Alt+F` and dcode-ai opens on it, finds o
 </td>
 <td valign="top">
 
-#### ⏪ Rewind anything
-`Esc` `Esc` takes code, conversation or both back to any earlier message — even after a compaction or a restart. Sessions save after every step and resume in full.
-
-</td>
-</tr>
-<tr>
-<td valign="top">
-
-#### 🤖 Agents that spawn agents
-Sub-agents work in their own git worktrees and you merge, keep or discard their changes. `/goal` keeps going until the job's done.
-
-</td>
-<td valign="top">
-
 #### 🌐 A real browser — and desktop apps
 The agent drives Chrome or Edge — or dsurf; `/browser use chrome|dsurf|auto` picks one, even mid-turn, and saves it as the default — sees screenshots, follows your tabs, and records steps you can replay. `/app open vscode|slack|teams|outlook|…` (or just asking it) lets it drive Electron and WebView2 desktop apps the same way — `--new` opens a separate copy beside your own, `/app connect` attaches to one already running. Long web or app jobs run in a `browser_task` helper.
 
 </td>
-<td valign="top">
+</tr>
+</table>
 
-#### 🛡️ Safe by default
-Edits and unfamiliar commands ask first. Commands are parsed, not pattern-matched, and destructive ones are refused. Optional sandbox.
+<details>
+<summary><b>✨ Extras: the Agent Office, live pairing, voice, narrated videos and more</b></summary>
+
+<table>
+<tr>
+<td width="33%" valign="top">
+
+#### 🏢 Agent Office
+Watch your agents work as animated pixel-art people at their desks, typing, reading, running commands, and raising a hand when they need you.
+
+</td>
+<td width="33%" valign="top">
+
+#### 👥 Code together
+`/invite` prints one line for a teammate to join. They get your live session in the same interface, end-to-end encrypted, with no server to set up.
+
+</td>
+<td width="33%" valign="top">
+
+#### 📞 Voice calls
+`/call` to talk while the agent works, like a Teams call. Echo reduction, push-to-talk, and a volume per person. Never recorded.
 
 </td>
 </tr>
@@ -228,6 +237,8 @@ Edits and unfamiliar commands ask first. Commands are parsed, not pattern-matche
 <img src="docs/assets/agent-office.png" alt="The Agent Office in a terminal: pixel-art people at desks — you with a notebook, the dcode-ai agent at its laptop with a “done ✓” bubble — and the selected one's details below" width="860">
 <br><sub><code>/office</code>: you and every agent at a desk, live. Teammates who join sit there too.</sub>
 </p>
+
+</details>
 
 ## 📸 Screenshots
 
