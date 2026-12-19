@@ -473,6 +473,10 @@ where
         );
     }
     emit("");
+    emit("Note: Anthropic's terms limit Claude plan sign-in to Claude Code and Claude.ai.");
+    emit("Using it through dcode-ai is unofficial and Anthropic may block it. The supported");
+    emit("route is `[provider.anthropic] backend = \"api\"` (Console sign-in via `ant`).");
+    emit("");
     emit("Claude account login (via `claude auth login`)");
     let mut cmd = dcode_ai_common::provider_runtime::windows_compat_command_tokio("claude");
     cmd.args(["auth", "login", "--claudeai"]);

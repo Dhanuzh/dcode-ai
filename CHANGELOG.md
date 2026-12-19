@@ -1,5 +1,23 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+- **Claude now defaults to `backend = "api"`** (Console OAuth via `ant`).
+  Signing in with a Claude plan through your own `claude` is opt-in
+  (`backend = "claude-code"`) and prints a warning: Anthropic's terms limit
+  plan sign-in to Claude Code and Claude.ai. Configs that already set
+  `backend` keep it.
+- **Copilot requests name dcode-ai** (`Editor-Version`,
+  `Editor-Plugin-Version`, `User-Agent` = `dcode-ai/<version>`) instead of
+  VS Code. Configs that already set these keep their values.
+
+### Fixed
+- **`replay`** recordings show each tool call with its own result (parallel
+  calls used to get each other's), format replies (bold, code, bullets,
+  headings) instead of showing raw markdown, show the workspace path as `.`,
+  and say why `agg` failed (e.g. no monospace font) instead of only that it did.
+
 ## 1.3.11 — 2026-12-17
 
 ### Added

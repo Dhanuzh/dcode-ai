@@ -18,7 +18,8 @@ No API keys · no Electron · no Node · MIT
 
 <br>
 
-<img src="docs/assets/hero.svg" alt="dcode-ai in a terminal: it reads a file, shows a diff of its edit and reports that the tests pass" width="860">
+<img src="docs/assets/demo.gif" alt="A real dcode-ai session: asked to fix a failing Python test, it reads the code, runs the test, finds that the date was parsed month-first, edits one line and runs the test again, which now passes" width="860">
+<br><sub>A real session, 17 seconds, rendered with <code>dcode-ai replay --gif</code>.</sub>
 
 </div>
 
@@ -31,7 +32,7 @@ No API keys · no Electron · no Node · MIT
 <td width="50%" valign="top">
 
 ### 💳 Uses what you already pay for
-Your **Claude plan** (through your own signed-in `claude`), your **GitHub Copilot** subscription, or your **ChatGPT plan** (`dcode-ai login codex`). OAuth sign-in only, no API keys to paste. Or **free and offline** with a local model in Ollama or LM Studio (`/provider local`). `model = "auto"` sends quick questions to a cheap model and real work to a strong one.
+Your **GitHub Copilot** subscription, your **ChatGPT plan** (`dcode-ai login codex`), or **Claude** through Anthropic's Console sign-in. OAuth sign-in only, no API keys to paste. Or **free and offline** with a local model in Ollama or LM Studio (`/provider local`). `model = "auto"` sends quick questions to a cheap model and real work to a strong one.
 
 </td>
 <td width="50%" valign="top">
@@ -45,13 +46,13 @@ Plugins, marketplaces, `.mcp.json`, skills, commands, agents and hooks work unch
 <td width="50%" valign="top">
 
 ### 🚀 Built to spawn work
-Detached sessions, sub-agents in isolated git worktrees, background agents, `/goal` loops, `/schedule` runs, NDJSON streams, Unix-socket IPC and a CI mode.
+**`/bestof 3 <task>`** has three agents do the same task in parallel git worktrees (on different models if you like), compares their diffs and checks, and merges the one you pick. **`/fleet`** splits a big task across sub-agents. Plus detached sessions, background agents, `/goal` loops, `/schedule` runs, NDJSON streams, Unix-socket IPC and a CI mode.
 
 </td>
 <td width="50%" valign="top">
 
-### ⚡ Small, fast, careful with credit
-One Rust binary that starts instantly. The model's whole context window (1M on Claude 5.x) with early compaction so turns stay cheap, a tool list that never breaks the prompt cache, keep-warm pings and idle compaction so a pause doesn't cost the cache, Code Mode scripts and `browser_task` helpers that keep tool output out of the context, sub-agent budgets, and `/cost today|week` shows where every token went.
+### ⚡ Fast, careful with credit
+One Rust binary: starts in about 5 ms and uses 13 MB at start ([measured](docs/benchmarks.md)). The model's whole context window (1M on Claude 5.x) with early compaction so turns stay cheap, a tool list that never breaks the prompt cache, keep-warm pings and idle compaction so a pause doesn't cost the cache, Code Mode scripts and `browser_task` helpers that keep tool output out of the context, sub-agent budgets, and `/cost today|week` shows where every token went.
 
 </td>
 </tr>
@@ -125,11 +126,11 @@ The first launch opens a sign-in picker (also `dcode-ai login`): each choice sho
 
 | Provider | Sign in | How it works |
 | --- | --- | --- |
-| **Claude** | `dcode-ai login anthropic` | Runs your own signed-in `claude` as the model, so usage counts against your Claude plan. dcode-ai's own tools do the work. |
+| **Claude** | `dcode-ai login anthropic` | Anthropic API through Console sign-in with Anthropic's `ant` CLI, billed to your Console org. Using your Claude plan through your own `claude` is opt-in (`backend = "claude-code"`), and unofficial: see [Is this allowed?](#-is-this-allowed) |
 | **GitHub Copilot** | `dcode-ai login copilot` | GitHub device login. `/models` lists everything on your plan (Claude, GPT, Gemini, …). Only your own prompts count as premium requests. |
 | **Codex (ChatGPT)** | `dcode-ai login codex` | **Sign in with ChatGPT**: OpenAI models billed to your own ChatGPT plan, through OpenAI's sign-in for open-source apps (preview). dcode-ai registers its own client for you and this machine; `/models` lists what your plan offers. |
 
-Switch any time with `/provider` and `/model` (Claude aliases: `opus`, `sonnet`, `haiku`, `fable`). Prefer API billing? Set `[provider.anthropic] backend = "api"` and sign in with Anthropic's `ant` CLI. See [configuration](docs/configuration.md).
+Switch any time with `/provider` and `/model` (Claude aliases: `opus`, `sonnet`, `haiku`, `fable`). See [configuration](docs/configuration.md).
 
 ```bash
 dcode-ai -p "explain the architecture of this project"   # one-shot answer
@@ -141,6 +142,20 @@ dcode-ai spawn --prompt "refactor the auth module"       # detached; attach late
 
 > [!TIP]
 > Press `?` on an empty prompt for every shortcut, and type `/` to browse all slash commands.
+
+## ❓ Is this allowed?
+
+What each sign-in does, plainly:
+
+| Provider | Route | Status |
+| --- | --- | --- |
+| **Claude, `backend = "api"`** (default) | Anthropic's own `ant` CLI signs you in to the Console; dcode-ai calls the Messages API. | Supported by Anthropic for third-party apps. Billed to your Console org. |
+| **Claude, `backend = "claude-code"`** (opt-in) | dcode-ai runs your own signed-in `claude` as a model. It never reads or stores your Claude token. | **Unofficial.** Anthropic's terms limit Claude plan sign-in to Claude Code and Claude.ai, and Anthropic may block it. Use it at your own risk. |
+| **GitHub Copilot** | GitHub device login; requests say they come from `dcode-ai/<version>`. | **Not an official GitHub integration yet.** GitHub officially supports some third-party tools; dcode-ai is not one of them until GitHub approves it. |
+| **Codex (ChatGPT)** | OpenAI's "Sign in with ChatGPT" for open-source apps, with a client registered for you. | Uses OpenAI's published flow for open-source apps (preview). |
+| **Local** | Ollama or LM Studio on your machine. | Yours. No account. |
+
+dcode-ai never extracts or reuses another product's tokens or OAuth client.
 
 ## 🌟 Highlights
 

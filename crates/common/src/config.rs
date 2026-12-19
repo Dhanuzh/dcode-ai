@@ -1329,10 +1329,12 @@ impl Default for CopilotConfig {
             base_url: "https://api.githubcopilot.com".into(),
             model: "gpt-4.1".into(),
             temperature: 0.7,
-            editor_version: "vscode/1.90.0".into(),
-            editor_plugin_version: "copilot-chat/0.22.4".into(),
+            // dcode-ai names itself. `integration_id` stays the generic chat
+            // id until GitHub registers one for dcode-ai.
+            editor_version: concat!("dcode-ai/", env!("CARGO_PKG_VERSION")).into(),
+            editor_plugin_version: concat!("dcode-ai/", env!("CARGO_PKG_VERSION")).into(),
             integration_id: "vscode-chat".into(),
-            user_agent: "GitHubCopilotChat/0.22.4".into(),
+            user_agent: concat!("dcode-ai/", env!("CARGO_PKG_VERSION")).into(),
             reasoning_effort: None,
             oauth_client_id: None,
         }
@@ -1599,8 +1601,8 @@ pub struct AnthropicConfig {
     /// `None` uses the active profile. Only used by the `api` backend.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub oauth_profile: Option<String>,
-    /// Which Claude backend to use. Default: the user's own signed-in
-    /// Claude Code (`claude`) account.
+    /// Which Claude backend to use. Default: the Anthropic API with Console
+    /// OAuth (`api`); `claude-code` (your own signed-in `claude`) is opt-in.
     #[serde(default)]
     pub backend: AnthropicBackend,
 }
@@ -1611,10 +1613,12 @@ pub struct AnthropicConfig {
 pub enum AnthropicBackend {
     /// The user's own `claude` binary (Claude Code), signed in with their
     /// Claude account; used as a model only — dcode-ai runs every tool.
-    #[default]
+    /// Opt-in: Anthropic's terms limit Claude plan sign-in to Claude Code and
+    /// Claude.ai, so this route is unofficial and may be blocked.
     ClaudeCode,
     /// The Anthropic Messages API with Console OAuth via the `ant` CLI
-    /// (billed to API credits).
+    /// (billed to API credits). The supported route, and the default.
+    #[default]
     Api,
 }
 

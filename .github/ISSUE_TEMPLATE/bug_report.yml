@@ -1,0 +1,41 @@
+name: Bug report
+description: Something in dcode-ai doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. dcode-ai in a fresh folder
+        2. ...
+  - type: input
+    id: version
+    attributes:
+      label: dcode-ai version
+      description: Output of `dcode-ai --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: provider
+    attributes:
+      label: Provider
+      options: [Claude (api), Claude (claude-code), GitHub Copilot, Codex (ChatGPT), Local (Ollama / LM Studio)]
+  - type: input
+    id: os
+    attributes:
+      label: OS and terminal
+      placeholder: e.g. Ubuntu 24.04 in Windows Terminal (WSL2)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs or output
+      description: "`dcode-ai doctor` output helps. Remove anything private first."
+      render: text

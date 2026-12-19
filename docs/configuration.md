@@ -18,7 +18,7 @@ then the environment variable named by `api_key_env`, then the OAuth auth store.
 default = "anthropic"   # anthropic | copilot | codex | local
 
 [provider.anthropic]
-backend       = "claude-code"       # claude-code (your Claude account, default) | api
+backend       = "api"               # api (Console OAuth via `ant`, default) | claude-code (opt-in, unofficial)
 base_url      = "https://api.anthropic.com"
 model         = "claude-opus-5-5"   # aliases: opus, sonnet, haiku, fable
 effort        = "high"              # low | medium | high | xhigh | max
@@ -28,8 +28,9 @@ temperature   = 1.0                 # only sent to models that still accept it
 [provider.copilot]                  # GitHub Copilot — `dcode-ai login copilot`
 model          = "gpt-4.1"          # any id from /models (e.g. claude-sonnet-5)
 api_key_env    = "COPILOT_GITHUB_TOKEN"  # optional GitHub token for CI
-# editor_version / editor_plugin_version / integration_id / user_agent:
-# client identity headers sent to the Copilot API (override if needed)
+# editor_version / editor_plugin_version / user_agent default to "dcode-ai/<version>";
+# integration_id stays "vscode-chat" until GitHub registers one for dcode-ai.
+# Copilot sign-in from dcode-ai is not an official GitHub integration (yet).
 
 [provider.local]                    # Ollama / LM Studio on this machine — free, offline
 base_url    = ""                    # empty: Ollama (127.0.0.1:11434), then LM Studio (127.0.0.1:1234)
@@ -68,7 +69,7 @@ Older configs that name removed providers (`openai`, `openrouter`, `opencodezen`
 `antigravity`, `google`, …) still load: those sections are ignored and the default falls back
 to Claude.
 
-**`backend = "claude-code"` (default)** uses your Claude account through your own
+**`backend = "claude-code"` (opt-in, unofficial)** uses your Claude account through your own
 signed-in Claude Code binary (`claude auth login`). dcode-ai runs `claude -p` as a
 model only — built-in tools, MCP, settings, skills and CLAUDE.md loading are all
 off and its system prompt is replaced — and describes dcode-ai's own tools in the
@@ -80,7 +81,13 @@ rewind) restart it with a transcript, as does a reply that invents
 plan's limits. `ANTHROPIC_API_KEY`/`ANTHROPIC_AUTH_TOKEN` are removed from the
 child's environment so it always bills the account.
 
-**`backend = "api"`**: Anthropic sign-in is OAuth through Anthropic's official
+> [!WARNING]
+> Anthropic's terms limit Claude plan (Pro/Max) sign-in to Claude Code and
+> Claude.ai. This backend drives your own `claude` and never sees its token, but
+> Anthropic hasn't approved it and may block it. Use it at your own risk; `api`
+> is the supported route.
+
+**`backend = "api"` (default)**: Anthropic sign-in is OAuth through Anthropic's official
 [`ant` CLI](https://github.com/anthropics/anthropic-cli/releases): run
 `dcode-ai login anthropic` (or `/login anthropic` in the TUI), which drives
 `ant auth login`. dcode-ai then asks `ant auth print-credentials --access-token`
