@@ -4,7 +4,7 @@
 
 ### Claude Code's workflow in one open-source Rust binary, on the plan you already pay for
 
-Sign in with **Claude**, **GitHub Copilot** or **ChatGPT**, or run a **free local model**. Your Claude Code plugins, `.mcp.json`, skills, commands, agents and hooks work unchanged.<br>
+Sign in with **Claude**, **GitHub Copilot**, **ChatGPT** or **OpenRouter** (hundreds of models), or run a **free local model**. Your Claude Code plugins, `.mcp.json`, skills, commands, agents and hooks work unchanged.<br>
 No API keys · no Electron · no Node · MIT
 
 [![GitHub stars](https://img.shields.io/github/stars/Dhanuzh/dcode-ai?style=for-the-badge&color=f0c060&labelColor=211d1b)](https://github.com/Dhanuzh/dcode-ai/stargazers)
@@ -32,7 +32,7 @@ No API keys · no Electron · no Node · MIT
 <td width="50%" valign="top">
 
 ### 💳 Uses what you already pay for
-Your **GitHub Copilot** subscription, your **ChatGPT plan** (`dcode-ai login codex`), or **Claude** through Anthropic's Console sign-in. OAuth sign-in only, no API keys to paste. Or **free and offline** with a local model in Ollama or LM Studio (`/provider local`). `model = "auto"` sends quick questions to a cheap model and real work to a strong one.
+Your **GitHub Copilot** subscription, your **ChatGPT plan** (`dcode-ai login codex`), **OpenRouter** for Claude, GPT, Gemini, DeepSeek and more with one browser sign-in (`dcode-ai login openrouter`), or **Claude** through Anthropic's Console sign-in. OAuth sign-in only, no API keys to paste. Or **free and offline** with a local model in Ollama or LM Studio (`/provider local`). `model = "auto"` sends quick questions to a cheap model and real work to a strong one.
 
 </td>
 <td width="50%" valign="top">
@@ -129,6 +129,7 @@ The first launch opens a sign-in picker (also `dcode-ai login`): each choice sho
 | **Claude** | `dcode-ai login anthropic` | Anthropic API through Console sign-in with Anthropic's `ant` CLI, billed to your Console org. Using your Claude plan through your own `claude` is opt-in (`backend = "claude-code"`), and unofficial: see [Is this allowed?](#-is-this-allowed) |
 | **GitHub Copilot** | `dcode-ai login copilot` | GitHub device login. `/models` lists everything on your plan (Claude, GPT, Gemini, …). Only your own prompts count as premium requests. |
 | **Codex (ChatGPT)** | `dcode-ai login codex` | **Sign in with ChatGPT**: OpenAI models billed to your own ChatGPT plan, through OpenAI's sign-in for open-source apps (preview). dcode-ai registers its own client for you and this machine; `/models` lists what your plan offers. |
+| **OpenRouter** | `dcode-ai login openrouter` | Browser sign-in to OpenRouter: one account for Claude, GPT, Gemini, DeepSeek, Kimi and hundreds more, billed to your OpenRouter credits (`:free` models cost nothing). OpenRouter issues a key for dcode-ai; revoke it any time at openrouter.ai/settings/keys. |
 
 Switch any time with `/provider` and `/model` (Claude aliases: `opus`, `sonnet`, `haiku`, `fable`). See [configuration](docs/configuration.md).
 
@@ -136,7 +137,7 @@ Switch any time with `/provider` and `/model` (Claude aliases: `opus`, `sonnet`,
 dcode-ai -p "explain the architecture of this project"   # one-shot answer
 dcode-ai -c                                              # continue the last session
 dcode-ai -r                                              # pick a session to resume
-dcode-ai login                                           # sign in / switch: Claude, Copilot, local
+dcode-ai login                                           # sign in / switch: Claude, Copilot, ChatGPT, OpenRouter, local
 dcode-ai spawn --prompt "refactor the auth module"       # detached; attach later
 ```
 
@@ -153,6 +154,7 @@ What each sign-in does, plainly:
 | **Claude, `backend = "claude-code"`** (opt-in) | dcode-ai runs your own signed-in `claude` as a model. It never reads or stores your Claude token. | **Unofficial.** Anthropic's terms limit Claude plan sign-in to Claude Code and Claude.ai, and Anthropic may block it. Use it at your own risk. |
 | **GitHub Copilot** | GitHub device login; requests say they come from `dcode-ai/<version>`. | **Not an official GitHub integration yet.** GitHub officially supports some third-party tools; dcode-ai is not one of them until GitHub approves it. |
 | **Codex (ChatGPT)** | OpenAI's "Sign in with ChatGPT" for open-source apps, with a client registered for you. | Uses OpenAI's published flow for open-source apps (preview). |
+| **OpenRouter** | OpenRouter's own OAuth PKCE sign-in for apps; OpenRouter issues a key for dcode-ai, kept in `~/.dcode-ai/auth.json`. | Supported by OpenRouter for third-party apps. Revoke the key at openrouter.ai/settings/keys. |
 | **Local** | Ollama or LM Studio on your machine. | Yours. No account. |
 
 dcode-ai never extracts or reuses another product's tokens or OAuth client.

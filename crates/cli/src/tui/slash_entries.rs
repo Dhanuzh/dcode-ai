@@ -474,6 +474,7 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
             ("anthropic", false, "Claude"),
             ("copilot", false, "GitHub Copilot"),
             ("codex", false, "Codex (ChatGPT plan)"),
+            ("openrouter", false, "OpenRouter (many providers' models)"),
         ],
     ),
     (

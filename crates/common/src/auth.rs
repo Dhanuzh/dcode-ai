@@ -15,6 +15,14 @@ pub struct AuthStore {
     /// ChatGPT plan sign-in for Codex models ("Sign in with ChatGPT").
     #[serde(skip_serializing_if = "Option::is_none")]
     pub codex: Option<CodexAuth>,
+    /// The key OpenRouter issued at browser sign-in (OAuth PKCE). Older
+    /// files may hold another shape under this name: those load as `None`.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_openrouter"
+    )]
+    pub openrouter: Option<OpenRouterAuth>,
     /// Last provider selected by successful login.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_provider: Option<LoggedProvider>,
@@ -29,6 +37,9 @@ pub enum LoggedProvider {
     Local,
     /// OpenAI models on the user's ChatGPT plan.
     Codex,
+    /// Many providers' models through one OpenRouter sign-in.
+    #[serde(rename = "openrouter")]
+    OpenRouter,
     /// A provider that is no longer supported.
     #[serde(other)]
     Other,
@@ -74,6 +85,30 @@ impl CodexAuth {
         self.refresh_token.as_deref().is_some_and(|t| !t.is_empty())
             || self.access_token.as_deref().is_some_and(|t| !t.is_empty())
     }
+}
+
+/// OpenRouter browser sign-in: the API key it issued for dcode-ai. It lasts
+/// until the user revokes it at https://openrouter.ai/settings/keys.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenRouterAuth {
+    pub api_key: String,
+    /// Unix seconds of the sign-in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<i64>,
+}
+
+impl OpenRouterAuth {
+    pub fn signed_in(&self) -> bool {
+        !self.api_key.trim().is_empty()
+    }
+}
+
+fn lenient_openrouter<'de, D>(d: D) -> Result<Option<OpenRouterAuth>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let v = Option::<serde_json::Value>::deserialize(d)?;
+    Ok(v.and_then(|v| serde_json::from_value(v).ok()))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,12 +204,17 @@ mod tests {
                 "antigravity": {"access_token": "a", "refresh_token": "r", "project_id": "p"},
                 "openai_oauth": {"access_token": "a", "refresh_token": "r"},
                 "google": {"project": "p"},
+                "openrouter": {"token": "old-shape"},
                 "preferred_provider": "antigravity"
             }"#,
         )
         .expect("legacy auth.json");
         assert_eq!(store.copilot.expect("copilot kept").github_token, "gho_x");
         assert!(store.codex.is_none());
+        assert!(
+            store.openrouter.is_none(),
+            "an old openrouter entry is dropped"
+        );
         assert!(matches!(
             store.preferred_provider,
             Some(LoggedProvider::Other)
@@ -195,5 +235,20 @@ mod tests {
         lock_down(&path);
         let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
         assert_eq!(mode, 0o600);
+    }
+
+    #[test]
+    fn openrouter_sign_in_round_trips() {
+        let store: AuthStore = serde_json::from_str(
+            r#"{"openrouter": {"api_key": "sk-or-v1-abc", "created_at": 1}, "preferred_provider": "openrouter"}"#,
+        )
+        .expect("auth.json");
+        assert!(store.openrouter.as_ref().is_some_and(|o| o.signed_in()));
+        assert!(matches!(
+            store.preferred_provider,
+            Some(LoggedProvider::OpenRouter)
+        ));
+        let back = serde_json::to_string(&store).unwrap();
+        assert!(back.contains("\"openrouter\":{\"api_key\""), "{back}");
     }
 }

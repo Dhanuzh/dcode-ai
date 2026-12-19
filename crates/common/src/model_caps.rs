@@ -39,6 +39,15 @@ pub fn model_accepts_native_images(kind: ProviderKind, model: &str) -> bool {
         }
         // OpenAI's GPT-5 and later take images.
         ProviderKind::Codex => m.starts_with("gpt-") && !m.starts_with("gpt-3"),
+        // OpenRouter ids are `<vendor>/<model>`: the vision families.
+        ProviderKind::OpenRouter => {
+            m.starts_with("anthropic/claude")
+                || m.starts_with("google/gemini")
+                || m.starts_with("x-ai/grok-4")
+                || (m.starts_with("openai/gpt-") && !m.starts_with("openai/gpt-3"))
+                || m.contains("-vl")
+                || m.contains("vision")
+        }
     }
 }
 

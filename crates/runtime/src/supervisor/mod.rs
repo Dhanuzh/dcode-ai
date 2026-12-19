@@ -1300,6 +1300,7 @@ impl Supervisor {
                     dcode_ai_common::config::ProviderKind::Copilot => "github_copilot",
                     dcode_ai_common::config::ProviderKind::Local => "local",
                     dcode_ai_common::config::ProviderKind::Codex => "openai",
+                    dcode_ai_common::config::ProviderKind::OpenRouter => "openrouter",
                 },
                 started: started_at,
                 ended: std::time::SystemTime::now(),
@@ -2800,6 +2801,8 @@ fn model_fits_provider(model: &str, provider: dcode_ai_common::config::ProviderK
         ProviderKind::Local => !claude_api_id && !m.starts_with("claude"),
         // OpenAI ids (gpt-…, o-series, codex-…).
         ProviderKind::Codex => !claude_api_id && !m.starts_with("claude") && !m.contains("gemini"),
+        // `<vendor>/<model>` ids (and `openrouter/auto`).
+        ProviderKind::OpenRouter => m.contains('/'),
     }
 }
 

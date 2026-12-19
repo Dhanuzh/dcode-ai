@@ -279,6 +279,7 @@ pub(super) async fn probe_provider_health(config: &DcodeAiConfig, kind: Provider
         }
         ProviderKind::Local => dcode_ai_core::provider::local::local_server_running().await,
         ProviderKind::Codex => dcode_ai_core::provider::codex::signed_in(),
+        ProviderKind::OpenRouter => dcode_ai_core::provider::openrouter::signed_in(),
     };
     if !signed_in {
         return "skipped (not signed in)".to_string();

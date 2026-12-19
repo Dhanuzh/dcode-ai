@@ -509,6 +509,7 @@ pub(crate) fn parse_oauth_provider(value: &str) -> Option<OAuthProvider> {
         "anthropic" | "claude" => Some(OAuthProvider::Anthropic),
         "copilot" | "github" => Some(OAuthProvider::Copilot),
         "codex" | "chatgpt" => Some(OAuthProvider::Codex),
+        "openrouter" | "open-router" | "or" => Some(OAuthProvider::OpenRouter),
         _ => None,
     }
 }
@@ -518,6 +519,7 @@ fn parse_logout_target(value: &str) -> Option<LogoutTarget> {
         "anthropic" | "claude" => Some(LogoutTarget::Anthropic),
         "copilot" | "github" => Some(LogoutTarget::Copilot),
         "codex" | "chatgpt" => Some(LogoutTarget::Codex),
+        "openrouter" | "open-router" | "or" => Some(LogoutTarget::OpenRouter),
         "all" | "*" => Some(LogoutTarget::All),
         _ => None,
     }
@@ -1179,6 +1181,7 @@ impl Repl {
             OAuthProvider::Copilot => ProviderKind::Copilot,
             OAuthProvider::Anthropic => ProviderKind::Anthropic,
             OAuthProvider::Codex => ProviderKind::Codex,
+            OAuthProvider::OpenRouter => ProviderKind::OpenRouter,
         };
         cfg.set_default_provider(target);
         match self.runtime.apply_dcode_ai_config(cfg) {
@@ -4254,6 +4257,7 @@ fn persist_model_choice(
         ProviderKind::Copilot => dcode_ai_common::auth::LoggedProvider::Copilot,
         ProviderKind::Local => dcode_ai_common::auth::LoggedProvider::Local,
         ProviderKind::Codex => dcode_ai_common::auth::LoggedProvider::Codex,
+        ProviderKind::OpenRouter => dcode_ai_common::auth::LoggedProvider::OpenRouter,
     });
     auth.save().map_err(|e| e.to_string())
 }

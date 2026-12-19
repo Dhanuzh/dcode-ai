@@ -15,6 +15,10 @@ pub(crate) fn oauth_logged_in_for_slug(store: &AuthStore, slug: &str) -> bool {
             .codex
             .as_ref()
             .is_some_and(dcode_ai_common::auth::CodexAuth::signed_in),
+        "openrouter" => store
+            .openrouter
+            .as_ref()
+            .is_some_and(dcode_ai_common::auth::OpenRouterAuth::signed_in),
         _ => false,
     }
 }
@@ -24,6 +28,7 @@ pub(crate) fn oauth_switch_command_for_slug(slug: &str) -> Option<&'static str> 
         "copilot" => Some("/provider copilot"),
         "anthropic" => Some("/provider anthropic"),
         "codex" => Some("/provider codex"),
+        "openrouter" => Some("/provider openrouter"),
         _ => None,
     }
 }

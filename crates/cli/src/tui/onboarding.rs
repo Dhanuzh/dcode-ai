@@ -28,7 +28,7 @@ struct OAuthChoice {
 const OAUTH_CHOICES: &[OAuthChoice] = &[
     OAuthChoice {
         title: "Claude",
-        subtitle: "Your Claude account via Claude Code (`claude`)",
+        subtitle: "Anthropic sign-in via `ant` (your Claude plan via `claude` is opt-in)",
         login: Some(OAuthProvider::Anthropic),
         provider: ProviderKind::Anthropic,
     },
@@ -43,6 +43,12 @@ const OAUTH_CHOICES: &[OAuthChoice] = &[
         subtitle: "OpenAI models on your ChatGPT plan — Sign in with ChatGPT",
         login: Some(OAuthProvider::Codex),
         provider: ProviderKind::Codex,
+    },
+    OAuthChoice {
+        title: "OpenRouter",
+        subtitle: "Claude, GPT, Gemini, DeepSeek and more — one browser sign-in",
+        login: Some(OAuthProvider::OpenRouter),
+        provider: ProviderKind::OpenRouter,
     },
     OAuthChoice {
         title: "Local model",
@@ -97,6 +103,13 @@ async fn row_states() -> Vec<RowState> {
             }
             Some(OAuthProvider::Codex) => {
                 if crate::oauth_login::codex_signed_in() {
+                    RowState::SignedIn
+                } else {
+                    RowState::Ready
+                }
+            }
+            Some(OAuthProvider::OpenRouter) => {
+                if crate::oauth_login::openrouter_signed_in() {
                     RowState::SignedIn
                 } else {
                     RowState::Ready

@@ -42,6 +42,9 @@ pub enum OAuthProvider {
     Copilot,
     /// OpenAI models on your ChatGPT plan ("Sign in with ChatGPT").
     Codex,
+    /// Many providers' models through one OpenRouter sign-in.
+    #[value(name = "openrouter", alias = "or")]
+    OpenRouter,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +58,8 @@ pub enum LogoutTarget {
     Anthropic,
     Copilot,
     Codex,
+    #[value(name = "openrouter", alias = "or")]
+    OpenRouter,
     All,
 }
 
@@ -88,6 +93,10 @@ pub fn show_auth_status() -> anyhow::Result<()> {
     println!(
         "  │ codex        │ {} │",
         pad_status(mark(codex_signed_in()))
+    );
+    println!(
+        "  │ openrouter   │ {} │",
+        pad_status(mark(openrouter_signed_in()))
     );
     if let Some(c) = store
         .codex
@@ -157,6 +166,17 @@ where
             store.preferred_provider = None;
         }
     }
+    if matches!(target, LogoutTarget::OpenRouter | LogoutTarget::All) && store.openrouter.is_some()
+    {
+        store.openrouter = None;
+        if matches!(store.preferred_provider, Some(LoggedProvider::OpenRouter)) {
+            store.preferred_provider = None;
+        }
+        emit(&format!(
+            "OpenRouter key removed from this machine. To revoke it too, delete the `dcode-ai` key at {}",
+            dcode_ai_core::provider::openrouter::KEYS_URL
+        ));
+    }
     store.save()?;
     emit("Logged out.");
     Ok(())
@@ -220,6 +240,7 @@ where
         OAuthProvider::Anthropic => anthropic_ready(),
         OAuthProvider::Copilot => copilot_signed_in(),
         OAuthProvider::Codex => codex_signed_in(),
+        OAuthProvider::OpenRouter => openrouter_signed_in(),
     };
     if already {
         emit("Already logged in. Use `dcode-ai logout ...` first if you want to re-login.");
@@ -229,6 +250,145 @@ where
         OAuthProvider::Anthropic => login_anthropic(&mut emit).await,
         OAuthProvider::Copilot => login_copilot(&mut emit).await,
         OAuthProvider::Codex => login_codex(&mut emit).await,
+        OAuthProvider::OpenRouter => login_openrouter(&mut emit).await,
+    }
+}
+
+/// An OpenRouter key is stored (or `OPENROUTER_API_KEY` is set).
+pub fn openrouter_signed_in() -> bool {
+    dcode_ai_core::provider::openrouter::signed_in()
+}
+
+/// How long the OpenRouter browser sign-in may take.
+const OPENROUTER_LOGIN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
+/// OpenRouter's OAuth PKCE sign-in: the user approves in the browser and
+/// OpenRouter issues a key for dcode-ai. No client id, no secret. Over SSH
+/// (or with `DCODE_AI_NO_BROWSER=1`) the page shows a code to paste instead.
+async fn login_openrouter<F>(emit: &mut F) -> anyhow::Result<()>
+where
+    F: FnMut(&str),
+{
+    use dcode_ai_core::provider::openrouter as or;
+    use std::io::IsTerminal;
+
+    let config = dcode_ai_common::config::DcodeAiConfig::load().unwrap_or_default();
+    let api_base = config.provider.openrouter.api_base();
+    let pkce = dcode_ai_core::mcp_oauth::Pkce::new();
+    let state = dcode_ai_core::mcp_oauth::random_token();
+    let host = std::env::var("HOSTNAME")
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|h| h.trim().to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "this computer".into());
+    let label = format!("dcode-ai ({host})");
+    let headless = (std::env::var_os("SSH_CONNECTION").is_some()
+        || std::env::var("DCODE_AI_NO_BROWSER").is_ok_and(|v| v == "1"))
+        && std::io::stdin().is_terminal();
+
+    emit("");
+    emit("OpenRouter sign-in — many providers' models through one account");
+    let code = if headless {
+        let url = or::authorize_url(None, &pkce, &state, &label);
+        emit(&format!("  1. Open: {url}"));
+        emit("  2. Approve, then paste the code the page shows here and press Enter:");
+        let line = tokio::task::spawn_blocking(|| {
+            let mut s = String::new();
+            std::io::stdin().read_line(&mut s).map(|_| s)
+        })
+        .await??;
+        let code = line.trim().to_string();
+        if code.is_empty() {
+            bail!("no code pasted; OpenRouter sign-in cancelled");
+        }
+        code
+    } else {
+        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+        let callback = format!(
+            "http://127.0.0.1:{}{}",
+            listener.local_addr()?.port(),
+            or::CALLBACK_PATH
+        );
+        let url = or::authorize_url(Some(&callback), &pkce, &state, &label);
+        emit(&format!("  Open this link if the browser didn't: {url}"));
+        emit(
+            "  (If the page can't connect back, Ctrl+C and run with DCODE_AI_NO_BROWSER=1 to paste a code.)",
+        );
+        try_open_browser(&url);
+        tokio::select! {
+            r = tokio::time::timeout(
+                OPENROUTER_LOGIN_TIMEOUT,
+                wait_openrouter_callback(&listener, &state),
+            ) => r.map_err(|_| anyhow::anyhow!(
+                "OpenRouter sign-in timed out. If the page couldn't reach this computer (WSL, containers), run `DCODE_AI_NO_BROWSER=1 dcode-ai login openrouter` and paste the code instead"
+            ))??,
+            _ = tokio::signal::ctrl_c() => bail!("OpenRouter sign-in cancelled"),
+        }
+    };
+
+    let http = dcode_ai_core::http::client();
+    let key = or::exchange_code(&http, &api_base, &code, &pkce)
+        .await
+        .map_err(anyhow::Error::msg)?;
+    let mut store = AuthStore::load().unwrap_or_default();
+    store.openrouter = Some(dcode_ai_common::auth::OpenRouterAuth {
+        api_key: key,
+        created_at: Some(jiff::Timestamp::now().as_second()),
+    });
+    store.preferred_provider = Some(LoggedProvider::OpenRouter);
+    store.save()?;
+    emit("Signed in to OpenRouter ✓");
+    emit(&format!(
+        "  The key is kept in ~/.dcode-ai/auth.json; see or revoke it at {}",
+        or::KEYS_URL
+    ));
+    Ok(())
+}
+
+/// Serve OpenRouter's redirect once; other paths get a 404.
+async fn wait_openrouter_callback(
+    listener: &tokio::net::TcpListener,
+    state: &str,
+) -> anyhow::Result<String> {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    loop {
+        let (mut sock, _) = listener.accept().await?;
+        let mut buf = vec![0u8; 16 * 1024];
+        let n = sock.read(&mut buf).await.unwrap_or(0);
+        let request = String::from_utf8_lossy(&buf[..n]).to_string();
+        let path = request.split_whitespace().nth(1).unwrap_or("").to_string();
+        if !path.starts_with(dcode_ai_core::provider::openrouter::CALLBACK_PATH) {
+            let _ = sock
+                .write_all(
+                    b"HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+                )
+                .await;
+            continue;
+        }
+        let parsed = url::Url::parse(&format!("http://127.0.0.1{path}"))?;
+        let pairs: Vec<(String, String)> = parsed
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        let result = dcode_ai_core::provider::openrouter::check_callback(
+            |k| pairs.iter().find(|(n, _)| n == k).map(|(_, v)| v.clone()),
+            state,
+        );
+        let message = match &result {
+            Ok(_) => "Signed in to dcode-ai with OpenRouter. You can close this tab.".to_string(),
+            Err(e) => format!("Sign-in failed: {e}"),
+        };
+        let body = format!(
+            "<!doctype html><html><body style=\"font-family:sans-serif\"><h3>{}</h3></body></html>",
+            html_escape(&message)
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = sock.write_all(resp.as_bytes()).await;
+        return result.map_err(anyhow::Error::msg);
     }
 }
 

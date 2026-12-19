@@ -36,6 +36,11 @@ fn provider_connected(
                 .codex
                 .as_ref()
                 .is_some_and(dcode_ai_common::auth::CodexAuth::signed_in),
+            // Signed in with OpenRouter (`dcode-ai login openrouter`).
+            ProviderKind::OpenRouter => auth
+                .openrouter
+                .as_ref()
+                .is_some_and(dcode_ai_common::auth::OpenRouterAuth::signed_in),
         }
 }
 

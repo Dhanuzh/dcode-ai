@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 1.3.12 — 2026-12-19
+
+### Added
+- **OpenRouter provider**: `dcode-ai login openrouter` (or `/login
+  openrouter`) signs in through OpenRouter's browser sign-in (OAuth PKCE,
+  no key to paste) and reaches hundreds of models: Claude, GPT, Gemini,
+  DeepSeek, Kimi and more, including `:free` ones. `/provider openrouter`,
+  `/models`, real context sizes from OpenRouter's catalog, doctor and
+  status. Over SSH the sign-in page shows a code to paste.
 
 ### Changed
 - **Claude now defaults to `backend = "api"`** (Console OAuth via `ant`).

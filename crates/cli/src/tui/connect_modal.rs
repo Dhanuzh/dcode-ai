@@ -22,7 +22,7 @@ pub const CONNECT_CATALOG: &[CatalogEntry] = &[
         section: "Providers",
         kind: ProviderKind::Anthropic,
         title: "Claude",
-        subtitle: "Your Claude account via Claude Code (`claude`)",
+        subtitle: "Anthropic sign-in via `ant` (your Claude plan via `claude` is opt-in)",
         action: ConnectAction::OAuthLogin("anthropic"),
     },
     CatalogEntry {
@@ -38,6 +38,13 @@ pub const CONNECT_CATALOG: &[CatalogEntry] = &[
         title: "Codex (ChatGPT)",
         subtitle: "OpenAI models on your ChatGPT plan — Sign in with ChatGPT",
         action: ConnectAction::OAuthLogin("codex"),
+    },
+    CatalogEntry {
+        section: "Providers",
+        kind: ProviderKind::OpenRouter,
+        title: "OpenRouter",
+        subtitle: "Claude, GPT, Gemini, DeepSeek and more — one browser sign-in",
+        action: ConnectAction::OAuthLogin("openrouter"),
     },
 ];
 

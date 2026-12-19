@@ -6,6 +6,7 @@ pub mod copilot;
 pub mod factory;
 pub mod local;
 pub mod openai_compat;
+pub mod openrouter;
 pub mod retry;
 #[cfg(test)]
 pub mod test_support;

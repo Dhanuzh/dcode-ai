@@ -139,6 +139,27 @@ pub async fn resolve_model_limits(config: &DcodeAiConfig, model: &str) -> ModelL
                 }
             }
         }
+        // OpenRouter's catalog gives each model's context length.
+        ProviderKind::OpenRouter => {
+            let id = model.trim().trim_start_matches("openrouter:");
+            match dcode_ai_core::provider::openrouter::list_models(&config.provider.openrouter)
+                .await
+            {
+                Ok(models) => models
+                    .into_iter()
+                    .find(|(m, _)| m == id)
+                    .and_then(|(_, ctx)| ctx)
+                    .map(|ctx| ModelLimits {
+                        context_window: ctx as usize,
+                        max_output_tokens: static_limits.max_output_tokens,
+                    })
+                    .unwrap_or(static_limits),
+                Err(err) => {
+                    tracing::debug!("OpenRouter model limits: {err}");
+                    static_limits
+                }
+            }
+        }
         _ => static_limits,
     }
 }
@@ -202,11 +223,25 @@ pub async fn fetch_provider_model_ids(
         ProviderKind::Anthropic => fetch_claude_model_ids(config).await?,
         ProviderKind::Copilot => fetch_copilot_model_ids(config).await?,
         ProviderKind::Codex => fetch_codex_model_ids(config).await?,
+        ProviderKind::OpenRouter => fetch_openrouter_model_ids(config).await?,
         ProviderKind::Local => unreachable!("handled above"),
     };
     let ids = finish_catalog(provider.display_name(), ids)?;
     disk_cache_write(&cache_tag, &ids);
     Ok(ids)
+}
+
+/// Every model OpenRouter offers (a public catalog).
+async fn fetch_openrouter_model_ids(
+    config: &DcodeAiConfig,
+) -> Result<Vec<String>, ModelCatalogError> {
+    dcode_ai_core::provider::openrouter::list_models(&config.provider.openrouter)
+        .await
+        .map(|models| models.into_iter().map(|(id, _)| id).collect())
+        .map_err(|e| ModelCatalogError::Request {
+            provider: ProviderKind::OpenRouter.display_name(),
+            message: e.to_string(),
+        })
 }
 
 /// The models the signed-in ChatGPT plan lists (a catalog, not a promise:
@@ -337,6 +372,8 @@ fn disk_cache_tag(config: &DcodeAiConfig) -> String {
             .map(|k| secret_tag(&k))
             .unwrap_or(0),
         ProviderKind::Local => secret_tag(&config.provider.local.base_url),
+        // The catalog is public: one cache per API base.
+        ProviderKind::OpenRouter => secret_tag(&config.provider.openrouter.api_base()),
         // Per account: the ChatGPT subject (models differ by plan).
         ProviderKind::Codex => secret_tag(&format!(
             "{}/{}",

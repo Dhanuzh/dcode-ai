@@ -547,8 +547,8 @@ impl Repl {
                     out.println("[connect] Choose a provider (↑↓ · Enter · type to search · Esc).");
                 } else {
                     out.println("Connect an LLM provider (non-TUI):");
-                    out.println("  dcode-ai login <anthropic|copilot|codex>");
-                    out.println("  /provider <anthropic|copilot|codex|local>");
+                    out.println("  dcode-ai login <anthropic|copilot|codex|openrouter>");
+                    out.println("  /provider <anthropic|copilot|codex|openrouter|local>");
                     out.println(
                         "  /model <name>                 — set model after switching provider",
                     );
@@ -573,7 +573,7 @@ impl Repl {
                         Err(e) => out.eprintln(&format!("[logout] {e}")),
                     }
                 } else {
-                    out.eprintln("usage: /logout [anthropic|copilot|codex|all]");
+                    out.eprintln("usage: /logout [anthropic|copilot|codex|openrouter|all]");
                 }
             }
             "/auth" => {
@@ -1144,7 +1144,7 @@ impl Repl {
             "/apikey" => {
                 let _ = rest;
                 out.eprintln(
-                    "API keys are not used. Sign in instead: /login anthropic (your Claude account), /login copilot or /login codex (ChatGPT)",
+                    "API keys are not used. Sign in instead: /login anthropic, /login copilot, /login codex (ChatGPT) or /login openrouter",
                 );
             }
             "/editor" => {

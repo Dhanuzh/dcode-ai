@@ -150,6 +150,31 @@ fn system_checks(
                 )),
             }
         }
+        ProviderKind::OpenRouter => {
+            let signed = dcode_ai_common::auth::AuthStore::load()
+                .ok()
+                .and_then(|s| s.openrouter)
+                .is_some_and(|o| o.signed_in());
+            if signed {
+                out.push(ok(format!(
+                    "OpenRouter: signed in · model {}",
+                    config.provider.openrouter.model
+                )));
+            } else if config
+                .provider
+                .api_key_present_for(ProviderKind::OpenRouter)
+            {
+                out.push(ok(format!(
+                    "OpenRouter: key from {}",
+                    config.provider.openrouter.api_key_env
+                )));
+            } else {
+                out.push(problem(
+                    "OpenRouter: not signed in — run `dcode-ai login openrouter`",
+                    None,
+                ));
+            }
+        }
         ProviderKind::Local => {
             out.push(ok(format!(
                 "Local model: {} ({}) — the server is checked when used",

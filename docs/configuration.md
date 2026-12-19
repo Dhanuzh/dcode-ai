@@ -15,7 +15,7 @@ then the environment variable named by `api_key_env`, then the OAuth auth store.
 
 ```toml
 [provider]
-default = "anthropic"   # anthropic | copilot | codex | local
+default = "anthropic"   # anthropic | copilot | codex | openrouter | local
 
 [provider.anthropic]
 backend       = "api"               # api (Console OAuth via `ant`, default) | claude-code (opt-in, unofficial)
@@ -43,7 +43,25 @@ model       = "gpt-6.2-sol"         # any slug /models lists for your account
 base_url    = ""                    # empty: https://api.openai.com/v1 (proxies, tests)
 auth_url    = ""                    # empty: https://auth.openai.com
 plain_tools = false                 # true: send tools top-level instead of in a namespace
+
+[provider.openrouter]               # many providers' models — `dcode-ai login openrouter`
+model       = "openrouter/auto"     # any id /models lists, e.g. "anthropic/claude-sonnet-5"
+base_url    = ""                    # empty: https://openrouter.ai/api/v1
+temperature = 0.7
+max_tokens  = 16384
+api_key_env = "OPENROUTER_API_KEY"  # CI only; never asked for in the UI
 ```
+
+**`default = "openrouter"`** reaches hundreds of models (Claude, GPT, Gemini,
+DeepSeek, Kimi, Qwen, …) through one OpenRouter account. `dcode-ai login
+openrouter` (or `/login openrouter`) opens OpenRouter's sign-in page (its OAuth
+PKCE flow for apps: no client id, no secret); after you approve, OpenRouter
+issues a key for dcode-ai, which is kept in `~/.dcode-ai/auth.json` (0600).
+Over SSH, or with `DCODE_AI_NO_BROWSER=1`, the page shows a code to paste
+instead. Usage is billed to your OpenRouter credits; models ending in `:free`
+cost nothing. `dcode-ai logout openrouter` removes the key from this machine;
+revoke it at https://openrouter.ai/settings/keys. Requests carry
+`HTTP-Referer: https://dcodes.site` and `X-Title: dcode-ai`.
 
 **`default = "codex"`** uses OpenAI models on your own ChatGPT plan through
 OpenAI's **Sign in with ChatGPT** for open-source apps (a preview from OpenAI).

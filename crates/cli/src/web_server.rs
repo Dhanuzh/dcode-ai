@@ -808,6 +808,7 @@ fn fallback_models(kind: ProviderKind) -> Vec<&'static str> {
         ProviderKind::Copilot => vec!["gpt-4.1", "claude-sonnet-5", "gpt-5-mini"],
         ProviderKind::Local => vec!["qwen3-coder", "qwen2.5-coder", "llama3.1"],
         ProviderKind::Codex => vec![dcode_ai_common::config::DEFAULT_CODEX_MODEL],
+        ProviderKind::OpenRouter => vec![dcode_ai_common::config::DEFAULT_OPENROUTER_MODEL],
     }
 }
 
@@ -874,6 +875,7 @@ fn active_provider_temperature(config: &DcodeAiConfig) -> f32 {
         ProviderKind::Local => config.provider.local.temperature,
         // The ChatGPT-plan route takes no temperature.
         ProviderKind::Codex => 1.0,
+        ProviderKind::OpenRouter => config.provider.openrouter.temperature,
     }
 }
 
@@ -1735,6 +1737,7 @@ async fn handle_http(stream: TcpStream, state: &AppState, token: &str) -> std::i
                         ProviderKind::Anthropic => cfg.provider.anthropic.temperature = t,
                         ProviderKind::Copilot => cfg.provider.copilot.temperature = t,
                         ProviderKind::Local => cfg.provider.local.temperature = t,
+                        ProviderKind::OpenRouter => cfg.provider.openrouter.temperature = t,
                         ProviderKind::Codex => {}
                     }
                 }

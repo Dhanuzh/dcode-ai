@@ -381,8 +381,11 @@ impl DcodeAiConfig {
         match provider {
             ProviderKind::Anthropic => self.provider.anthropic.api_key = Some(key.into()),
             // Copilot authenticates with a GitHub login, not a stored key;
-            // local models need none; Codex signs in with ChatGPT (OAuth).
-            ProviderKind::Copilot | ProviderKind::Local | ProviderKind::Codex => {}
+            // local models need none; Codex and OpenRouter sign in (OAuth).
+            ProviderKind::Copilot
+            | ProviderKind::Local
+            | ProviderKind::Codex
+            | ProviderKind::OpenRouter => {}
         }
     }
 
@@ -1193,6 +1196,59 @@ pub struct ProviderConfig {
     /// OpenAI models on the user's ChatGPT plan ("Sign in with ChatGPT").
     #[serde(default)]
     pub codex: CodexConfig,
+    /// Many providers' models through one OpenRouter sign-in (OAuth PKCE).
+    #[serde(default)]
+    pub openrouter: OpenRouterConfig,
+}
+
+/// OpenRouter: hundreds of models (Claude, GPT, Gemini, DeepSeek, …) through
+/// one browser sign-in (OAuth PKCE). The key OpenRouter issues is kept in
+/// `~/.dcode-ai/auth.json`; `OPENROUTER_API_KEY` is read for CI only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct OpenRouterConfig {
+    /// Model id as `GET /models` lists it, e.g. `anthropic/claude-sonnet-5`.
+    /// `openrouter/auto` lets OpenRouter pick.
+    pub model: String,
+    /// API base (tests, proxies); empty uses `https://openrouter.ai/api/v1`.
+    pub base_url: String,
+    pub temperature: f32,
+    pub max_tokens: u32,
+    /// Env var with a key for CI (never asked for in the UI).
+    pub api_key_env: String,
+}
+
+pub const DEFAULT_OPENROUTER_MODEL: &str = "openrouter/auto";
+pub const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+
+impl Default for OpenRouterConfig {
+    fn default() -> Self {
+        Self {
+            model: DEFAULT_OPENROUTER_MODEL.into(),
+            base_url: String::new(),
+            temperature: 0.7,
+            max_tokens: 16_384,
+            api_key_env: "OPENROUTER_API_KEY".into(),
+        }
+    }
+}
+
+impl OpenRouterConfig {
+    pub fn api_base(&self) -> String {
+        match self.base_url.trim().trim_end_matches('/') {
+            "" => DEFAULT_OPENROUTER_BASE_URL.to_string(),
+            b => b.to_string(),
+        }
+    }
+
+    /// The CI key from the environment, if set.
+    pub fn env_key(&self) -> Option<String> {
+        let name = self.api_key_env.trim();
+        if name.is_empty() {
+            return None;
+        }
+        env::var(name).ok().filter(|v| !v.trim().is_empty())
+    }
 }
 
 /// OpenAI models billed to the user's own ChatGPT plan, through OpenAI's
@@ -1408,6 +1464,7 @@ impl Default for ProviderConfig {
             copilot: CopilotConfig::default(),
             local: LocalConfig::default(),
             codex: CodexConfig::default(),
+            openrouter: OpenRouterConfig::default(),
         }
     }
 }
@@ -1426,6 +1483,9 @@ impl ProviderConfig {
         }
         if let Some(codex) = partial.codex {
             self.codex = codex;
+        }
+        if let Some(openrouter) = partial.openrouter {
+            self.openrouter = openrouter;
         }
         if let Some(default) = partial.default.as_deref() {
             match ProviderKind::from_cli_name(default) {
@@ -1448,8 +1508,8 @@ impl ProviderConfig {
                         self.copilot.model = model;
                     }
                 }
-                // Providers that were removed (OpenAI API keys, OpenRouter,
-                // MiniMax, Google …): keep the current default instead of failing.
+                // Providers that were removed (OpenAI API keys, MiniMax,
+                // Google …): keep the current default instead of failing.
                 None => tracing::warn!(
                     "provider `{default}` is no longer supported; using {}",
                     self.default.display_name()
@@ -1473,6 +1533,7 @@ impl ProviderConfig {
             ProviderKind::Copilot => self.copilot.model = model,
             ProviderKind::Local => self.local.model = model,
             ProviderKind::Codex => self.codex.model = model,
+            ProviderKind::OpenRouter => self.openrouter.model = model,
         }
     }
 
@@ -1482,6 +1543,7 @@ impl ProviderConfig {
             ProviderKind::Copilot => &self.copilot.model,
             ProviderKind::Local => &self.local.model,
             ProviderKind::Codex => &self.codex.model,
+            ProviderKind::OpenRouter => &self.openrouter.model,
         }
     }
 
@@ -1491,6 +1553,7 @@ impl ProviderConfig {
             ProviderKind::Copilot => &self.copilot.base_url,
             ProviderKind::Local => &self.local.base_url,
             ProviderKind::Codex => &self.codex.base_url,
+            ProviderKind::OpenRouter => &self.openrouter.base_url,
         }
     }
 
@@ -1498,6 +1561,7 @@ impl ProviderConfig {
         match provider {
             ProviderKind::Anthropic => &self.anthropic.api_key_env,
             ProviderKind::Copilot => &self.copilot.api_key_env,
+            ProviderKind::OpenRouter => &self.openrouter.api_key_env,
             ProviderKind::Local | ProviderKind::Codex => "",
         }
     }
@@ -1514,6 +1578,8 @@ impl ProviderConfig {
             ProviderKind::Codex => {
                 std::env::var("DCODE_AI_CODEX_ACCESS_TOKEN").is_ok_and(|t| !t.trim().is_empty())
             }
+            // CI: a key in the env (the browser sign-in is checked by the CLI).
+            ProviderKind::OpenRouter => self.openrouter.env_key().is_some(),
         }
     }
 
@@ -1533,14 +1599,17 @@ pub enum ProviderKind {
     Local,
     /// OpenAI models on the user's ChatGPT plan ("Sign in with ChatGPT").
     Codex,
+    /// Many providers' models through one OpenRouter sign-in.
+    OpenRouter,
 }
 
 impl ProviderKind {
-    pub const ALL: [ProviderKind; 4] = [
+    pub const ALL: [ProviderKind; 5] = [
         ProviderKind::Anthropic,
         ProviderKind::Copilot,
         ProviderKind::Local,
         ProviderKind::Codex,
+        ProviderKind::OpenRouter,
     ];
 
     /// Parse user/CLI input (slash commands, TUI pickers, env, config).
@@ -1550,7 +1619,8 @@ impl ProviderKind {
             "copilot" | "github-copilot" | "github" | "gh" => Some(Self::Copilot),
             "local" | "ollama" | "lmstudio" | "lm-studio" => Some(Self::Local),
             "codex" | "chatgpt" => Some(Self::Codex),
-            // Removed providers (Google/Gemini, Antigravity, OpenRouter …)
+            "openrouter" | "open-router" | "or" => Some(Self::OpenRouter),
+            // Removed providers (Google/Gemini, Antigravity, MiniMax …)
             // map to None.
             _ => None,
         }
@@ -1562,6 +1632,7 @@ impl ProviderKind {
             ProviderKind::Copilot => "GitHub Copilot",
             ProviderKind::Local => "Local model",
             ProviderKind::Codex => "Codex (ChatGPT)",
+            ProviderKind::OpenRouter => "OpenRouter",
         }
     }
 
@@ -1571,6 +1642,7 @@ impl ProviderKind {
             ProviderKind::Copilot => "copilot",
             ProviderKind::Local => "local",
             ProviderKind::Codex => "codex",
+            ProviderKind::OpenRouter => "openrouter",
         }
     }
 
@@ -2837,6 +2909,7 @@ struct PartialProviderConfig {
     copilot: Option<PartialCopilotConfig>,
     local: Option<LocalConfig>,
     codex: Option<CodexConfig>,
+    openrouter: Option<OpenRouterConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
