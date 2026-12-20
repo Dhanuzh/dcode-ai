@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.14 — 2026-12-20
+
+### Added
+- **Structured answers:** `dcode-ai -p "…" --json-schema <file|json>` asks for
+  one JSON value, checks it against the schema (types, required, properties,
+  additionalProperties, items, enum, const, bounds), retries once with the
+  problems, prints just the JSON (`structured_output` with `--json`) and
+  exits 1 if it never matches.
+- **Several turns from stdin:** `--input-format stream-json` runs each line
+  (Claude Code's `{"type":"user","message":…}`, `{"prompt":…}` or a JSON
+  string) as a turn of one session.
+- **Best of N from scripts:** `-p "…" --bestof 2..4 [--bestof-models a,b]
+  [--bestof-merge]` — the attempts are compared and the reply ends with
+  `BEST: <branch>`; nothing is merged unless asked.
+- `-p` with `-c` / `-r <id>` continues a saved session instead of starting one.
+
 ## 1.3.13 — 2026-12-20
 
 ### Added

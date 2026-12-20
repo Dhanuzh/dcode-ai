@@ -75,9 +75,10 @@ fn prompt_question_stdio(q: &InteractiveQuestionPayload) -> io::Result<QuestionS
     ))
 }
 
-#[derive(Debug, Clone, Copy, clap::ValueEnum)]
+#[derive(Debug, Clone, Copy, Default, clap::ValueEnum)]
 pub enum StreamMode {
     Off,
+    #[default]
     Human,
     Ndjson,
 }

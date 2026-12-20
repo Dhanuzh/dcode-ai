@@ -105,9 +105,9 @@ best diff. herdr only shows agents; it does not pick between them.
 ## Progress
 
 - [x] Phase 1 code (auth method + legacy `_meta.terminal-auth`, auth-required on session/new|load, `authenticate` re-check, icon `docs/assets/acp-icon.svg`, `scripts/acp-registry.sh`, LICENSE file — the repo had none). Registry CI runs `initialize` and checks the auth type; it bumps versions hourly by itself, so no bump PRs.
-- [ ] Release 1.3.13
-- [ ] Registry PR (needs user go-ahead)
+- [x] Release 1.3.13 (published binary verified against the registry validator's initialize)
+- [x] Registry PR: agentclientprotocol/registry#896 (opened 2026-12-20 from Dhanuzh/registry)
 - [ ] herdr check in a real session (user)
 - [ ] herdr Discussion (user)
-- [ ] Phase 3
-- [ ] Phase 4
+- [x] Phase 3: `--json-schema`, `--input-format stream-json`, `-p -c/-r`, `-p --bestof N [--bestof-models] [--bestof-merge]` (`crates/cli/src/headless.rs`); first three checked live on OpenRouter, bestof by unit tests
+- [x] Phase 4: README header leads with `/bestof`

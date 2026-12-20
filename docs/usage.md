@@ -133,6 +133,10 @@ dcode-ai -s                       # read-only safe mode
 dcode-ai -p "…" --append-system-prompt "Answer in French"
 dcode-ai -p "…" --allowed-tools "Read,Edit,Bash(git:*)" --disallowed-tools "WebFetch"
 dcode-ai -p "…" --max-turns 20
+dcode-ai -p "…" -c                # one more turn in the last session (or -r <id>)
+dcode-ai -p "…" --json-schema s.json   # answer as JSON matching a schema
+dcode-ai -p "…" --bestof 3        # three attempts in worktrees, compared, best named
+dcode-ai --input-format stream-json < turns.ndjson   # several turns, one per line
 
 dcode-ai spawn --prompt "…"       # detached session
 dcode-ai attach <id>              # follow its live output
@@ -545,6 +549,48 @@ dcode-ai -p "fix the build" --stream ndjson | jq .  # live event stream
 ```
 
 `--stream` takes `off`, `human` (default) or `ndjson`.
+
+### Structured answers
+
+```bash
+dcode-ai -p "is this branch ready to merge?" --json-schema ready.json
+dcode-ai -p "list the TODOs" --json-schema '{"type":"array","items":{"type":"string"}}'
+```
+
+`--json-schema` takes a file or the schema inline. The model is asked for one
+JSON value; dcode-ai finds it in the reply (bare, fenced or embedded), checks
+`type`, `required`, `properties`, `additionalProperties: false`, `items`,
+`enum`, `const`, `minItems`/`maxItems` and `minimum`/`maximum`, asks once more
+with the problems if it doesn't match, and exits 1 if it still doesn't. stdout
+is just the JSON; with `--json` it is `structured_output` in the result.
+
+### Several turns from a script
+
+```bash
+printf '%s\n' '{"type":"user","message":{"role":"user","content":"add a --verbose flag"}}' \
+               '{"type":"user","message":{"role":"user","content":"now document it"}}' |
+  dcode-ai --input-format stream-json --json
+```
+
+Each stdin line is one turn of the same session: Claude Code's
+`{"type":"user","message":{…}}` (string or text blocks), `{"prompt":"…"}` or a
+bare JSON string. Other message types and blank lines are skipped. With `-p`
+the prompt is the first turn. Each turn prints its result (one JSON object
+per line with `--json`).
+
+`-p` also takes `-c` (continue the last session) and `-r <id>`, so a script
+can come back to the same conversation.
+
+### Best of N from a script
+
+```bash
+dcode-ai -p "make the parser 2x faster" --bestof 3 --bestof-models opus,sonnet,haiku
+dcode-ai -p "fix the flaky test" --bestof 2 --bestof-merge
+```
+
+Like `/bestof`: N sub-agents (2–4) do the whole task in separate worktrees,
+then their diffs and checks are compared. Nobody is asked: the reply ends with
+`BEST: <branch>`, and nothing is merged unless `--bestof-merge` is given.
 
 ### IPC
 

@@ -2,16 +2,18 @@
 
 # ✻ dcode-ai
 
-### Claude Code's workflow in one open-source Rust binary, on the plan you already pay for
+### Three agents race on your task. You keep the best diff.
 
-Sign in with **Claude**, **GitHub Copilot**, **ChatGPT** or **OpenRouter** (hundreds of models), or run a **free local model**. Your Claude Code plugins, `.mcp.json`, skills, commands, agents and hooks work unchanged.<br>
+`/bestof 3 fix the flaky test` runs three attempts in parallel git worktrees (on different models if you like), compares their diffs and test results, and merges the one you pick. One open-source Rust binary, on the plan you already pay for.
+
+Sign in with **Claude**, **GitHub Copilot**, **ChatGPT** or **OpenRouter** (hundreds of models), or run a **free local model**. Your Claude Code plugins, `.mcp.json`, skills, commands, agents and hooks work unchanged. Works in your terminal, in [herdr](https://herdr.dev) and in Zed (ACP).<br>
 No API keys · no Electron · no Node · MIT
 
 [![GitHub stars](https://img.shields.io/github/stars/Dhanuzh/dcode-ai?style=for-the-badge&color=f0c060&labelColor=211d1b)](https://github.com/Dhanuzh/dcode-ai/stargazers)
 
 [![Release](https://img.shields.io/github/v/release/Dhanuzh/dcode-ai?style=for-the-badge&color=d97757&labelColor=211d1b)](https://github.com/Dhanuzh/dcode-ai/releases)
 [![CI](https://img.shields.io/github/actions/workflow/status/Dhanuzh/dcode-ai/ci.yml?branch=main&style=for-the-badge&label=CI&labelColor=211d1b)](https://github.com/Dhanuzh/dcode-ai/actions)
-[![Rust](https://img.shields.io/badge/rust-1.91%2B-e8e2dc?style=for-the-badge&logo=rust&logoColor=white&labelColor=211d1b)](https://www.rust-lang.org)
+[![Rust](https://img.shields.io/badge/rust-stable-e8e2dc?style=for-the-badge&logo=rust&logoColor=white&labelColor=211d1b)](https://www.rust-lang.org)
 [![License: MIT](https://img.shields.io/badge/license-MIT-7fbf7f?style=for-the-badge&labelColor=211d1b)](#license)
 
 **[Install](#-install)** · **[Quick start](#-quick-start)** · **[Highlights](#-highlights)** · **[Features](#-features)** · **[Work together](#-work-together)** · **[Configuration](#%EF%B8%8F-configuration)** · **[Docs](#-documentation)** · **[Changelog](CHANGELOG.md)**
@@ -135,6 +137,7 @@ Switch any time with `/provider` and `/model` (Claude aliases: `opus`, `sonnet`,
 
 ```bash
 dcode-ai -p "explain the architecture of this project"   # one-shot answer
+dcode-ai -p "make the parser faster" --bestof 3          # 3 attempts race in worktrees, best one named
 dcode-ai -c                                              # continue the last session
 dcode-ai -r                                              # pick a session to resume
 dcode-ai login                                           # sign in / switch: Claude, Copilot, ChatGPT, OpenRouter, local
@@ -435,10 +438,10 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **herdr and terminal tabs:** inside [herdr](https://herdr.dev) dcode-ai reports working / idle / needs-you and its session (so herdr's restore reopens it); every terminal's tab title follows its state.
 - **Reviews:** `/verify` (a read-only reviewer over your diff), `/second-opinion` (a model from another family), `/security-review`, `/pr-comments`.
 - **Headless and CI:**
-  - `--json`, `--stream ndjson`, Unix-socket IPC, stable exit codes;
+  - `--json`, `--stream ndjson`, `--json-schema` (checked structured answers), `--input-format stream-json`, `-p --bestof 3`, `-p -c`, Unix-socket IPC, stable exit codes;
   - `dcode-ai ci` writes a GitHub step summary and is also a GitHub Action;
   - `dcode-ai --ask "…"` starts a session with a first message.
-- **Editors:** `dcode-ai acp` speaks the Agent Client Protocol (Zed and others): the agent's questions become editor prompts, and editors can ask for live token/cost totals.
+- **Editors:** `dcode-ai acp` speaks the Agent Client Protocol (Zed and others): sign-in from the editor (`dcode-ai login`), the agent's questions become editor prompts, and editors can ask for live token/cost totals.
 
 ### 🧩 Extensible the Claude Code way
 

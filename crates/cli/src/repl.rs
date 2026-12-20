@@ -38,6 +38,7 @@ mod cmd_session;
 mod cmd_settings;
 mod cmd_team;
 mod cmd_work;
+pub(crate) use cmd_work::bestof_prompt;
 
 /// A downloaded, verified update that needs sudo to install.
 pub(crate) struct PendingSudo {

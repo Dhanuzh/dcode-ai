@@ -5,6 +5,7 @@ mod acp_server;
 mod askpass;
 mod ci_cmd;
 mod cli_index;
+mod headless;
 mod mcp_cli;
 mod mcp_serve;
 mod plugin_cli;
@@ -171,6 +172,34 @@ struct Cli {
     /// Disable startup one-time "approve all" prompt for this run
     #[arg(long, conflicts_with = "startup_approve_all")]
     no_startup_approve_all: bool,
+
+    /// Print mode: the final answer must be JSON matching this JSON Schema
+    /// (a file, or the schema inline). One retry on a mismatch, then exit 1.
+    #[arg(long, value_name = "FILE_OR_JSON")]
+    json_schema: Option<String>,
+
+    /// Print mode input: `text` (the -p prompt) or `stream-json` (one JSON
+    /// message per stdin line, each a turn of the same session)
+    #[arg(long, value_enum, default_value_t = headless::InputFormat::Text)]
+    input_format: headless::InputFormat,
+
+    /// Print mode: try the task N ways (2–4) in separate worktrees, compare
+    /// them and name the best (`BEST: <branch>`)
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u8).range(2..=4))]
+    bestof: Option<u8>,
+
+    /// With --bestof: a model per attempt, e.g. "opus,sonnet"
+    #[arg(
+        long,
+        value_name = "MODELS",
+        value_delimiter = ',',
+        requires = "bestof"
+    )]
+    bestof_models: Vec<String>,
+
+    /// With --bestof: merge the recommended attempt instead of only naming it
+    #[arg(long, requires = "bestof")]
+    bestof_merge: bool,
 
     /// Internal session identifier for spawned runs
     #[arg(long, hide = true)]
@@ -1049,6 +1078,7 @@ async fn try_main() -> anyhow::Result<()> {
                     safe,
                     session_id,
                     orchestration_context: orchestration_context.clone(),
+                    ..Default::default()
                 },
             )
             .await?;
@@ -1670,12 +1700,16 @@ async fn try_main() -> anyhow::Result<()> {
                         safe: cli.safe,
                         session_id: cli.session_id,
                         orchestration_context: orchestration_context.clone(),
+                        ..Default::default()
                     },
                 )
                 .await?;
                 return Ok(());
             }
-            if let Some(prompt) = cli.prompt.as_deref() {
+            let print_prompt = cli.prompt.clone().or_else(|| {
+                (cli.input_format == headless::InputFormat::StreamJson).then(String::new)
+            });
+            if let Some(prompt) = print_prompt.as_deref() {
                 if let Some(mode) = cli.permission_mode {
                     config.permissions.mode = mode.into();
                 }
@@ -1719,16 +1753,44 @@ async fn try_main() -> anyhow::Result<()> {
                     } else {
                         cli.stream
                     };
+                    let resume = if cli.resume.is_some() || cli.continue_last {
+                        Some(match cli.resume.clone().flatten() {
+                            Some(id) => resolve_session_id(&config, &workspace_root, &id).await?,
+                            None => latest_session_id(&config, &workspace_root).await?,
+                        })
+                    } else {
+                        None
+                    };
+                    let schema = cli
+                        .json_schema
+                        .as_deref()
+                        .map(headless::load_schema)
+                        .transpose()
+                        .map_err(anyhow::Error::msg)?;
+                    let prompt = match cli.bestof {
+                        Some(n) => format!(
+                            "{}{prompt}",
+                            headless::bestof_headless_prompt(
+                                n as usize,
+                                &cli.bestof_models,
+                                cli.bestof_merge
+                            )
+                        ),
+                        None => prompt.to_string(),
+                    };
                     run_one_shot(
                         config,
                         &workspace_root,
-                        prompt,
+                        &prompt,
                         OneShotOptions {
                             stream,
                             json: cli.json,
                             safe: cli.safe,
                             session_id: cli.session_id,
                             orchestration_context: orchestration_context.clone(),
+                            resume,
+                            schema,
+                            stream_input: cli.input_format == headless::InputFormat::StreamJson,
                         },
                     )
                     .await?;
@@ -1925,12 +1987,19 @@ async fn build_interactive_runtime_or_pick_provider(
     }
 }
 
+#[derive(Default)]
 struct OneShotOptions {
     stream: StreamMode,
     json: bool,
     safe: bool,
     session_id: Option<String>,
     orchestration_context: Option<OrchestrationContext>,
+    /// Continue this saved session instead of starting one.
+    resume: Option<String>,
+    /// `--json-schema`: the answer must match it.
+    schema: Option<serde_json::Value>,
+    /// `--input-format stream-json`: turns come from stdin, one per line.
+    stream_input: bool,
 }
 
 async fn run_one_shot(
@@ -1945,77 +2014,143 @@ async fn run_one_shot(
         safe,
         session_id,
         orchestration_context,
+        resume,
+        schema,
+        stream_input,
     } = opts;
-    let mut runtime = build_session_runtime(
-        config.clone(),
-        workspace_root,
-        safe,
-        false,
-        session_id,
-        None,
-        orchestration_context,
-    )
-    .await
-    .map_err(anyhow::Error::msg)?;
-    if let Some(rx) = runtime.take_event_rx() {
-        let ipc_handle = runtime.take_ipc_handle();
-        let approval_pending = runtime.take_ipc_approval_pending();
-        let stream_task = spawn_stream_task(
-            rx,
-            stream,
-            runtime.event_log_path(),
-            ipc_handle,
-            approval_pending,
-            runtime.question_pending(),
-            None,
-        );
-
-        let spawn_task = runtime.take_spawn_rx().map(|spawn_rx| {
-            dcode_ai_runtime::supervisor::spawn_subagent_consumer(
-                spawn_rx,
-                runtime.session_id().to_string(),
-                runtime.workspace_root().to_path_buf(),
-                config.clone(),
-                runtime.messages().to_vec(),
-                None,
-            )
-        });
-
-        let result = runtime.run_turn(prompt).await;
-        let outcome = match result {
-            Ok(output) => {
-                runtime.finish(EndReason::Completed).await;
-                if matches!(stream, StreamMode::Off) {
-                    if json {
-                        print_json(
-                            &RunCommandOutput {
-                                session: runtime.snapshot(),
-                                output,
-                                end_reason: "completed",
-                            },
-                            false,
-                        )?;
-                    } else {
-                        println!("{output}");
-                    }
-                } else {
-                    println!();
-                    eprintln!("[session] {}", runtime.session_id());
-                }
-                Ok(())
-            }
-            Err(error) => {
-                runtime.finish(EndReason::Error).await;
-                Err(anyhow::Error::msg(error.to_string()))
-            }
-        };
-        stream_task.abort();
-        if let Some(st) = spawn_task {
-            st.abort();
+    let mut runtime = match &resume {
+        Some(id) => {
+            build_resumed_session_runtime(config.clone(), workspace_root, safe, false, id, None)
+                .await
         }
-        outcome?;
+        None => {
+            build_session_runtime(
+                config.clone(),
+                workspace_root,
+                safe,
+                false,
+                session_id,
+                None,
+                orchestration_context,
+            )
+            .await
+        }
     }
-    Ok(())
+    .map_err(anyhow::Error::msg)?;
+    let Some(rx) = runtime.take_event_rx() else {
+        return Ok(());
+    };
+    let ipc_handle = runtime.take_ipc_handle();
+    let approval_pending = runtime.take_ipc_approval_pending();
+    let stream_task = spawn_stream_task(
+        rx,
+        stream,
+        runtime.event_log_path(),
+        ipc_handle,
+        approval_pending,
+        runtime.question_pending(),
+        None,
+    );
+    let spawn_task = runtime.take_spawn_rx().map(|spawn_rx| {
+        dcode_ai_runtime::supervisor::spawn_subagent_consumer(
+            spawn_rx,
+            runtime.session_id().to_string(),
+            runtime.workspace_root().to_path_buf(),
+            config.clone(),
+            runtime.messages().to_vec(),
+            None,
+        )
+    });
+
+    let mut lines = if stream_input {
+        use tokio::io::AsyncBufReadExt;
+        Some(tokio::io::BufReader::new(tokio::io::stdin()).lines())
+    } else {
+        None
+    };
+    let mut first = Some(prompt.to_string()).filter(|p| !p.trim().is_empty());
+    let outcome: anyhow::Result<()> = async {
+        loop {
+            // The next turn: the -p prompt first, then stdin lines.
+            let text = if let Some(p) = first.take() {
+                p
+            } else if let Some(lines) = lines.as_mut() {
+                match lines.next_line().await? {
+                    None => break,
+                    Some(line) => match headless::stream_input_text(&line) {
+                        Ok(Some(t)) => t,
+                        Ok(None) => continue,
+                        Err(e) => anyhow::bail!("--input-format stream-json: {e}"),
+                    },
+                }
+            } else {
+                break;
+            };
+            let asked = match &schema {
+                Some(s) => format!("{text}{}", headless::schema_instruction(s)),
+                None => text,
+            };
+            let mut output = runtime
+                .run_turn(&asked)
+                .await
+                .map_err(|e| anyhow::Error::msg(e.to_string()))?;
+            let structured_output = match &schema {
+                None => None,
+                Some(s) => Some(match headless::structured(s, &output) {
+                    Ok(v) => v,
+                    Err(problem) => {
+                        output = runtime
+                            .run_turn(&headless::retry_prompt(&problem))
+                            .await
+                            .map_err(|e| anyhow::Error::msg(e.to_string()))?;
+                        headless::structured(s, &output).map_err(|p| {
+                            anyhow::anyhow!("the answer did not match --json-schema: {p}")
+                        })?
+                    }
+                }),
+            };
+            if matches!(stream, StreamMode::Off) {
+                if json {
+                    print_json(
+                        &RunCommandOutput {
+                            session: runtime.snapshot(),
+                            output,
+                            end_reason: "completed",
+                            structured_output,
+                        },
+                        false,
+                    )?;
+                } else if let Some(v) = structured_output {
+                    println!("{v}");
+                } else {
+                    println!("{output}");
+                }
+            } else if let Some(v) = structured_output {
+                println!();
+                println!("{v}");
+            }
+            if lines.is_none() {
+                break;
+            }
+        }
+        Ok(())
+    }
+    .await;
+    match &outcome {
+        Ok(()) => {
+            runtime.finish(EndReason::Completed).await;
+            if !matches!(stream, StreamMode::Off) {
+                println!();
+                eprintln!("[session] {}", runtime.session_id());
+            }
+        }
+        Err(_) => runtime.finish(EndReason::Error).await,
+    }
+    stream_task.abort();
+    if let Some(st) = spawn_task {
+        st.abort();
+    }
+    outcome
 }
 
 async fn run_service_session(
@@ -2141,6 +2276,9 @@ struct RunCommandOutput {
     session: SessionSnapshot,
     output: String,
     end_reason: &'static str,
+    /// `--json-schema`: the answer as checked JSON.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    structured_output: Option<serde_json::Value>,
 }
 
 #[derive(serde::Serialize)]
