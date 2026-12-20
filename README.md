@@ -475,10 +475,10 @@ Rarely used tools load on demand through `tool_search`, which keeps every reques
 ```toml
 # ~/.dcode-ai/config.toml     (per project: .dcode.toml, shared · .dcode-ai/config.local.toml, yours)
 [provider]
-default = "anthropic"          # anthropic | copilot | codex | local
+default = "anthropic"          # anthropic | copilot | codex | openrouter | local
 
 [provider.anthropic]
-backend = "claude-code"        # your Claude account; "api" = Console OAuth via `ant`
+backend = "api"                # Console sign-in via `ant` (default); "claude-code" = your Claude plan, opt-in, unofficial
 model = "claude-sonnet-5-5"    # or "auto": cheap model for quick ones, strong for real work
 
 # [model]
@@ -495,6 +495,9 @@ model = "claude-sonnet-5-5"    # or "auto": cheap model for quick ones, strong f
 
 # [provider.codex]             # your ChatGPT plan (`dcode-ai login codex`)
 # model = "gpt-6.2-sol"        # any slug /models lists for your account
+
+# [provider.openrouter]        # hundreds of models, one sign-in (`dcode-ai login openrouter`)
+# model = "openrouter/auto"    # or e.g. "anthropic/claude-sonnet-5", "deepseek/deepseek-chat:free"
 
 [session]
 # max_cost_usd = 5.0           # a cost budget per session: asks before going over (/budget changes it)
