@@ -2308,7 +2308,7 @@ fn print_command_error_json(
     )
 }
 
-fn default_provider_ready(config: &DcodeAiConfig) -> bool {
+pub(crate) fn default_provider_ready(config: &DcodeAiConfig) -> bool {
     let provider = config.provider.default;
     if config.provider.api_key_present_for(provider) {
         return true;

@@ -565,7 +565,7 @@ New work starts as a plan in [`docs/plans/`](docs/plans/).
 
 ## License
 
-MIT © Dhanush
+[MIT](LICENSE) © Dhanush
 
 <div align="center">
 <sub>Built in Rust · made for people who live in the terminal</sub>

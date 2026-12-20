@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.13 — 2026-12-20
+
+### Added
+- **Sign-in from editors (ACP).** `dcode-ai acp` now offers sign-in as ACP
+  terminal auth (`dcode-ai login`), and `session/new` / `session/load`
+  answer "Authentication required" (-32000) until a provider is signed in,
+  instead of failing on the first prompt. This is what the ACP registry
+  (the "add agent" list in Zed and other editors) requires.
+- `scripts/acp-registry.sh <version>` writes dcode-ai's ACP registry entry
+  (archives and checksums of a published release, plus a monochrome icon).
+- A `LICENSE` file (MIT, as Cargo.toml and the README already said).
+
 ## 1.3.12 — 2026-12-19
 
 ### Added

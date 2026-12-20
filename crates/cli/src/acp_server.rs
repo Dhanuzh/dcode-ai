@@ -4,7 +4,9 @@
 //! Newline-delimited JSON-RPC 2.0. Client → agent: `initialize`,
 //! `session/new`, `session/load` (resume a saved session, replaying its
 //! conversation), `session/prompt` (text, images, resources),
-//! `session/cancel` (notification).
+//! `session/cancel` (notification), `authenticate`. Sign-in is ACP terminal
+//! auth (`dcode-ai login`); `session/new` / `session/load` answer -32000
+//! until a provider is ready.
 //! Agent → client: `session/update` notifications (message / thought
 //! chunks, tool calls, plan) and `session/request_permission` requests for
 //! tool approvals.
@@ -319,9 +321,59 @@ impl ClientCaps {
 
 type RpcResult = Result<Value, (i64, String)>;
 
+/// ACP's "authentication required" error code.
+const AUTH_REQUIRED: i64 = -32000;
+
+/// How an editor signs the user in: run `dcode-ai login` in a terminal
+/// (ACP terminal auth). The picker there covers every provider.
+/// `_meta.terminal-auth` is the older form some editors (Zed) still read.
+fn auth_methods() -> Value {
+    let command = std::env::current_exe()
+        .ok()
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "dcode-ai".into());
+    json!([{
+        "id": "dcode-ai-login",
+        "name": "Sign in",
+        "description": "Claude, GitHub Copilot, ChatGPT, OpenRouter or a local model",
+        "type": "terminal",
+        "args": ["login"],
+        "_meta": {
+            "terminal-auth": { "label": "dcode-ai login", "command": command, "args": ["login"] }
+        },
+    }])
+}
+
+/// Sessions need a signed-in provider; without one the editor is told to
+/// run the sign-in instead of failing on the first prompt.
+fn require_sign_in(config: &dcode_ai_common::config::DcodeAiConfig) -> Result<(), (i64, String)> {
+    if crate::default_provider_ready(config) {
+        Ok(())
+    } else {
+        Err(auth_required(config.provider.default.display_name()))
+    }
+}
+
+fn auth_required(provider: &str) -> (i64, String) {
+    (
+        AUTH_REQUIRED,
+        format!("Authentication required: sign in to {provider} with `dcode-ai login`"),
+    )
+}
+
+/// The workspace's config (falling back to the global one).
+fn workspace_config(
+    cwd: &std::path::Path,
+    fallback: &dcode_ai_common::config::DcodeAiConfig,
+) -> dcode_ai_common::config::DcodeAiConfig {
+    dcode_ai_common::config::DcodeAiConfig::load_for_workspace(cwd)
+        .unwrap_or_else(|_| fallback.clone())
+}
+
 impl Server {
     async fn new_session(&self, params: &Value) -> RpcResult {
         let cwd = session_cwd(params)?;
+        require_sign_in(&workspace_config(&cwd, &self.config))?;
         let session_id = dcode_ai_runtime::supervisor::session::generate_session_id();
         self.open_session(&cwd, &session_id, false).await?;
         Ok(json!({ "sessionId": session_id }))
@@ -331,6 +383,7 @@ impl Server {
     /// conversation to the client before answering.
     async fn load_session(&self, params: &Value) -> RpcResult {
         let cwd = session_cwd(params)?;
+        require_sign_in(&workspace_config(&cwd, &self.config))?;
         let sid = params
             .get("sessionId")
             .and_then(Value::as_str)
@@ -355,8 +408,7 @@ impl Server {
             out: Arc::clone(&self.out),
             session_id: session_id.clone(),
         });
-        let mut config = dcode_ai_common::config::DcodeAiConfig::load_for_workspace(cwd)
-            .unwrap_or_else(|_| self.config.clone());
+        let mut config = workspace_config(cwd, &self.config);
         config.permissions.startup_approve_all = false;
         let built = if resume {
             crate::runner::build_resumed_session_runtime(
@@ -548,11 +600,16 @@ impl Server {
                     "loadSession": true,
                     "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
                 },
-                "authMethods": [],
+                "authMethods": auth_methods(),
                 "agentInfo": { "name": "dcode-ai", "version": env!("CARGO_PKG_VERSION") },
                 }))
             }
-            "authenticate" => Ok(json!({})),
+            // After the terminal sign-in: ready now, or still not.
+            "authenticate" => {
+                let config = dcode_ai_common::config::DcodeAiConfig::load()
+                    .unwrap_or_else(|_| self.config.clone());
+                require_sign_in(&config).map(|()| json!({}))
+            }
             "session/new" => self.new_session(&params).await,
             "session/load" => self.load_session(&params).await,
             "session/prompt" => self.prompt(&params).await,
@@ -930,6 +987,23 @@ pub async fn run(config: DcodeAiConfig) -> anyhow::Result<()> {
 mod tests {
     use super::*;
     use dcode_ai_common::tool::ToolResult;
+
+    #[test]
+    fn sign_in_is_offered_as_terminal_auth() {
+        let m = auth_methods();
+        assert_eq!(m[0]["type"], "terminal");
+        assert_eq!(m[0]["args"], json!(["login"]));
+        assert_eq!(m[0]["_meta"]["terminal-auth"]["args"], json!(["login"]));
+        assert!(!m[0]["id"].as_str().unwrap().is_empty());
+        let (code, msg) = auth_required("OpenRouter");
+        assert_eq!(code, -32000);
+        assert!(msg.starts_with("Authentication required"));
+        assert!(msg.contains("OpenRouter") && msg.contains("dcode-ai login"));
+        // A local model needs no sign-in.
+        let mut cfg = dcode_ai_common::config::DcodeAiConfig::default();
+        cfg.provider.default = dcode_ai_common::config::ProviderKind::Local;
+        assert!(require_sign_in(&cfg).is_ok());
+    }
 
     #[test]
     fn usage_goes_only_to_clients_that_ask() {

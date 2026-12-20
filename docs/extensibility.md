@@ -306,6 +306,16 @@ sees unsaved changes and the editor tracks its edits — and runs shell commands
 in editor terminals (`terminal/*`), shown live in the tool call. If an editor
 request fails it falls back to the disk and its own shell.
 
+Sign-in is ACP **terminal auth**: `initialize` lists one auth method that runs
+`dcode-ai login` (the same picker as in the terminal). Until a provider is
+signed in, `session/new` and `session/load` answer `-32000` ("Authentication
+required"), so the editor offers the sign-in instead of failing on the first
+prompt; `authenticate` checks again afterwards. A local model needs none.
+
+The entry for the [ACP registry](https://github.com/agentclientprotocol/registry)
+(which editors read for their "add agent" lists) is generated from a published
+release with `scripts/acp-registry.sh <version>`.
+
 `ask_question` reaches the editor as a `session/request_permission` request,
 one option per choice, with the full question (free text, several choices,
 the suggested answer) under `_meta.dcode.question`; the editor can answer with
