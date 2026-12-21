@@ -778,6 +778,13 @@ fn main() -> ExitCode {
             Err(_) => ExitCode::FAILURE,
         };
     }
+    // The Dive panel window: JSON lines on stdio, so nothing else may print.
+    if std::env::args().skip(1).take(2).eq(["dive", "panel"]) {
+        return match dcode_ai_cli::dive_panel::run() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     // Load .env file from the current directory (if present) so that secrets
     // configured via environment variables are available without requiring
     // users to `source` the file manually.

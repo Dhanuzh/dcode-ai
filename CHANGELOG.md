@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.3.17 — 2026-12-22
+
+### Added
+- **The Dive panel:** `/dive` opens a native window docked to the right of the screen. It's built with egui, so there is no web view.
+  - It shows a status orb, the task, each step live (a spinner, then a check or cross) and the reply.
+  - It has a text box, mic, speaker and Stop buttons.
+  - It never takes the keyboard from the app being driven, it's hidden from the screenshots the model sees, and the desktop tool never acts on it.
+  - In WSL it runs through the Windows build. `/dive panel off` turns it off.
+- **Talk while it works:**
+  - `/dive voice` keeps the mic listening during a run. What you say becomes a change of course that the agent reads at its next step, as typing into the panel does.
+  - "Stop" cancels the run.
+- **Silent by default:** replies are read aloud only when the panel's speaker button is on. The setting is remembered.
+
+### Changed
+- **Faster, steadier desktop actions:** instead of a fixed 250 ms pause after each click or keypress, the desktop tool watches small frames every 40 ms. It goes on as soon as the screen has changed and settled, usually in 100–200 ms. Slow apps get up to 0.7 s, and `launch` up to 2 s, before an action counts as having changed nothing.
+
 ## 1.3.16 — 2026-12-21
 
 ### Added

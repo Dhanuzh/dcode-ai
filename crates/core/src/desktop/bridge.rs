@@ -144,6 +144,15 @@ async fn spawn(exe: &Path) -> Result<Conn, String> {
     })
 }
 
+/// The Windows `dcode-ai.exe` to run (the Dive panel uses it too):
+/// the first one found, else this version downloaded.
+pub async fn windows_exe() -> Result<PathBuf, String> {
+    if let Some(p) = candidates().into_iter().next() {
+        return Ok(p);
+    }
+    ensure_windows_exe(&|_| {}).await
+}
+
 async fn connect() -> Result<Conn, String> {
     let mut why = Vec::new();
     for exe in candidates() {

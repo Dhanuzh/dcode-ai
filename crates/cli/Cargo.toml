@@ -72,15 +72,19 @@ candle-transformers = { version = "0.11", default-features = false, optional = t
 # terminals, and on Linux ones too (a long reply lost everything above the
 # last screenful). The portable path (real newlines at the bottom row)
 # reaches the scrollback on every terminal.
+# The Dive panel window (`dcode-ai dive panel`): native, no web view.
+eframe = { version = "0.38", optional = true, default-features = false, features = ["glow", "default_fonts", "x11", "wayland", "clipboard"] }
+raw-window-handle = { version = "0.6", optional = true }
+
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
 [target.'cfg(not(windows))'.dependencies]
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
 [features]
-default = ["speech", "p2p"]
+default = ["speech", "p2p", "dive-panel"]
 desktop-notify = ["notify-rust"]
 # Speech to text on this machine (`/talk`, `/listen`): Whisper via candle.
 # Off for a lean build (`--no-default-features`); voice calls still work.
@@ -88,6 +92,8 @@ speech = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
 # Direct peer-to-peer invites over iroh (`/invite`, QUIC with hole-punching).
 # Off for a lean build: invites still work on the LAN, Tailscale and the relay.
 p2p = ["dep:iroh"]
+# The Dive panel: a native window on the right of the screen (egui).
+dive-panel = ["dep:eframe", "dep:raw-window-handle"]
 
 [dev-dependencies]
 dcode-ai-runtime = { workspace = true }

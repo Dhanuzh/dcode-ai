@@ -670,7 +670,26 @@ copy) and asks before removing them.
 | `/dive guide <task>` | Highlight what to click; you click. Clicks and typing are refused. |
 | `/dive on` / `off` | Every prompt you send, typed or spoken, is a dive. |
 | `/dive guide` | Every prompt is a guide. |
-| `/dive voice` | `/dive on` plus `/talk loop`: say what to do. Speech is turned into text locally. |
+| `/dive voice` | `/dive on` with the mic always listening. Say what to do. While it works, what you say becomes a change of course that it reads at its next step. "Stop" cancels the run. Speech is turned into text locally. |
+| `/dive panel [on\|off]` | Open the Dive panel, or keep it from opening with `/dive`. |
+
+**The Dive panel.** A native window docked to the right of the screen, opened by `/dive`. In WSL it runs through the Windows build of dcode-ai, like the desktop tool.
+- **Header:** a status orb shows the state: breathing when ready, rings when listening, spinning when working, waves when speaking, amber when it needs your OK.
+- **Body:**
+  - the task;
+  - each step, with a check or cross when it ends;
+  - what you said;
+  - the reply.
+- **Bottom row:**
+  - a text box: a new task when it's idle, a change of course while it works;
+  - mic (on/off);
+  - speaker (replies are read aloud only when it's on, and the choice is remembered);
+  - Stop, the same as Esc.
+- **Staying out of the way:**
+  - It doesn't take the keyboard from the app being driven, except while you type into it.
+  - It's hidden from screenshots, so the model never sees or clicks it.
+  - The desktop tool treats it as dcode-ai's own window.
+- **Moving it:** drag it by its header; double-click the header to fold it.
 | `/dive setup` / `remove` | Optional: also add DeskDive over MCP. Not needed; the desktop tool is built in. |
 
 How it stays fast:

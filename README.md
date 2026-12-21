@@ -205,6 +205,10 @@ A command fails in any terminal: press `Alt+F` and dcode-ai opens on it, finds o
 `/dive sign up on localhost:3000 and tell me what breaks` opens your app and uses it like a person: it reads the page, takes a screenshot with numbered marks when it needs to see, fills a whole form in one step, and tells you what happened. Type or talk while it works to steer it, and press Esc to stop it.
 - **Guide mode:** `/dive guide <task>` highlights what to click and you do the clicking.
 - **Every prompt:** `/dive on` makes every prompt a dive, and `/dive voice` runs it hands-free (speech is turned into text locally).
+- **The Dive panel:** `/dive` opens a native panel on the right of your screen. It shows a live status orb, the task, each step as it happens and the reply. Type or talk into it **while it works** to change what it's doing ("no, use Chrome"), or press Stop.
+  - It's silent unless you turn on its speaker button.
+  - It never takes the keyboard from the app being driven, and it's hidden from the screenshots the model sees.
+  - `/dive panel off` keeps it closed.
 - **Safety:** clicking Delete, Send or Pay on a real site asks first. Payments ask even in bypass mode. Your own localhost app asks nothing extra.
 - **Any app on the desktop, built in:** outside the browser it uses the `desktop` tool: a screenshot with the front window's buttons and fields numbered (Windows UI Automation, macOS Accessibility; on Linux X11 it clicks by position), then clicks, typing and keys. Moving the mouse or typing pauses it, Esc twice stops it, and it never touches dcode-ai's own terminal. Nothing to install: in WSL it drives the Windows desktop through the Windows build of dcode-ai, fetched on first use (`dcode-ai desktop setup`). `dcode-ai desktop status` shows what your desktop supports.
 

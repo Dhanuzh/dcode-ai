@@ -1414,6 +1414,27 @@ impl Repl {
         Ok(true)
     }
 
+    /// Opens the Dive panel on the right of the screen (TUI only, unless
+    /// `/dive panel off`). It opens in the background; a failure is one line.
+    fn open_dive_panel(&self, out: ReplOutput) {
+        use dcode_ai_cli::dive_panel;
+        if !dive_panel::enabled() || dive_panel::is_open() {
+            return;
+        }
+        let (ReplOutput::Tui(st), Some(tx)) = (out, self.self_cmd_tx.clone()) else {
+            return;
+        };
+        let st = Arc::clone(st);
+        tokio::spawn(async move {
+            if let Err(e) = dive_panel::open(Arc::clone(&st), tx).await
+                && let Ok(mut g) = st.lock()
+            {
+                g.push_block(DisplayBlock::System(format!("[dive] {e}")));
+                g.touch_transcript();
+            }
+        });
+    }
+
     async fn run_preset(
         &mut self,
         prefix: &str,

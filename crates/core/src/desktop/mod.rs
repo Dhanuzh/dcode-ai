@@ -34,7 +34,7 @@ mod x11;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use dcode_ai_common::tool::{ToolCall, ToolDefinition, ToolResult};
 use image::RgbaImage;
@@ -46,6 +46,8 @@ use crate::tools::ToolExecutor;
 
 /// Version of the `desktop serve` line protocol.
 pub const PROTOCOL: u32 = 1;
+/// The Dive panel's window title: dcode-ai's own window, never acted on.
+pub const PANEL_TITLE: &str = "dcode-ai Dive";
 
 /// The largest picture sent to the model.
 const MAX_W: u32 = 1280;
@@ -271,18 +273,13 @@ fn guard(b: &dyn Backend, st: &State) -> Result<(), String> {
     }
     if let Some(ago) = b.physical_input_ago()
         && ago < TAKEOVER
+        && !home_in_front(b, st)
     {
-        let home_in_front = match (&st.home, b.foreground()) {
-            (Some(h), Some(f)) => b.is_home(&f.id, &h.id),
-            _ => false,
-        };
-        if !home_in_front {
-            return Err(format!(
-                "Paused: the user {} {:.1} s ago. Don't fight them: wait a moment (action wait), then look again — or ask them what they want.",
-                b.physical_kind(),
-                ago.as_secs_f32()
-            ));
-        }
+        return Err(format!(
+            "Paused: the user {} {:.1} s ago. Don't fight them: wait a moment (action wait), then look again — or ask them what they want.",
+            b.physical_kind(),
+            ago.as_secs_f32()
+        ));
     }
     Ok(())
 }
@@ -296,6 +293,7 @@ fn on_home(b: &dyn Backend, st: &State, x: i32, y: i32) -> bool {
 
 fn home_in_front(b: &dyn Backend, st: &State) -> bool {
     match (&st.home, b.foreground()) {
+        (_, Some(f)) if f.title == PANEL_TITLE => true,
         (Some(h), Some(f)) => b.is_home(&f.id, &h.id),
         _ => false,
     }
@@ -372,12 +370,7 @@ fn act(b: &dyn Backend, st: &mut State, v: &Value) -> Reply {
         Ok(t) => t,
         Err(e) => return Reply::err(e),
     };
-    std::thread::sleep(Duration::from_millis(if action == "launch" {
-        800
-    } else {
-        250
-    }));
-    let changed = screen_changed(b, st);
+    let changed = settle(b, st, action);
     let front = b
         .foreground()
         .map(|w| format!(" Front window: {}.", w.describe()))
@@ -698,19 +691,43 @@ fn signature(img: &RgbaImage) -> Vec<u8> {
         .into_raw()
 }
 
-/// Whether the screen changed since the last signature (and remember the
-/// new one). `None` when it can't be captured.
-fn screen_changed(b: &dyn Backend, st: &mut State) -> Option<bool> {
-    let front = b.foreground();
-    let cap = b.capture(front.as_ref()).ok()?;
-    let small = image::imageops::thumbnail(&cap.image, 256, 160);
-    let sig = signature(&small);
-    let changed = match &st.sig {
-        Some(old) => !crate::browser::same_screen(old, &sig),
-        None => true,
+/// Waits for the screen to settle after an action, then says whether it
+/// changed. Instead of one fixed pause: small frames every 40 ms until the
+/// screen changed and then held still for two frames (most clicks: about
+/// 100–200 ms), or nothing happened by the deadline (slow apps get longer
+/// than the old 250 ms; `launch` up to 2 s).
+fn settle(b: &dyn Backend, st: &mut State, action: &str) -> Option<bool> {
+    let (first, deadline) = match action {
+        "launch" => (300, 2000),
+        "type" | "press" | "scroll" => (30, 500),
+        _ => (40, 700),
     };
-    st.sig = Some(sig);
-    Some(changed)
+    let before = st.sig.clone();
+    std::thread::sleep(Duration::from_millis(first));
+    let start = Instant::now();
+    let mut last: Option<Vec<u8>> = None;
+    let mut still = 0;
+    loop {
+        let front = b.foreground();
+        let Ok(cap) = b.capture(front.as_ref()) else {
+            return None;
+        };
+        let sig = signature(&image::imageops::thumbnail(&cap.image, 256, 160));
+        let changed = before
+            .as_ref()
+            .is_none_or(|old| !crate::browser::same_screen(old, &sig));
+        still = match &last {
+            Some(l) if crate::browser::same_screen(l, &sig) => still + 1,
+            _ => 0,
+        };
+        last = Some(sig);
+        let late = start.elapsed() >= Duration::from_millis(deadline);
+        if (changed && still >= 2) || late {
+            st.sig = last;
+            return Some(changed);
+        }
+        std::thread::sleep(Duration::from_millis(40));
+    }
 }
 
 fn look(b: &dyn Backend, st: &mut State, force: bool) -> Reply {
@@ -816,7 +833,11 @@ fn look(b: &dyn Backend, st: &mut State, force: bool) -> Reply {
 }
 
 fn list_windows(b: &dyn Backend) -> Reply {
-    match b.windows() {
+    match b.windows().map(|ws| {
+        ws.into_iter()
+            .filter(|w| w.title != PANEL_TITLE)
+            .collect::<Vec<_>>()
+    }) {
         Ok(ws) if ws.is_empty() => Reply::ok("No windows found."),
         Ok(ws) => Reply::ok(format!(
             "Windows (id, then title and program):\n{}",

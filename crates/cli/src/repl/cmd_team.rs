@@ -86,6 +86,10 @@ impl Drop for TalkStopGuard {
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum TalkMode {
+    /// `/dive voice`: always listening, also while the agent works: a
+    /// phrase is a new request when it's idle and a change of course when
+    /// it's busy. Replies are read aloud only with the speaker on.
+    Dive,
     /// What you say goes into the prompt.
     Prompt,
     /// …and is sent.
@@ -191,6 +195,10 @@ async fn talk_session(
     }
     if mode == TalkMode::Wake {
         talk_wake(&st, &tx, &model, &stop).await;
+        return;
+    }
+    if mode == TalkMode::Dive {
+        talk_dive(&st, &tx, &model, &stop).await;
         return;
     }
     let (max, quiet) = if mode == TalkMode::Standup {
@@ -317,6 +325,104 @@ async fn talk_session(
             _ => {}
         }
     }
+}
+
+/// `/dive voice`: listens the whole time. Idle: what you say is a new
+/// request. Working: it's a steer message the agent reads at its next step
+/// ("no, the other file"). "Stop" while it works cancels the turn; when idle
+/// it ends voice. While a reply is read aloud, only "stop" is taken (the
+/// speaker would otherwise be heard as you).
+async fn talk_dive(
+    st: &Arc<Mutex<TuiSessionState>>,
+    tx: &tokio::sync::mpsc::UnboundedSender<TuiCmd>,
+    model: &str,
+    stop: &Arc<std::sync::atomic::AtomicBool>,
+) {
+    use dcode_ai_cli::dive_panel as panel;
+    use dcode_ai_cli::voice::stt;
+    use std::sync::atomic::Ordering;
+    panel::set_voice(true);
+    talk_say(
+        st,
+        "[dive] listening — talk any time, also while it works, to change what it's doing · \"stop\" stops it · Esc ends voice".into(),
+    );
+    let progress = {
+        let st = Arc::clone(st);
+        move |s: String| {
+            if s.contains("listening") {
+                if !panel::speaking() && !st.lock().is_ok_and(|g| g.busy) {
+                    panel::state("listening", "Listening…");
+                }
+            } else if s.contains("transcribing") {
+                panel::state("thinking", "Understanding…");
+            }
+            talk_live(&st, format!("[talk] {s}"));
+        }
+    };
+    loop {
+        if panel::mic_off_requested() {
+            break;
+        }
+        let heard = match stt::listen(
+            model,
+            std::time::Duration::from_secs(60),
+            std::time::Duration::from_millis(1100),
+            stop.clone(),
+            &progress,
+        )
+        .await
+        {
+            Ok(h) => h,
+            Err(e) if e == "stopped" => break,
+            Err(e) => {
+                talk_say(st, format!("[dive] {e}"));
+                break;
+            }
+        };
+        if panel::mic_off_requested() {
+            break;
+        }
+        let text = heard.text.trim().to_string();
+        if text.is_empty() {
+            if heard.by_esc {
+                break;
+            }
+            continue;
+        }
+        let busy = st.lock().is_ok_and(|g| g.busy);
+        if panel::speaking() {
+            if stt::is_stop(&text) {
+                panel::stop_speaking();
+            }
+            continue;
+        }
+        if stt::is_stop(&text) {
+            if busy {
+                talk_say(st, "[dive] you said stop".into());
+                panel::cancel(st, tx);
+                continue;
+            }
+            break;
+        }
+        talk_say(st, format!("[talk] you: {text}"));
+        if !busy {
+            panel::heard(&text);
+        }
+        panel::submit_or_steer(st, tx, &text);
+        // Give the turn a moment to start before listening again, so the
+        // next phrase is seen as a change of course.
+        if !busy {
+            for _ in 0..20 {
+                if st.lock().is_ok_and(|g| g.busy) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+        }
+        stop.store(false, Ordering::SeqCst);
+    }
+    panel::set_voice(false);
+    talk_say(st, "[dive] voice off".into());
 }
 
 /// The voice persona (`/talk persona`): how spoken replies sound.
@@ -1455,6 +1561,7 @@ impl Repl {
                     let mode = match (command, sub) {
                         ("/standup", _) => TalkMode::Standup,
                         (_, "loop") => TalkMode::Loop,
+                        (_, "dive") => TalkMode::Dive,
                         (_, "send") => TalkMode::Send,
                         (_, "test") => TalkMode::Test,
                         (_, "ptt") => TalkMode::Ptt,

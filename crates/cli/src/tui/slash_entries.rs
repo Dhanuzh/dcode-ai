@@ -139,7 +139,16 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
             ("guide", true, "point at what to click; you do the clicking"),
             ("on", false, "every prompt dives, typed or spoken"),
             ("off", false, "back to normal prompts"),
-            ("voice", false, "dive hands-free: talk, it acts"),
+            (
+                "voice",
+                false,
+                "dive hands-free: talk any time, even while it works",
+            ),
+            (
+                "panel",
+                true,
+                "open the side panel · panel off keeps it closed",
+            ),
             (
                 "setup",
                 false,

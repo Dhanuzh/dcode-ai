@@ -1418,6 +1418,7 @@ impl TuiSessionState {
             _ => None,
         };
         self.team.apply(e);
+        crate::dive_panel::on_event(e);
         if let AgentEvent::ToolCallStarted { tool, input, .. } = e {
             self.file_map.touch(tool, input, at);
         }

@@ -912,7 +912,7 @@ impl Repl {
                     .unwrap_or((rest, ""));
                 match first {
                     "" => out.println(&format!(
-                        "[dive] {} — /dive <task> looks at the screen and acts · /dive guide <task> points, you click · /dive on|off for every prompt · /dive voice talks hands-free · works in the browser and any desktop app (dcode-ai desktop status) · Esc stops it; on the desktop, Esc twice",
+                        "[dive] {} — /dive <task> looks at the screen and acts · /dive guide <task> points, you click · /dive on|off for every prompt · /dive voice talks hands-free (also while it works) · /dive panel on|off · works in the browser and any desktop app (dcode-ai desktop status) · Esc stops it; on the desktop, Esc twice",
                         match dive::mode() {
                             Mode::Off => "off",
                             Mode::On => "on: every prompt dives",
@@ -921,10 +921,12 @@ impl Repl {
                     )),
                     "on" => {
                         dive::set_mode(Mode::On);
+                        self.open_dive_panel(out);
                         out.println("[dive] on — every prompt looks at the screen and acts (typed or spoken); /dive off ends it");
                     }
                     "off" => {
                         dive::set_mode(Mode::Off);
+                        dcode_ai_cli::dive_panel::close();
                         out.println("[dive] off");
                     }
                     "setup" => match dcode_ai_cli::dive_setup::setup(self.runtime.workspace_root()).await {
@@ -937,14 +939,30 @@ impl Repl {
                     },
                     "voice" => {
                         dive::set_mode(Mode::On);
+                        if let ReplOutput::Tui(_) = out {
+                            self.open_dive_panel(out);
+                            return Box::pin(self.handle_command("/talk dive", out)).await;
+                        }
                         out.println("[dive] on, hands-free: say what to do; say \"stop\" or press Esc to end talking (/dive off ends dive mode)");
                         return Box::pin(self.handle_command("/talk loop", out)).await;
                     }
+                    "panel" if tail != "off" => {
+                        dcode_ai_cli::dive_panel::set_enabled(true);
+                        self.open_dive_panel(out);
+                        out.println("[dive] panel on — it opens on the right of your screen with /dive (/dive panel off turns it off)");
+                    }
+                    "panel" => {
+                        dcode_ai_cli::dive_panel::set_enabled(false);
+                        dcode_ai_cli::dive_panel::close();
+                        out.println("[dive] panel off — /dive shows its progress here only");
+                    }
                     "guide" if tail.is_empty() => {
                         dive::set_mode(Mode::Guide);
+                        self.open_dive_panel(out);
                         out.println("[dive] guide — every prompt points at what to click instead of clicking; /dive off ends it");
                     }
                     "guide" => {
+                        self.open_dive_panel(out);
                         let before = dive::mode();
                         dive::set_mode(Mode::Guide);
                         let r = self.run_preset(dive::GUIDE_PROMPT, tail, out).await;
@@ -952,6 +970,7 @@ impl Repl {
                         r?;
                     }
                     _ => {
+                        self.open_dive_panel(out);
                         let before = dive::mode();
                         dive::set_mode(Mode::Off);
                         let r = self.run_preset(dive::DIVE_PROMPT, rest, out).await;

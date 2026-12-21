@@ -71,9 +71,34 @@ fn note_physical(kind: u64) {
     LAST_KIND.store(kind, Ordering::Relaxed);
 }
 
+/// The Dive panel (dcode-ai's own; clicks and typing there are the user
+/// steering, not taking over).
+static PANEL: AtomicIsize = AtomicIsize::new(0);
+
+fn find_panel() {
+    let t = HSTRING::from(super::PANEL_TITLE);
+    let h = unsafe { FindWindowW(PCWSTR::null(), &t) }.map_or(0, |h| h.0 as isize);
+    PANEL.store(h, Ordering::Relaxed);
+}
+
+fn is_panel(h: HWND) -> bool {
+    let p = PANEL.load(Ordering::Relaxed);
+    p != 0 && h.0 as isize == p
+}
+
 fn home_in_front() -> bool {
     let h = HOME.load(Ordering::Relaxed);
-    h != 0 && unsafe { GetForegroundWindow() }.0 as isize == h
+    let f = unsafe { GetForegroundWindow() };
+    (h != 0 && f.0 as isize == h) || is_panel(f)
+}
+
+/// Whether a screen point is over the Dive panel.
+fn over_panel(pt: POINT) -> bool {
+    if PANEL.load(Ordering::Relaxed) == 0 {
+        return false;
+    }
+    let w = unsafe { WindowFromPoint(pt) };
+    !w.0.is_null() && is_panel(unsafe { GetAncestor(w, GA_ROOT) })
 }
 
 unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT {
@@ -81,7 +106,7 @@ unsafe extern "system" fn mouse_proc(code: i32, w: WPARAM, l: LPARAM) -> LRESULT
         let ev = unsafe { &*(l.0 as *const MSLLHOOKSTRUCT) };
         let ours =
             ev.flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED) != 0 || ev.dwExtraInfo == MARKER;
-        if !ours && !home_in_front() {
+        if !ours && !home_in_front() && !over_panel(ev.pt) {
             if w.0 as u32 == WM_MOUSEMOVE {
                 let packed = ((ev.pt.x as u32 as u64) << 32) | ev.pt.y as u32 as u64;
                 let last = LAST_PT.swap(packed, Ordering::Relaxed);
@@ -703,6 +728,10 @@ impl Backend for Win32 {
         Some(id_of(unsafe { GetAncestor(h, GA_ROOT) }))
     }
 
+    fn is_home(&self, id: &str, home: &str) -> bool {
+        id == home || hwnd_of(id).is_some_and(is_panel)
+    }
+
     fn set_home(&self, id: &str) {
         if let Some(h) = hwnd_of(id) {
             HOME.store(h.0 as isize, Ordering::Relaxed);
@@ -710,6 +739,7 @@ impl Backend for Win32 {
     }
 
     fn physical_input_ago(&self) -> Option<Duration> {
+        find_panel();
         let t = LAST_PHYSICAL.load(Ordering::Relaxed);
         (t != 0).then(|| Duration::from_millis(now_ms().saturating_sub(t)))
     }
