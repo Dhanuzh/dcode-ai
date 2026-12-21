@@ -143,6 +143,7 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/insights",
     "/loop",
     "/bestof",
+    "/dive",
     "/focus",
     "/brief",
     "/color",
@@ -403,6 +404,9 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/skill-doctor" => "skills' prompt cost and how often each was used; unused ones listed",
         "/bestof" => {
             "try a task 2–4 ways in separate worktrees, compare, keep one: /bestof [n] [--models a,b] <task>"
+        }
+        "/dive" => {
+            "look at the screen and act, like a person: /dive <task> · guide · on|off · voice · setup"
         }
         "/auto-answer" => "auto-accept the suggested answer",
         "/retry" => "retry the last request",

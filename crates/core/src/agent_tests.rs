@@ -23,6 +23,49 @@ fn image_paths_from_tool_output() {
 }
 
 #[test]
+fn a_look_result_points_at_its_picture() {
+    let out = "Saved a screenshot to .dcode-ai/screenshots/look-1.jpg\nPage: x\nIn view:\n[1] link";
+    assert_eq!(image_paths_in(out), [".dcode-ai/screenshots/look-1.jpg"]);
+}
+
+#[test]
+fn only_the_newest_screenshots_stay_pictures() {
+    use dcode_ai_common::message::ContentPart;
+    let shot = |n: usize| {
+        Message::user_with_parts(vec![
+            ContentPart::Text {
+                text: format!("{SCREENSHOT_LEAD}s{n}.jpg:"),
+            },
+            ContentPart::Image {
+                media_type: "image/jpeg".into(),
+                path: format!("s{n}.jpg"),
+            },
+        ])
+    };
+    let mut msgs = vec![Message::user("go"), shot(1), shot(2), shot(3)];
+    // 3 old + 1 new is within the slack: nothing changes.
+    prune_old_screenshots(&mut msgs, 1);
+    assert!(msgs.iter().filter(|m| m.content.has_image_parts()).count() == 3);
+    msgs.push(shot(4));
+    prune_old_screenshots(&mut msgs, 1);
+    let pictures: Vec<usize> = (0..msgs.len())
+        .filter(|&i| msgs[i].content.has_image_parts())
+        .collect();
+    assert_eq!(pictures, vec![4], "one kept, plus the incoming one makes two");
+    assert!(matches!(&msgs[1].content, MessageContent::Text(t) if t.contains("s1.jpg")));
+    // A user's own pasted image is never touched.
+    let mut mine = vec![Message::user_with_parts(vec![ContentPart::Image {
+        media_type: "image/png".into(),
+        path: "mine.png".into(),
+    }])];
+    for n in 0..6 {
+        mine.push(shot(n));
+    }
+    prune_old_screenshots(&mut mine, 1);
+    assert!(mine[0].content.has_image_parts());
+}
+
+#[test]
 fn a_compaction_must_free_thirty_percent() {
     assert!(compaction_worked(100_000, 70_000));
     assert!(!compaction_worked(100_000, 71_000));

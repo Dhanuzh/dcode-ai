@@ -201,6 +201,11 @@ struct Cli {
     #[arg(long, requires = "bestof")]
     bestof_merge: bool,
 
+    /// Print mode: dive — look at the screen (browser, or the desktop
+    /// through DeskDive) and act on it to do the task
+    #[arg(long, conflicts_with = "bestof")]
+    dive: bool,
+
     /// Internal session identifier for spawned runs
     #[arg(long, hide = true)]
     session_id: Option<String>,
@@ -450,6 +455,13 @@ enum Command {
         /// Reinstall even when already on the latest version
         #[arg(long)]
         force: bool,
+    },
+    /// /dive on the whole desktop: `dive setup` adds DeskDive (installed
+    /// separately) as an MCP server; `dive remove` takes it away again
+    Dive {
+        /// setup or remove
+        #[arg(default_value = "setup")]
+        action: String,
     },
     /// MCP servers: list, get, add, remove (`.mcp.json` compatible)
     Mcp {
@@ -1417,6 +1429,20 @@ async fn try_main() -> anyhow::Result<()> {
                 std::process::exit(code as i32);
             }
         }
+        Some(Command::Dive { action }) => {
+            let result = match action.as_str() {
+                "setup" => dcode_ai_cli::dive_setup::setup(&workspace_root).await,
+                "remove" => dcode_ai_cli::dive_setup::remove(&workspace_root),
+                other => Err(format!("unknown dive action `{other}` (setup, remove)")),
+            };
+            match result {
+                Ok(msg) => println!("{msg}"),
+                Err(e) => {
+                    eprintln!("{e}");
+                    std::process::exit(1);
+                }
+            }
+        }
         Some(Command::Mcp { json, command }) => match command {
             None => mcp_cli::list(&config, json)?,
             Some(mcp_cli::McpCommand::List { json: j }) => mcp_cli::list(&config, j || json)?,
@@ -1776,6 +1802,9 @@ async fn try_main() -> anyhow::Result<()> {
                                 cli.bestof_merge
                             )
                         ),
+                        None if cli.dive => {
+                            format!("{}{prompt}", dcode_ai_core::dive::DIVE_PROMPT)
+                        }
                         None => prompt.to_string(),
                     };
                     run_one_shot(
@@ -2037,6 +2066,11 @@ async fn run_one_shot(
         }
     }
     .map_err(anyhow::Error::msg)?;
+    // A dive starts in the browser: load its tool now instead of spending
+    // a model round trip on tool_search.
+    if prompt.starts_with(dcode_ai_core::dive::DIVE_PROMPT) {
+        runtime.activate_tool("browser");
+    }
     let Some(rx) = runtime.take_event_rx() else {
         return Ok(());
     };
@@ -2511,6 +2545,7 @@ fn uses_model(command: Option<&Command>) -> bool {
                 | Command::Update { .. }
                 | Command::Askpass { .. }
                 | Command::Mcp { .. }
+                | Command::Dive { .. }
                 | Command::Memory { .. }
                 | Command::Completion { .. }
                 | Command::Schema { .. }

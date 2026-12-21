@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.15 — 2026-12-21
+
+### Added
+- **`/dive`:** the agent does a task by looking at the screen and acting on it while you watch, type or talk.
+  - `/dive <task>` runs a task once.
+  - `/dive guide <task>` points at what to click and refuses to click or type itself.
+  - `/dive on|off` makes every prompt a dive.
+  - `/dive voice` turns dive mode on and starts `/talk loop`.
+  - `dcode-ai -p "…" --dive` works from scripts.
+- **New `browser` tool actions:**
+  - `look`: a screenshot with element numbers drawn on it. When the screen hasn't changed it sends no picture.
+  - `do {steps}`: up to 12 actions in one call. It stops at the first failure or when the page changes, and refuses `eval` steps before running anything.
+  - `point {ref, note}`: highlights an element with a note.
+- **Whole desktop:** `dcode-ai dive setup` / `remove` adds DeskDive (github.com/lymvista/DeskDive, installed separately) as an MCP server. dcode-ai never downloads or installs it.
+
+### Changed
+- **Risky browser actions ask first.** On a site that isn't local, clicking Delete, Send, Publish, Confirm and similar labels (several languages) asks, even in auto mode. Payments and card or bank fields ask even in bypass-permissions mode. Ctrl/Cmd+W, Ctrl/Cmd+Q and Alt+F4 always ask.
+- **Old screenshots are dropped from the conversation.** Only the newest tool screenshots stay as pictures; older ones become a line of text, so long browser runs don't resend dozens of images.
+
 ## 1.3.14 — 2026-12-20
 
 ### Added

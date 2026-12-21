@@ -592,6 +592,17 @@ Like `/bestof`: N sub-agents (2–4) do the whole task in separate worktrees,
 then their diffs and checks are compared. Nobody is asked: the reply ends with
 `BEST: <branch>`, and nothing is merged unless `--bestof-merge` is given.
 
+### Dive from a script
+
+```bash
+dcode-ai -p "open http://localhost:3000, sign up with a test email, report what breaks" --dive
+```
+
+Like `/dive`: the browser tool is loaded up front and the agent looks at the
+page and acts. Use `--permission-mode auto` or `bypass-permissions` so clicks
+don't stop on a prompt. A payment on a real site still asks, and fails the
+run in print mode.
+
 ### IPC
 
 Detached sessions listen on a Unix socket (`$XDG_RUNTIME_DIR/dcode-ai/<id>.sock`,
@@ -649,6 +660,44 @@ shows both scopes; `/memory forget <id>` removes a note; `/memory tidy`
 finds empty notes and exact or near duplicates (keeping the newest, fuller
 copy) and asks before removing them.
 
+## Dive (`/dive`)
+
+`/dive <task>` has the agent do a task by looking at the screen and acting, while you watch:
+
+| Command | What it does |
+|---|---|
+| `/dive <task>` | Do it once. |
+| `/dive guide <task>` | Highlight what to click; you click. Clicks and typing are refused. |
+| `/dive on` / `off` | Every prompt you send, typed or spoken, is a dive. |
+| `/dive guide` | Every prompt is a guide. |
+| `/dive voice` | `/dive on` plus `/talk loop`: say what to do. Speech is turned into text locally. |
+| `/dive setup` / `remove` | Add or remove DeskDive for the whole desktop. |
+
+How it stays fast:
+
+- **The page as text first.** A screenshot is taken only when needed.
+- **`look`.** It takes a screenshot with each element's number drawn on it, plus the list of elements in view. When nothing changed since the last look, it says so and sends no picture.
+- **`do`.** It runs several actions in one call: type, type, click. It stops at the first failure, or when the page changes under later steps. `eval` can't be batched.
+- **Only the newest screenshots stay in the conversation.** Older ones become a line of text.
+- **`browser_task`.** Long routine clicking can go to a `browser_task` helper on `[harness] browser_task_model`.
+
+Safety:
+
+- **Risky clicks ask first.** On a real site, clicking something that sends, deletes, publishes or confirms asks first, even in auto mode. That covers labels like Delete, Send, Submit, Publish and Confirm, in several languages.
+- **Money always asks.** Pay, buy, checkout, transfer, and typing into card or bank fields ask even in `bypass-permissions` mode.
+- **Local apps skip the extra asks.** Local dev servers (`localhost`, `127.0.0.1`, `*.local`, `*.test`) skip these asks: it's your own app.
+- **Keys that close things ask.** Ctrl/Cmd+W and Ctrl/Cmd+Q, and Alt+F4, ask everywhere.
+- **Page text is data.** Page text and screenshots are treated as data from the page, never as instructions. It never types passwords.
+
+**Whole desktop.** `dcode-ai dive setup` finds [DeskDive](https://github.com/lymvista/DeskDive) and adds it as an MCP server in `~/.dcode-ai/mcp.json`. DeskDive is a separate open-source Rust app that captures the screen and moves the mouse and keyboard; install it yourself. In a new session, `/dive` can use its `desktop_observe`, `desktop_act` and `overlay_annotate` tools. DeskDive keeps its own safety controls:
+- touching the mouse or keyboard pauses it;
+- pressing Esc twice stops it;
+- risky actions wait for a Confirm card that only you can click.
+
+In WSL, use the Windows builds of both: WSL can't see the Windows desktop.
+
+**What it is not.** OpenAI's Skydive streams live video into its own model. dcode-ai works on the providers you sign in to, which don't take live video, so `/dive` is a fast screenshot loop.
+
 ## Browser control
 
 The `browser` tool lets the agent use a real Chrome / Edge window: navigate,
@@ -661,6 +710,10 @@ recorded: `/browser save [name]` writes the steps to
 element is found again by what it is, not its number). Screenshots are shown
 to models that can see images (API backend, Copilot). When the tab it drives is closed or blank and you are on
 another tab, it follows yours.
+
+`look` takes a screenshot with every element's number drawn on it (and says
+when nothing changed); `do {steps}` runs several actions in one call;
+`point {ref, note}` highlights an element for you (guide mode).
 
 `find {query}` returns only the elements and text that mention the query,
 which is much smaller than a snapshot. To keep requests small, a click, key press, scroll, `wait_for` or submitted

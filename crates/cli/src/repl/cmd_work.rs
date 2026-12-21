@@ -903,6 +903,63 @@ impl Repl {
                 let prompt = fleet_prompt(n.clamp(1, 8));
                 self.run_preset(&prompt, task, out).await?;
             }
+            "/dive" => {
+                use dcode_ai_core::dive::{self, Mode};
+                let rest = rest.trim();
+                let (first, tail) = rest
+                    .split_once(char::is_whitespace)
+                    .map(|(a, b)| (a, b.trim()))
+                    .unwrap_or((rest, ""));
+                match first {
+                    "" => out.println(&format!(
+                        "[dive] {} — /dive <task> looks at the screen and acts · /dive guide <task> points, you click · /dive on|off for every prompt · /dive voice talks hands-free · /dive setup adds the whole desktop (DeskDive) · Esc stops it",
+                        match dive::mode() {
+                            Mode::Off => "off",
+                            Mode::On => "on: every prompt dives",
+                            Mode::Guide => "guide: every prompt points",
+                        }
+                    )),
+                    "on" => {
+                        dive::set_mode(Mode::On);
+                        out.println("[dive] on — every prompt looks at the screen and acts (typed or spoken); /dive off ends it");
+                    }
+                    "off" => {
+                        dive::set_mode(Mode::Off);
+                        out.println("[dive] off");
+                    }
+                    "setup" => match dcode_ai_cli::dive_setup::setup(self.runtime.workspace_root()).await {
+                        Ok(m) => out.println(&format!("[dive] {m}")),
+                        Err(e) => out.println(&format!("[dive] {e}")),
+                    },
+                    "remove" => match dcode_ai_cli::dive_setup::remove(self.runtime.workspace_root()) {
+                        Ok(m) => out.println(&format!("[dive] {m}")),
+                        Err(e) => out.eprintln(&format!("[dive] {e}")),
+                    },
+                    "voice" => {
+                        dive::set_mode(Mode::On);
+                        out.println("[dive] on, hands-free: say what to do; say \"stop\" or press Esc to end talking (/dive off ends dive mode)");
+                        return Box::pin(self.handle_command("/talk loop", out)).await;
+                    }
+                    "guide" if tail.is_empty() => {
+                        dive::set_mode(Mode::Guide);
+                        out.println("[dive] guide — every prompt points at what to click instead of clicking; /dive off ends it");
+                    }
+                    "guide" => {
+                        let before = dive::mode();
+                        dive::set_mode(Mode::Guide);
+                        let r = self.run_preset(dive::GUIDE_PROMPT, tail, out).await;
+                        dive::set_mode(before);
+                        r?;
+                    }
+                    _ => {
+                        let before = dive::mode();
+                        dive::set_mode(Mode::Off);
+                        let r = self.run_preset(dive::DIVE_PROMPT, rest, out).await;
+                        dive::set_mode(before);
+                        r?;
+                    }
+                }
+            }
             "/bestof" => match bestof_args(rest) {
                 Ok((n, models, task)) => {
                     let prompt = bestof_prompt(n, &models);

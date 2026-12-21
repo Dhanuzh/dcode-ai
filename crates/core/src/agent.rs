@@ -1397,10 +1397,13 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
                 .await;
             }
 
+            if !screenshots.is_empty() {
+                prune_old_screenshots(&mut self.messages, screenshots.len());
+            }
             for path in screenshots {
                 self.messages.push(Message::user_with_parts(vec![
                     dcode_ai_common::message::ContentPart::Text {
-                        text: format!("The image saved to {path}:"),
+                        text: format!("{SCREENSHOT_LEAD}{path}:"),
                     },
                     dcode_ai_common::message::ContentPart::Image {
                         media_type: match path.rsplit('.').next() {
@@ -2313,11 +2316,59 @@ Take it into account now and continue with the task."
     }
 }
 
+/// How a tool screenshot shown to the model starts.
+const SCREENSHOT_LEAD: &str = "The image saved to ";
+/// Screenshots kept in the conversation; older ones become a line of text.
+const KEEP_SCREENSHOTS: usize = 2;
+/// Pruning waits until this many are over the limit, so the cached prompt
+/// prefix isn't rewritten after every single step.
+const PRUNE_SLACK: usize = 2;
+
+/// Replaces the pictures of all but the newest tool screenshots with a
+/// line of text (a long `/dive` run would otherwise resend dozens of
+/// images every step). `incoming` screenshots are about to be added.
+fn prune_old_screenshots(messages: &mut [Message], incoming: usize) {
+    let is_shot = |m: &Message| {
+        m.role == Role::User
+            && matches!(&m.content, MessageContent::Parts(p)
+                if matches!(p.first(), Some(ContentPart::Text { text }) if text.starts_with(SCREENSHOT_LEAD))
+                    && p.iter().any(|x| matches!(x, ContentPart::Image { .. })))
+    };
+    let shots: Vec<usize> = (0..messages.len()).filter(|&i| is_shot(&messages[i])).collect();
+    if shots.len() + incoming <= KEEP_SCREENSHOTS + PRUNE_SLACK {
+        return;
+    }
+    let keep_old = KEEP_SCREENSHOTS.saturating_sub(incoming);
+    let drop = shots.len().saturating_sub(keep_old);
+    let mut last_changed = None;
+    for &i in &shots[..drop] {
+        if let MessageContent::Parts(parts) = &messages[i].content {
+            let path = parts
+                .iter()
+                .find_map(|p| match p {
+                    ContentPart::Image { path, .. } => Some(path.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            messages[i].content =
+                MessageContent::Text(format!("[older screenshot, no longer shown: {path}]"));
+            last_changed = Some(i);
+        }
+    }
+    // Replayed provider blocks are only valid on an unchanged prefix.
+    if let Some(end) = last_changed {
+        for m in &mut messages[..=end] {
+            m.provider_blocks = None;
+        }
+    }
+}
+
 /// Images a tool result points at: a browser screenshot (the whole output)
 /// or `Saved an image to <path> (…)` lines (MCP images); at most 4.
 fn image_paths_in(output: &str) -> Vec<String> {
-    if let Some(path) = output.strip_prefix("Saved a screenshot to ") {
-        return vec![path.trim().to_string()];
+    if let Some(rest) = output.strip_prefix("Saved a screenshot to ") {
+        // `look` adds the elements in view on the next lines.
+        return vec![rest.lines().next().unwrap_or("").trim().to_string()];
     }
     output
         .lines()

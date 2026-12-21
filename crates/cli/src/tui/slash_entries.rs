@@ -133,6 +133,18 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
         ],
     ),
     (
+        "/dive",
+        &[
+            ("<task>", true, "look at the screen and do it; Esc stops"),
+            ("guide", true, "point at what to click; you do the clicking"),
+            ("on", false, "every prompt dives, typed or spoken"),
+            ("off", false, "back to normal prompts"),
+            ("voice", false, "dive hands-free: talk, it acts"),
+            ("setup", false, "the whole desktop: add DeskDive (installed separately)"),
+            ("remove", false, "take DeskDive out again"),
+        ],
+    ),
+    (
         "/talk",
         &[
             ("send", false, "say it and send it"),
@@ -954,6 +966,7 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
                 "/schedule",
                 "/fleet",
                 "/bestof",
+                "/dive",
                 "/loop",
                 "/subtask",
                 "/autofix-pr",

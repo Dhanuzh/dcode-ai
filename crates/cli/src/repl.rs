@@ -970,6 +970,10 @@ impl Repl {
                             continue;
                         }
                     };
+                    if dcode_ai_core::dive::mode() != dcode_ai_core::dive::Mode::Off {
+                        self.runtime.activate_tool("browser");
+                    }
+                    let expanded = dcode_ai_core::dive::wrap(&expanded);
                     match self.runtime.run_turn(&expanded).await {
                         Ok(output) => {
                             println!("{output}");
@@ -1390,7 +1394,7 @@ impl Repl {
             }
             "/verify" | "/second-opinion" | "/security-review" | "/pr-comments" | "/goal"
             | "/plan" | "/review" | "/fix" | "/test" | "/image" | "/run" | "/web" | "/commit"
-            | "/board" | "/schedule" | "/fleet" | "/bestof" | "/tour" | "/replay" | "/record"
+            | "/board" | "/schedule" | "/fleet" | "/bestof" | "/dive" | "/tour" | "/replay" | "/record"
             | "/video" => {
                 return self.cmd_work(input, command, rest, parts, out).await;
             }
@@ -1419,7 +1423,18 @@ impl Repl {
             out.println("usage: /<command> <task description>");
             return Ok(());
         }
-        let prompt = format!("{prefix}{}", task.trim());
+        // A plain prompt (`/talk` sends them this way) dives when /dive is on.
+        let prompt = if prefix.is_empty() {
+            dcode_ai_core::dive::wrap(task.trim())
+        } else {
+            format!("{prefix}{}", task.trim())
+        };
+        if prefix == dcode_ai_core::dive::DIVE_PROMPT
+            || prefix == dcode_ai_core::dive::GUIDE_PROMPT
+            || (prefix.is_empty() && dcode_ai_core::dive::mode() != dcode_ai_core::dive::Mode::Off)
+        {
+            self.runtime.activate_tool("browser");
+        }
         self.runtime
             .fire_hook(
                 "user_prompt_expansion",
@@ -3418,6 +3433,11 @@ impl Repl {
                                 continue;
                             }
                         };
+                    // /dive on: the prompt looks at the screen and acts.
+                    if dcode_ai_core::dive::mode() != dcode_ai_core::dive::Mode::Off {
+                        self.runtime.activate_tool("browser");
+                    }
+                    let expanded = dcode_ai_core::dive::wrap(&expanded);
                     // Prepend any pending context blocks (from /web or /run).
                     let expanded = if let Ok(mut g) = tui_state.lock()
                         && !g.pending_context.is_empty()

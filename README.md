@@ -6,7 +6,7 @@
 
 `/bestof 3 fix the flaky test` runs three attempts in parallel git worktrees (on different models if you like), compares their diffs and test results, and merges the one you pick. One open-source Rust binary, on the plan you already pay for.
 
-Sign in with **Claude**, **GitHub Copilot**, **ChatGPT** or **OpenRouter** (hundreds of models), or run a **free local model**. Your Claude Code plugins, `.mcp.json`, skills, commands, agents and hooks work unchanged. Works in your terminal, in [herdr](https://herdr.dev) and in Zed (ACP).<br>
+Sign in with **Claude**, **GitHub Copilot**, **ChatGPT** or **OpenRouter** (hundreds of models), or run a **free local model**. Your Claude Code plugins, `.mcp.json`, skills, commands, agents and hooks work unchanged. Works in your terminal, in [herdr](https://herdr.dev) and in Zed (ACP). New: **`/dive`** looks at the screen and clicks through your app while you watch, type or talk.<br>
 No API keys · no Electron · no Node · MIT
 
 [![GitHub stars](https://img.shields.io/github/stars/Dhanuzh/dcode-ai?style=for-the-badge&color=f0c060&labelColor=211d1b)](https://github.com/Dhanuzh/dcode-ai/stargazers)
@@ -138,6 +138,7 @@ Switch any time with `/provider` and `/model` (Claude aliases: `opus`, `sonnet`,
 ```bash
 dcode-ai -p "explain the architecture of this project"   # one-shot answer
 dcode-ai -p "make the parser faster" --bestof 3          # 3 attempts race in worktrees, best one named
+dcode-ai -p "sign up on localhost:3000, report what breaks" --dive   # look at the app and use it
 dcode-ai -c                                              # continue the last session
 dcode-ai -r                                              # pick a session to resume
 dcode-ai login                                           # sign in / switch: Claude, Copilot, ChatGPT, OpenRouter, local
@@ -199,6 +200,15 @@ A command fails in any terminal: press `Alt+F` and dcode-ai opens on it, finds o
 
 </td>
 <td valign="top">
+
+#### 🤿 `/dive`: it looks at the screen and acts
+`/dive sign up on localhost:3000 and tell me what breaks` opens your app and uses it like a person: it reads the page, takes a screenshot with numbered marks when it needs to see, fills a whole form in one step, and tells you what happened. Type or talk while it works to steer it, and press Esc to stop it.
+- **Guide mode:** `/dive guide <task>` highlights what to click and you do the clicking.
+- **Every prompt:** `/dive on` makes every prompt a dive, and `/dive voice` runs it hands-free (speech is turned into text locally).
+- **Safety:** clicking Delete, Send or Pay on a real site asks first. Payments ask even in bypass mode. Your own localhost app asks nothing extra.
+- **Whole desktop:** `dcode-ai dive setup` adds [DeskDive](https://github.com/lymvista/DeskDive), which you install separately, over MCP.
+
+It runs on whichever provider you're signed in to. Unlike OpenAI's Skydive, it's a screenshot loop, not live video, and it says so when nothing changed.
 
 #### 🌐 A real browser — and desktop apps
 The agent drives Chrome or Edge — or dsurf; `/browser use chrome|dsurf|auto` picks one, even mid-turn, and saves it as the default — sees screenshots, follows your tabs, and records steps you can replay. `/app open vscode|slack|teams|outlook|…` (or just asking it) lets it drive Electron and WebView2 desktop apps the same way — `--new` opens a separate copy beside your own, `/app connect` attaches to one already running. Long web or app jobs run in a `browser_task` helper.
@@ -438,7 +448,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **herdr and terminal tabs:** inside [herdr](https://herdr.dev) dcode-ai reports working / idle / needs-you and its session (so herdr's restore reopens it); every terminal's tab title follows its state.
 - **Reviews:** `/verify` (a read-only reviewer over your diff), `/second-opinion` (a model from another family), `/security-review`, `/pr-comments`.
 - **Headless and CI:**
-  - `--json`, `--stream ndjson`, `--json-schema` (checked structured answers), `--input-format stream-json`, `-p --bestof 3`, `-p -c`, Unix-socket IPC, stable exit codes;
+  - `--json`, `--stream ndjson`, `--json-schema` (checked structured answers), `--input-format stream-json`, `-p --bestof 3`, `-p --dive`, `-p -c`, Unix-socket IPC, stable exit codes;
   - `dcode-ai ci` writes a GitHub step summary and is also a GitHub Action;
   - `dcode-ai --ask "…"` starts a session with a first message.
 - **Editors:** `dcode-ai acp` speaks the Agent Client Protocol (Zed and others): sign-in from the editor (`dcode-ai login`), the agent's questions become editor prompts, and editors can ask for live token/cost totals.
