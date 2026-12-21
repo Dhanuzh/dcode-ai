@@ -58,6 +58,11 @@ allow = [
     "Unlicense",
 ]
 confidence-threshold = 0.8
+# The Dive panel's bundled fonts (egui): font licences that allow shipping
+# the fonts inside an app.
+exceptions = [
+    { allow = ["OFL-1.1", "Ubuntu-font-1.0"], crate = "epaint_default_fonts" },
+]
 
 [bans]
 # Duplicate versions bloat the binary; warn so they surface without blocking.
