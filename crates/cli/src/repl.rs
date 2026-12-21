@@ -972,6 +972,7 @@ impl Repl {
                     };
                     if dcode_ai_core::dive::mode() != dcode_ai_core::dive::Mode::Off {
                         self.runtime.activate_tool("browser");
+                        self.runtime.activate_tool("desktop");
                     }
                     let expanded = dcode_ai_core::dive::wrap(&expanded);
                     match self.runtime.run_turn(&expanded).await {
@@ -1434,6 +1435,7 @@ impl Repl {
             || (prefix.is_empty() && dcode_ai_core::dive::mode() != dcode_ai_core::dive::Mode::Off)
         {
             self.runtime.activate_tool("browser");
+            self.runtime.activate_tool("desktop");
         }
         self.runtime
             .fire_hook(
@@ -3436,6 +3438,7 @@ impl Repl {
                     // /dive on: the prompt looks at the screen and acts.
                     if dcode_ai_core::dive::mode() != dcode_ai_core::dive::Mode::Off {
                         self.runtime.activate_tool("browser");
+                        self.runtime.activate_tool("desktop");
                     }
                     let expanded = dcode_ai_core::dive::wrap(&expanded);
                     // Prepend any pending context blocks (from /web or /run).

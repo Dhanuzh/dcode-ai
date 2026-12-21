@@ -143,7 +143,7 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
             (
                 "setup",
                 false,
-                "the whole desktop: add DeskDive (installed separately)",
+                "optional: add DeskDive too (the desktop tool is built in)",
             ),
             ("remove", false, "take DeskDive out again"),
         ],

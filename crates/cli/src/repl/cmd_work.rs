@@ -912,7 +912,7 @@ impl Repl {
                     .unwrap_or((rest, ""));
                 match first {
                     "" => out.println(&format!(
-                        "[dive] {} — /dive <task> looks at the screen and acts · /dive guide <task> points, you click · /dive on|off for every prompt · /dive voice talks hands-free · /dive setup adds the whole desktop (DeskDive) · Esc stops it",
+                        "[dive] {} — /dive <task> looks at the screen and acts · /dive guide <task> points, you click · /dive on|off for every prompt · /dive voice talks hands-free · works in the browser and any desktop app (dcode-ai desktop status) · Esc stops it; on the desktop, Esc twice",
                         match dive::mode() {
                             Mode::Off => "off",
                             Mode::On => "on: every prompt dives",

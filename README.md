@@ -206,7 +206,7 @@ A command fails in any terminal: press `Alt+F` and dcode-ai opens on it, finds o
 - **Guide mode:** `/dive guide <task>` highlights what to click and you do the clicking.
 - **Every prompt:** `/dive on` makes every prompt a dive, and `/dive voice` runs it hands-free (speech is turned into text locally).
 - **Safety:** clicking Delete, Send or Pay on a real site asks first. Payments ask even in bypass mode. Your own localhost app asks nothing extra.
-- **Whole desktop:** `dcode-ai dive setup` adds [DeskDive](https://github.com/lymvista/DeskDive), which you install separately, over MCP.
+- **Any app on the desktop, built in:** outside the browser it uses the `desktop` tool: a screenshot with the front window's buttons and fields numbered (Windows UI Automation, macOS Accessibility; on Linux X11 it clicks by position), then clicks, typing and keys. Moving the mouse or typing pauses it, Esc twice stops it, and it never touches dcode-ai's own terminal. Nothing to install: in WSL it drives the Windows desktop through the Windows build of dcode-ai, fetched on first use (`dcode-ai desktop setup`). `dcode-ai desktop status` shows what your desktop supports.
 
 It runs on whichever provider you're signed in to. Unlike OpenAI's Skydive, it's a screenshot loop, not live video, and it says so when nothing changed.
 

@@ -44,6 +44,9 @@ fn hint(name: &str) -> Option<&'static str> {
         "browser" => {
             "drive web pages, and desktop apps like VS Code, Slack, Teams, Outlook — it can open them"
         }
+        "desktop" => {
+            "see and control the whole desktop: any app's windows (screenshots with numbered controls, clicks, typing, keys)"
+        }
         "record_start" => {
             "record the browser or an app as a demo video (then record_stop, video_render)"
         }

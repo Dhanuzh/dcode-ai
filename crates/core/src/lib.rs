@@ -11,6 +11,7 @@ pub mod code_map;
 pub mod codex_oauth;
 pub mod command_safety;
 pub mod cost;
+pub mod desktop;
 pub mod dive;
 pub mod dsurf_link;
 pub mod harness;

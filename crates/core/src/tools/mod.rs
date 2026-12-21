@@ -161,8 +161,9 @@ impl ToolRegistry {
 
     /// Built-in tools used rarely enough to load only on demand: their
     /// schemas would otherwise be sent with every request.
-    pub const RARELY_USED: [&'static str; 14] = [
+    pub const RARELY_USED: [&'static str; 15] = [
         "browser",
+        "desktop",
         "wait_for_port",
         "record_start",
         "record_stop",
@@ -267,6 +268,9 @@ impl ToolRegistry {
             workspace_root.clone(),
         )));
         registry.register(Box::new(crate::browser::BrowserTool::new(
+            workspace_root.clone(),
+        )));
+        registry.register(Box::new(crate::desktop::DesktopTool::new(
             workspace_root.clone(),
         )));
         registry.register(Box::new(video::RecordStartTool {

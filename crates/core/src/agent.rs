@@ -460,6 +460,8 @@ or if you are not sure. Reply with exactly one word: SAFE or ASK.",
         attachments: &[ImageAttachment],
     ) -> Result<String, ProviderError> {
         self.cancel_flag.store(false, Ordering::SeqCst);
+        // A new message from the user lifts an Esc-Esc stop of the desktop tool.
+        crate::desktop::new_turn();
         self.compacted_this_turn = None;
         self.pruned_this_turn = false;
         // A run stopped mid-tool may have left calls without results; the

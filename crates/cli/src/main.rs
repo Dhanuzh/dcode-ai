@@ -201,8 +201,8 @@ struct Cli {
     #[arg(long, requires = "bestof")]
     bestof_merge: bool,
 
-    /// Print mode: dive — look at the screen (browser, or the desktop
-    /// through DeskDive) and act on it to do the task
+    /// Print mode: dive — look at the screen (the browser or any app on
+    /// the desktop) and act on it to do the task
     #[arg(long, conflicts_with = "bestof")]
     dive: bool,
 
@@ -456,11 +456,20 @@ enum Command {
         #[arg(long)]
         force: bool,
     },
-    /// /dive on the whole desktop: `dive setup` adds DeskDive (installed
-    /// separately) as an MCP server; `dive remove` takes it away again
+    /// Optional: `dive setup` adds DeskDive (installed separately) as an
+    /// MCP server; `dive remove` takes it away again. /dive doesn't need it:
+    /// the desktop tool is built in (see `dcode-ai desktop`)
     Dive {
         /// setup or remove
         #[arg(default_value = "setup")]
+        action: String,
+    },
+    /// The built-in desktop tool (/dive on any app): `status` says what
+    /// this desktop supports; `setup` (in WSL) fetches the Windows build of
+    /// dcode-ai it uses to reach the Windows desktop
+    Desktop {
+        /// status or setup
+        #[arg(default_value = "status")]
         action: String,
     },
     /// MCP servers: list, get, add, remove (`.mcp.json` compatible)
@@ -761,6 +770,14 @@ fn main() -> ExitCode {
     dcode_ai_core::tools::run_script::enable_subprocess();
     // Before any thread starts or a token is read.
     dcode_ai_cli::hardening::apply();
+    // The Windows side of the WSL desktop bridge: JSON lines on stdio, so
+    // nothing else may print. No config, no sign-in.
+    if std::env::args().skip(1).take(2).eq(["desktop", "serve"]) {
+        return match dcode_ai_core::desktop::serve_stdio() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     // Load .env file from the current directory (if present) so that secrets
     // configured via environment variables are available without requiring
     // users to `source` the file manually.
@@ -1429,6 +1446,36 @@ async fn try_main() -> anyhow::Result<()> {
                 std::process::exit(code as i32);
             }
         }
+        Some(Command::Desktop { action }) => {
+            use dcode_ai_core::desktop;
+            let bridged = desktop::bridge::wanted();
+            match action.as_str() {
+                "setup" if bridged => {
+                    let progress = |m: &str| eprintln!("{m}");
+                    if let Err(e) = desktop::bridge::ensure_windows_exe(&progress).await {
+                        eprintln!("{e}");
+                        std::process::exit(1);
+                    }
+                }
+                "setup" => {
+                    println!("Nothing to set up: the desktop tool is built into dcode-ai. Status:")
+                }
+                "status" => {}
+                // The early path in main() handles `serve`.
+                other => {
+                    eprintln!("unknown desktop action `{other}` (status, setup)");
+                    std::process::exit(2);
+                }
+            }
+            if bridged {
+                println!("{}", desktop::bridge::describe().await);
+            }
+            let reply = desktop::call(&serde_json::json!({"action": "status"})).await;
+            println!("{}", reply.text);
+            if !reply.ok {
+                std::process::exit(1);
+            }
+        }
         Some(Command::Dive { action }) => {
             let result = match action.as_str() {
                 "setup" => dcode_ai_cli::dive_setup::setup(&workspace_root).await,
@@ -2066,10 +2113,11 @@ async fn run_one_shot(
         }
     }
     .map_err(anyhow::Error::msg)?;
-    // A dive starts in the browser: load its tool now instead of spending
-    // a model round trip on tool_search.
+    // A dive acts in the browser or on the desktop: load both tools now
+    // instead of spending a model round trip on tool_search.
     if prompt.starts_with(dcode_ai_core::dive::DIVE_PROMPT) {
         runtime.activate_tool("browser");
+        runtime.activate_tool("desktop");
     }
     let Some(rx) = runtime.take_event_rx() else {
         return Ok(());
@@ -2546,6 +2594,7 @@ fn uses_model(command: Option<&Command>) -> bool {
                 | Command::Askpass { .. }
                 | Command::Mcp { .. }
                 | Command::Dive { .. }
+                | Command::Desktop { .. }
                 | Command::Memory { .. }
                 | Command::Completion { .. }
                 | Command::Schema { .. }

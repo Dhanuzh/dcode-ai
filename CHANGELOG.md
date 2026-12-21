@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.3.16 — 2026-12-21
+
+### Added
+- **`desktop` tool, built in:** `/dive` now works in any app, not just the browser, with nothing to install.
+  - `look` takes a screenshot with the front window's controls numbered: Windows UI Automation, macOS Accessibility, or positions only on Linux X11.
+  - Actions: click, double_click, right_click, move, drag, type, press, scroll, windows, focus, launch, wait, point (guide mode; an on-screen box on Windows), `do` batches, status.
+  - Safety:
+    - Moving the mouse or typing pauses it, and Esc twice stops it.
+    - It never acts on dcode-ai's own terminal.
+    - Three actions in a row that change nothing stop it.
+    - Clicking Send, Delete, Pay and similar labels asks first. Password, card and bank fields ask even in bypass mode. Typing into a terminal, Win+R and `launch` also ask.
+  - WSL drives the Windows desktop through the Windows build of dcode-ai (`dcode-ai.exe desktop serve`). That build is downloaded and SHA-256-checked on first use, or ahead of time with `dcode-ai desktop setup`.
+  - `type` and `press` take `window`: if a different window is in front, nothing is typed.
+  - On Windows, long text goes in through the clipboard and your own clipboard is restored afterwards, because modern editors drop fast keystrokes. `launch` brings the new window to the front, or says it couldn't.
+  - `dcode-ai desktop status` shows what your desktop supports.
+
+### Changed
+- `dcode-ai dive setup` (DeskDive) is now optional; `/dive` no longer points to it.
+
 ## 1.3.15 — 2026-12-21
 
 ### Added

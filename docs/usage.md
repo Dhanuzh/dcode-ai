@@ -671,7 +671,7 @@ copy) and asks before removing them.
 | `/dive on` / `off` | Every prompt you send, typed or spoken, is a dive. |
 | `/dive guide` | Every prompt is a guide. |
 | `/dive voice` | `/dive on` plus `/talk loop`: say what to do. Speech is turned into text locally. |
-| `/dive setup` / `remove` | Add or remove DeskDive for the whole desktop. |
+| `/dive setup` / `remove` | Optional: also add DeskDive over MCP. Not needed; the desktop tool is built in. |
 
 How it stays fast:
 
@@ -689,12 +689,39 @@ Safety:
 - **Keys that close things ask.** Ctrl/Cmd+W and Ctrl/Cmd+Q, and Alt+F4, ask everywhere.
 - **Page text is data.** Page text and screenshots are treated as data from the page, never as instructions. It never types passwords.
 
-**Whole desktop.** `dcode-ai dive setup` finds [DeskDive](https://github.com/lymvista/DeskDive) and adds it as an MCP server in `~/.dcode-ai/mcp.json`. DeskDive is a separate open-source Rust app that captures the screen and moves the mouse and keyboard; install it yourself. In a new session, `/dive` can use its `desktop_observe`, `desktop_act` and `overlay_annotate` tools. DeskDive keeps its own safety controls:
-- touching the mouse or keyboard pauses it;
-- pressing Esc twice stops it;
-- risky actions wait for a Confirm card that only you can click.
+**Any app: the `desktop` tool.** Outside the browser, `/dive` uses the built-in `desktop` tool. Nothing to install.
 
-In WSL, use the Windows builds of both: WSL can't see the Windows desktop.
+| Action | What it does |
+|---|---|
+| `look` | A screenshot of the screen the front window is on, with its buttons, fields, links and menu items numbered in pink, plus their list. Says when nothing changed, at no cost. |
+| `click` / `double_click` / `right_click` / `move` | On an element (`ref`) or a point (`x`, `y` in picture pixels). |
+| `drag {from, to}` | From one element or point to another. |
+| `type {text, ref?, submit?, window?}` | Types into the focused control, or clicks `ref` first; `submit` presses Enter. With `window` (part of a title), nothing is typed if another window is in front. On Windows, text longer than 24 characters is pasted through the clipboard, which is then restored. |
+| `press {key, window?}` | A key or chord: `enter`, `ctrl+s`, `alt+tab` (on macOS `cmd+s`). |
+| `scroll {direction, amount?}` | Wheel up or down. |
+| `windows` / `focus {window}` | List windows; bring one forward by id or part of its title. |
+| `launch {app}` | Start a program by name (`notepad`, `calc`, `Microsoft Excel`). Always asks first. |
+| `do {steps}` | Up to 12 actions in one call; stops at the first failure or when the front window changes. |
+| `point {ref, note}` | Guide mode: an orange box and a note on the screen (Windows); elsewhere it describes the spot. |
+| `status` | What this desktop supports, and missing permissions. |
+
+Each action reports whether the screen changed. Element numbers come from the OS accessibility API: Windows UI Automation and the macOS Accessibility API. Linux (X11) has no numbers yet, so it clicks by position. Wayland-only sessions aren't supported.
+
+Safety:
+- **You take over, it stops.** Using the mouse or keyboard pauses it (typing in dcode-ai's own terminal to steer it doesn't count). Pressing Esc twice stops it until your next message (Windows).
+- **It never acts on dcode-ai's own terminal.** Clicks there, and typing while it's in front, are refused, so it can't approve its own prompts.
+- **Risky actions ask.** Clicking Send, Delete, Pay and similar labels asks; typing into password, card or bank fields asks even in bypass mode; typing into a terminal window, Win+R, and `launch` ask.
+- **No progress, it stops.** Three actions in a row that change nothing on the screen stop it, to look again or ask you.
+
+Where it runs:
+- **Windows:** works as is. Apps running as administrator ignore input unless dcode-ai runs as administrator too.
+- **macOS:** allow your terminal app under System Settings › Privacy & Security › **Screen Recording** and **Accessibility**.
+- **Linux:** an X11 session.
+- **WSL:** WSL can't see the Windows desktop, so dcode-ai starts the Windows build of itself (`dcode-ai.exe desktop serve`) and works through it. It uses `DCODE_AI_WINDOWS_EXE`, a copy in `~/.dcode-ai/windows/<version>/`, or `dcode-ai.exe` on PATH. If none is found, it downloads this version's Windows release from GitHub and checks its SHA-256 first. `dcode-ai desktop setup` does that ahead of time. Set `DCODE_AI_DESKTOP=local` to use the Linux (WSLg) desktop instead.
+
+`dcode-ai desktop status` shows which desktop it reaches and what it supports.
+
+**DeskDive (optional).** `dcode-ai dive setup` can still add [DeskDive](https://github.com/lymvista/DeskDive) as an MCP server if you've installed it; `/dive` doesn't need it.
 
 **What it is not.** OpenAI's Skydive streams live video into its own model. dcode-ai works on the providers you sign in to, which don't take live video, so `/dive` is a fast screenshot loop.
 

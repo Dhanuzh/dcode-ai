@@ -2698,7 +2698,7 @@ fn look_signature(bytes: &[u8]) -> Option<Vec<u8>> {
 
 /// Whether two signatures show the same screen (a blinking caret or a
 /// little noise doesn't count as a change).
-fn same_screen(a: &[u8], b: &[u8]) -> bool {
+pub(crate) fn same_screen(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }

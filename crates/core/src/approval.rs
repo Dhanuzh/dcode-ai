@@ -372,22 +372,30 @@ impl ApprovalPolicy {
             || crate::tools::mcp::is_destructive_mcp_tool(tool_name);
         // The browser tool is tiered by action: reading the page is like a
         // read tool, acting on it like an edit, running JavaScript always asks.
-        let browser_action = (tool_name == "browser").then(|| {
+        let browser_action = matches!(tool_name, "browser" | "desktop").then(|| {
             serde_json::from_str::<serde_json::Value>(description)
                 .ok()
                 .and_then(|v| v["action"].as_str().map(str::to_string))
                 .unwrap_or_default()
         });
         let readonly = readonly
-            || browser_action
-                .as_deref()
-                .is_some_and(crate::browser::is_read_only_action);
+            || browser_action.as_deref().is_some_and(|a| {
+                if tool_name == "desktop" {
+                    crate::desktop::is_read_only_action(a)
+                } else {
+                    crate::browser::is_read_only_action(a)
+                }
+            });
         let file_edit = file_edit || browser_action.is_some();
         // Clicking "Delete", "Send" or "Pay" on a real site (not a local dev
         // server) asks first; money asks even in bypass-permissions mode.
         let browser_risk = if tool_name == "browser" {
             serde_json::from_str::<serde_json::Value>(description)
                 .map(|v| crate::browser::action_risk(&v))
+                .unwrap_or(crate::dive::Risk::None)
+        } else if tool_name == "desktop" {
+            serde_json::from_str::<serde_json::Value>(description)
+                .map(|v| crate::desktop::action_risk(&v))
                 .unwrap_or(crate::dive::Risk::None)
         } else {
             crate::dive::Risk::None
@@ -403,6 +411,7 @@ impl ApprovalPolicy {
         let destructive = destructive
             || browser_risk != crate::dive::Risk::None
             || matches!(browser_action.as_deref(), Some("eval" | "evaluate"))
+                && tool_name == "browser"
                 && !explicitly_allowed;
 
         // Structured shell classification (execpolicy-style): parse the
