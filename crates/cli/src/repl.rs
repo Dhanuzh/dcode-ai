@@ -1394,8 +1394,8 @@ impl Repl {
             }
             "/verify" | "/second-opinion" | "/security-review" | "/pr-comments" | "/goal"
             | "/plan" | "/review" | "/fix" | "/test" | "/image" | "/run" | "/web" | "/commit"
-            | "/board" | "/schedule" | "/fleet" | "/bestof" | "/dive" | "/tour" | "/replay" | "/record"
-            | "/video" => {
+            | "/board" | "/schedule" | "/fleet" | "/bestof" | "/dive" | "/tour" | "/replay"
+            | "/record" | "/video" => {
                 return self.cmd_work(input, command, rest, parts, out).await;
             }
             _ => {

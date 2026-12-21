@@ -393,7 +393,10 @@ impl ApprovalPolicy {
             crate::dive::Risk::None
         };
         if matches!(browser_risk, crate::dive::Risk::Hard(_))
-            && !matches!(self.config.mode, PermissionMode::Plan | PermissionMode::DontAsk)
+            && !matches!(
+                self.config.mode,
+                PermissionMode::Plan | PermissionMode::DontAsk
+            )
         {
             return PermissionTier::Ask;
         }

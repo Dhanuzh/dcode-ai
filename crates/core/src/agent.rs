@@ -2334,7 +2334,9 @@ fn prune_old_screenshots(messages: &mut [Message], incoming: usize) {
                 if matches!(p.first(), Some(ContentPart::Text { text }) if text.starts_with(SCREENSHOT_LEAD))
                     && p.iter().any(|x| matches!(x, ContentPart::Image { .. })))
     };
-    let shots: Vec<usize> = (0..messages.len()).filter(|&i| is_shot(&messages[i])).collect();
+    let shots: Vec<usize> = (0..messages.len())
+        .filter(|&i| is_shot(&messages[i]))
+        .collect();
     if shots.len() + incoming <= KEEP_SCREENSHOTS + PRUNE_SLACK {
         return;
     }

@@ -167,7 +167,14 @@ const HARD_CJK: &[&str] = &[
 
 /// Field names that hold card or bank details.
 const CARD_WORDS: &[&str] = &[
-    "card", "cvv", "cvc", "iban", "expiry", "expiration", "routing", "swift",
+    "card",
+    "cvv",
+    "cvc",
+    "iban",
+    "expiry",
+    "expiration",
+    "routing",
+    "swift",
 ];
 
 fn words(label: &str) -> impl Iterator<Item = String> + '_ {
@@ -210,10 +217,7 @@ fn key_risk(key: &str) -> Risk {
 
 /// A local dev server: testing your own app asks nothing extra.
 pub fn is_local_url(url: &str) -> bool {
-    let rest = url
-        .split_once("://")
-        .map(|(_, r)| r)
-        .unwrap_or(url);
+    let rest = url.split_once("://").map(|(_, r)| r).unwrap_or(url);
     let host = rest
         .split(['/', '?', '#'])
         .next()
@@ -305,20 +309,36 @@ mod tests {
         let url = "https://shop.example.com/";
         let typed = json!({"action":"type","ref":3,"text":"4242"});
         assert!(matches!(action_risk(&typed, &labels, url), Risk::Hard(_)));
-        let batch = json!({"action":"do","steps":[{"action":"click","ref":4},{"action":"click","ref":1}]});
+        let batch =
+            json!({"action":"do","steps":[{"action":"click","ref":4},{"action":"click","ref":1}]});
         assert!(matches!(action_risk(&batch, &labels, url), Risk::Ask(_)));
     }
 
     #[test]
     fn local_apps_and_keys() {
         let click = json!({"action":"click","ref":2});
-        assert_eq!(action_risk(&click, &labels, "http://localhost:3000/"), Risk::None);
-        assert_eq!(action_risk(&click, &labels, "http://127.0.0.1:8080/x"), Risk::None);
-        assert!(matches!(action_risk(&click, &labels, "https://localhost.evil.com/"), Risk::Hard(_)));
+        assert_eq!(
+            action_risk(&click, &labels, "http://localhost:3000/"),
+            Risk::None
+        );
+        assert_eq!(
+            action_risk(&click, &labels, "http://127.0.0.1:8080/x"),
+            Risk::None
+        );
+        assert!(matches!(
+            action_risk(&click, &labels, "https://localhost.evil.com/"),
+            Risk::Hard(_)
+        ));
         let close = json!({"action":"press","key":"Control+W"});
-        assert!(matches!(action_risk(&close, &labels, "http://localhost/"), Risk::Ask(_)));
+        assert!(matches!(
+            action_risk(&close, &labels, "http://localhost/"),
+            Risk::Ask(_)
+        ));
         let enter = json!({"action":"press","key":"Enter"});
-        assert_eq!(action_risk(&enter, &labels, "https://example.com"), Risk::None);
+        assert_eq!(
+            action_risk(&enter, &labels, "https://example.com"),
+            Risk::None
+        );
     }
 
     #[test]

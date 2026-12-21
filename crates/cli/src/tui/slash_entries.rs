@@ -140,7 +140,11 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
             ("on", false, "every prompt dives, typed or spoken"),
             ("off", false, "back to normal prompts"),
             ("voice", false, "dive hands-free: talk, it acts"),
-            ("setup", false, "the whole desktop: add DeskDive (installed separately)"),
+            (
+                "setup",
+                false,
+                "the whole desktop: add DeskDive (installed separately)",
+            ),
             ("remove", false, "take DeskDive out again"),
         ],
     ),

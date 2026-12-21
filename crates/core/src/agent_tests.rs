@@ -51,7 +51,11 @@ fn only_the_newest_screenshots_stay_pictures() {
     let pictures: Vec<usize> = (0..msgs.len())
         .filter(|&i| msgs[i].content.has_image_parts())
         .collect();
-    assert_eq!(pictures, vec![4], "one kept, plus the incoming one makes two");
+    assert_eq!(
+        pictures,
+        vec![4],
+        "one kept, plus the incoming one makes two"
+    );
     assert!(matches!(&msgs[1].content, MessageContent::Text(t) if t.contains("s1.jpg")));
     // A user's own pasted image is never touched.
     let mut mine = vec![Message::user_with_parts(vec![ContentPart::Image {

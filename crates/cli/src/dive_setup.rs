@@ -23,7 +23,11 @@ pub const INSTALL_HELP: &str = "DeskDive isn't installed. It's a separate open-s
 macOS asks for Screen Recording and Accessibility the first time. In WSL, install the Windows build and run dcode-ai for Windows: WSL can't see the Windows desktop.";
 
 fn exe_name() -> &'static str {
-    if cfg!(windows) { "deskdive.exe" } else { "deskdive" }
+    if cfg!(windows) {
+        "deskdive.exe"
+    } else {
+        "deskdive"
+    }
 }
 
 /// `deskdive` on PATH, or in `~/.cargo/bin`.
@@ -52,7 +56,11 @@ fn doctor_summary(v: &serde_json::Value) -> String {
         }
     }
     if let Some(ok) = v["ok"].as_bool() {
-        parts.push(if ok { "checks passed".into() } else { "some checks failed".into() });
+        parts.push(if ok {
+            "checks passed".into()
+        } else {
+            "some checks failed".into()
+        });
     }
     if parts.is_empty() {
         "doctor ran".into()
@@ -107,7 +115,9 @@ pub async fn setup(workspace_root: &Path) -> Result<String, String> {
 /// Removes the DeskDive MCP server again.
 pub fn remove(workspace_root: &Path) -> Result<String, String> {
     if remove_server(McpScope::User, workspace_root, SERVER)? {
-        Ok(format!("Removed MCP server `{SERVER}`; DeskDive itself is still installed."))
+        Ok(format!(
+            "Removed MCP server `{SERVER}`; DeskDive itself is still installed."
+        ))
     } else {
         Ok(format!("MCP server `{SERVER}` wasn't set up."))
     }
@@ -120,7 +130,10 @@ mod tests {
     #[test]
     fn doctor_summary_reads_known_fields() {
         let v = serde_json::json!({"platform":"linux","backend":"x11","ok":true,"extra":1});
-        assert_eq!(doctor_summary(&v), "platform: linux, backend: x11, checks passed");
+        assert_eq!(
+            doctor_summary(&v),
+            "platform: linux, backend: x11, checks passed"
+        );
         assert_eq!(doctor_summary(&serde_json::json!({})), "doctor ran");
     }
 }

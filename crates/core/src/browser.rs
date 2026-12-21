@@ -2826,7 +2826,14 @@ async fn point(page: &Page, input: &Value) -> Result<String, String> {
 pub fn is_read_only_action(action: &str) -> bool {
     matches!(
         action,
-        "snapshot" | "read" | "find" | "search" | "screenshot" | "console" | "tabs" | "look"
+        "snapshot"
+            | "read"
+            | "find"
+            | "search"
+            | "screenshot"
+            | "console"
+            | "tabs"
+            | "look"
             | "point"
     )
 }
@@ -3577,12 +3584,18 @@ mod dive_live {
         };
         let ws = tempfile::tempdir().unwrap();
         let root = ws.path();
-        let nav = run_action(&json!({"action":"navigate","url":url}), root).await.unwrap();
+        let nav = run_action(&json!({"action":"navigate","url":url}), root)
+            .await
+            .unwrap();
         assert!(nav.contains("[1]"), "{nav}");
         let look1 = run_action(&json!({"action":"look"}), root).await.unwrap();
         println!("--- look\n{look1}");
         assert!(look1.starts_with("Saved a screenshot to .dcode-ai/screenshots/look-"));
-        let path = look1.lines().next().unwrap().trim_start_matches("Saved a screenshot to ");
+        let path = look1
+            .lines()
+            .next()
+            .unwrap()
+            .trim_start_matches("Saved a screenshot to ");
         assert!(root.join(path).is_file());
         let look2 = run_action(&json!({"action":"look"}), root).await.unwrap();
         println!("--- look again\n{look2}");
@@ -3598,7 +3611,10 @@ mod dive_live {
         .await
         .unwrap();
         println!("--- do\n{batch}");
-        assert!(batch.contains("1. type") && batch.contains("3. click"), "{batch}");
+        assert!(
+            batch.contains("1. type") && batch.contains("3. click"),
+            "{batch}"
+        );
         assert!(batch.contains("Welcome, Zork"), "{batch}");
         let pointed = run_action(&json!({"action":"point","ref":3,"note":"Click here"}), root)
             .await
