@@ -461,6 +461,7 @@ pub async fn phrases(
 
 /// Evens out the volume: a quiet microphone is as clear to Whisper as a
 /// loud one. Removes the offset some microphones add.
+#[cfg(any(feature = "speech", test))]
 pub(super) fn level_out(pcm: &[i16]) -> Vec<f32> {
     if pcm.is_empty() {
         return Vec::new();
