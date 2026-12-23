@@ -113,9 +113,10 @@ enum TalkMode {
 }
 
 /// Speech models `/talk model` offers: (name, size, what it's for).
-pub(crate) const STT_MODELS: [(&str, &str, &str); 5] = [
+pub(crate) const STT_MODELS: [(&str, &str, &str); 6] = [
     ("tiny.en", "~40 MB", "English, fastest (default)"),
     ("base.en", "~290 MB", "English, more accurate"),
+    ("small.en", "~970 MB", "English, best (about 3 s a phrase)"),
     ("tiny", "~40 MB", "any language, fast"),
     ("base", "~290 MB", "any language, better"),
     (
@@ -327,6 +328,10 @@ async fn talk_session(
     }
 }
 
+/// What is often said in a dive.
+const DIVE_WORDS: &str =
+    "Open Notepad, Chrome, Settings or the Downloads folder. Click, type, scroll down.";
+
 /// `/dive voice`: listens the whole time. Idle: what you say is a new
 /// request. Working: it's a steer message the agent reads at its next step
 /// ("no, the other file"). "Stop" while it works cancels the turn; when idle
@@ -342,85 +347,106 @@ async fn talk_dive(
     use dcode_ai_cli::voice::stt;
     use std::sync::atomic::Ordering;
     panel::set_voice(true);
+    stt::expect_words(Some(DIVE_WORDS));
     talk_say(
         st,
         "[dive] listening — talk any time, also while it works, to change what it's doing · \"stop\" stops it · Esc ends voice".into(),
     );
-    let progress = {
+    if !stt::is_downloaded(model) {
+        panel::state("thinking", "Getting the speech model…");
         let st = Arc::clone(st);
-        move |s: String| {
-            if s.contains("listening") {
-                if !panel::speaking() && !st.lock().is_ok_and(|g| g.busy) {
-                    panel::state("listening", "Listening…");
-                }
-            } else if s.contains("transcribing") {
-                panel::state("thinking", "Understanding…");
-            }
-            talk_live(&st, format!("[talk] {s}"));
+        if let Err(e) = stt::ensure_model(model, |s| talk_live(&st, format!("[dive] {s}"))).await {
+            talk_say(&st, format!("[dive] {e}"));
+            panel::set_voice(false);
+            stt::expect_words(None);
+            return;
+        }
+    }
+    // Loaded while you think of what to say.
+    let warm = model.to_string();
+    tokio::spawn(async move {
+        let _ = stt::warm_up_if_downloaded(&warm).await;
+    });
+    let idle = |st: &Arc<Mutex<TuiSessionState>>| {
+        if !panel::speaking() && !st.lock().is_ok_and(|g| g.busy) {
+            panel::state("listening", "Listening…");
         }
     };
-    loop {
-        if panel::mic_off_requested() {
-            break;
-        }
-        let heard = match stt::listen(
-            model,
-            std::time::Duration::from_secs(60),
-            std::time::Duration::from_millis(1100),
-            stop.clone(),
-            &progress,
-        )
-        .await
-        {
-            Ok(h) => h,
-            Err(e) if e == "stopped" => break,
-            Err(e) => {
-                talk_say(st, format!("[dive] {e}"));
+    idle(st);
+    // The microphone stays open while phrases are understood one by one.
+    let (ptx, mut phrases) = tokio::sync::mpsc::unbounded_channel();
+    let ears = stt::phrases(
+        std::time::Duration::from_millis(900),
+        stop.clone(),
+        ptx,
+        panel::level,
+        panel::speaking,
+    );
+    let mouth = async {
+        while let Some(p) = phrases.recv().await {
+            if panel::mic_off_requested() || stop.load(Ordering::SeqCst) {
                 break;
             }
-        };
-        if panel::mic_off_requested() {
-            break;
-        }
-        let text = heard.text.trim().to_string();
-        if text.is_empty() {
-            if heard.by_esc {
-                break;
+            let busy = st.lock().is_ok_and(|g| g.busy);
+            if !busy && !panel::speaking() {
+                panel::state("thinking", "Understanding…");
             }
-            continue;
-        }
-        let busy = st.lock().is_ok_and(|g| g.busy);
-        if panel::speaking() {
-            if stt::is_stop(&text) {
-                panel::stop_speaking();
-            }
-            continue;
-        }
-        if stt::is_stop(&text) {
-            if busy {
-                talk_say(st, "[dive] you said stop".into());
-                panel::cancel(st, tx);
-                continue;
-            }
-            break;
-        }
-        talk_say(st, format!("[talk] you: {text}"));
-        if !busy {
-            panel::heard(&text);
-        }
-        panel::submit_or_steer(st, tx, &text);
-        // Give the turn a moment to start before listening again, so the
-        // next phrase is seen as a change of course.
-        if !busy {
-            for _ in 0..20 {
-                if st.lock().is_ok_and(|g| g.busy) {
+            talk_live(st, "[talk] ✎ understanding…".into());
+            let text = match stt::transcribe_pcm(model, p.pcm, stop.clone()).await {
+                Ok(t) => t.trim().to_string(),
+                Err(e) => {
+                    if e != "stopped" {
+                        talk_say(st, format!("[dive] {e}"));
+                    }
                     break;
                 }
-                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            };
+            let busy = st.lock().is_ok_and(|g| g.busy);
+            if text.is_empty() {
+                idle(st);
+                continue;
+            }
+            // Said while a reply was read aloud: likely the reply itself.
+            if p.tag || panel::speaking() {
+                if stt::is_stop(&text) {
+                    panel::stop_speaking();
+                }
+                continue;
+            }
+            if stt::is_stop(&text) {
+                if busy {
+                    talk_say(st, "[dive] you said stop".into());
+                    panel::cancel(st, tx);
+                    continue;
+                }
+                break;
+            }
+            // In place of "understanding…".
+            talk_live(st, format!("[talk] you: {text}"));
+            if !busy {
+                panel::heard(&text);
+            }
+            panel::submit_or_steer(st, tx, &text);
+            // Give the turn a moment to start, so the next phrase is seen
+            // as a change of course.
+            if !busy {
+                for _ in 0..20 {
+                    if st.lock().is_ok_and(|g| g.busy) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                }
             }
         }
-        stop.store(false, Ordering::SeqCst);
+    };
+    tokio::select! {
+        r = ears => if let Err(e) = r {
+            talk_say(st, format!("[dive] {e}"));
+        },
+        _ = mouth => {}
     }
+    panel::level(0.0);
+    stt::expect_words(None);
     panel::set_voice(false);
     talk_say(st, "[dive] voice off".into());
 }
@@ -1445,7 +1471,7 @@ impl Repl {
                     let Some((name, size, _)) = STT_MODELS.iter().find(|(n, _, _)| *n == want)
                     else {
                         out.println(
-                            "[talk] unknown model — choose tiny.en, base.en, tiny, base or small",
+                            "[talk] unknown model — choose tiny.en, base.en, small.en, tiny, base or small",
                         );
                         return Ok(true);
                     };
@@ -1571,6 +1597,11 @@ impl Repl {
                         (_, "check") => TalkMode::Check,
                         _ => TalkMode::Prompt,
                     };
+                    // Commands need the words right: a better model, unless
+                    // one was chosen.
+                    if mode == TalkMode::Dive && self.runtime.config().ui.stt_model.is_none() {
+                        model = dcode_ai_cli::voice::stt::best_for_commands().into();
+                    }
                     tokio::spawn(talk_session(Arc::clone(st), tx, model, mode));
                     return Ok(true);
                 }

@@ -120,3 +120,11 @@ The TUI feeds the panel from the events it already gets:
 - **Linux without a display:** the panel fails softly ("no display; the terminal shows dive"), and the TUI keeps working.
 - **Mic from WSL:** WSLg PulseAudio, already used by `/talk`.
 - **Echo:** the speaker reaches the mic while it is speaking. Barge-in uses the existing call-mode echo guard (VAD threshold raised while speaking).
+
+## Live test on Windows and compact redesign (2026-12-23, v1.3.18)
+
+- Live run with v1.3.17: the panel docked right and stayed out of captures; a Calculator task with a mid-task change ended correctly.
+- Bugs found there and fixed: winit dropped the no-activate and tool-window styles; the footer was cut off; small screen changes went unnoticed; letters typed at a permission prompt answered it.
+- The panel is now a 324 pt card, as tall as its content, under the title bar at the top right.
+- Voice reworked: one open microphone, phrases queued (`stt::phrases`), volume evened out, 10 s window, word hints, `small.en`/`base.en` made 8-bit. Checked end to end with recordings (`DCODE_AI_FAKE_AUDIO=<file.wav>`).
+- Still untested live: a real voice and microphone, Esc-Esc stop.

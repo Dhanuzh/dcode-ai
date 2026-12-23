@@ -285,7 +285,7 @@ fn approval_wins_over_an_open_picker_for_keys_and_screen() {
     let pb = crate::tui::render::prompt_box::active_prompt_box(&g, 80).expect("a prompt box");
     assert_ne!(pb.title, "Theme");
     // `n` answers the approval; the theme picker is back on top.
-    press(&mut g, KeyCode::Char('n'));
+    answer(&mut g, 'n');
     assert!(g.active_approval.is_none());
     assert_eq!(g.active_modal(), Some(Modal::ThemePicker));
 }
@@ -300,4 +300,76 @@ fn the_drawn_prompt_box_is_the_popup_that_takes_keys() {
     assert_eq!(g.active_modal(), Some(Modal::ThemePicker));
     let pb = crate::tui::render::prompt_box::active_prompt_box(&g, 80).expect("a prompt box");
     assert_ne!(pb.title, "Find in conversation");
+}
+
+/// Press an answer key and let it stand alone.
+fn answer(g: &mut TuiSessionState, c: char) {
+    press(g, KeyCode::Char(c));
+    assert!(
+        g.active_approval.is_some(),
+        "answered before it stood alone"
+    );
+    g.approval_guard.age();
+    let key = approval_guard::due(g).expect("an answer");
+    press(g, key.code);
+}
+
+fn type_text(g: &mut TuiSessionState, s: &str) {
+    for c in s.chars() {
+        press(g, KeyCode::Char(c));
+    }
+}
+
+#[test]
+fn a_message_typed_at_a_permission_prompt_is_not_an_answer() {
+    // v1.3.17: "change: …" typed while it worked hit `a`, always allow.
+    for msg in ["change: add 5", "add coffee", "yes but slower", "2 more"] {
+        let mut g = state();
+        let inbox = Arc::new(std::sync::Mutex::new(Vec::new()));
+        g.steer_inbox = Some(inbox.clone());
+        open(&mut g, Modal::Approval).unwrap();
+        type_text(&mut g, msg);
+        assert!(g.active_approval.is_some(), "{msg}");
+        assert_eq!(g.input_buffer, msg);
+        press(&mut g, KeyCode::Enter);
+        assert!(g.active_approval.is_some(), "{msg}: Enter answered");
+        assert_eq!(*inbox.lock().unwrap(), vec![msg.to_string()]);
+        // The prompt still takes its answer afterwards.
+        g.approval_guard.age();
+        answer(&mut g, 'y');
+        assert!(g.active_approval.is_none());
+    }
+}
+
+#[test]
+fn a_prompt_opening_mid_word_does_not_take_the_next_keys() {
+    let mut g = state();
+    type_text(&mut g, "banan");
+    open(&mut g, Modal::Approval).unwrap();
+    press(&mut g, KeyCode::Char('a'));
+    g.approval_guard.age();
+    assert!(approval_guard::due(&mut g).is_none());
+    assert!(g.active_approval.is_some());
+    // Esc says no and gives the whole message back.
+    press(&mut g, KeyCode::Esc);
+    g.sync_prompt_draft();
+    assert!(g.active_approval.is_none());
+    assert_eq!(g.input_buffer, "banana");
+
+    // Enter right after typing doesn't pick "Yes".
+    let mut g = state();
+    type_text(&mut g, "ok go");
+    open(&mut g, Modal::Approval).unwrap();
+    press(&mut g, KeyCode::Enter);
+    assert!(g.active_approval.is_some());
+}
+
+#[test]
+fn an_answer_right_after_sending_a_message_counts() {
+    let mut g = state();
+    type_text(&mut g, "create the note");
+    g.take_input_text(); // sent
+    open(&mut g, Modal::Approval).unwrap();
+    answer(&mut g, '1');
+    assert!(g.active_approval.is_none());
 }

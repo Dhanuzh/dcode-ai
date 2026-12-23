@@ -874,6 +874,11 @@ fn render_block(
             push_transcript_line(lines, hits, Line::default(), None);
             let style = Style::default().fg(theme::muted());
             let mut first_row = true;
+            // `/dive …` as typed, not the page of instructions it stands for.
+            let dive = content
+                .strip_prefix(dcode_ai_core::dive::DIVE_PROMPT)
+                .map(|t| format!("/dive {}", t.trim_start_matches("Task:").trim()));
+            let content = dive.as_deref().unwrap_or(content);
             for raw_line in content.lines() {
                 for wl in wrap_text(raw_line, w.saturating_sub(3)) {
                     let prefix = if first_row { "> " } else { "  " };

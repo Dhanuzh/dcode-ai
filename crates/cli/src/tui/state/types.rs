@@ -580,6 +580,8 @@ pub struct TuiSessionState {
     /// What was in the composer when a permission prompt or question took
     /// it over; put back once it's answered (`sync_prompt_draft`).
     pub draft_before_prompt: Option<String>,
+    /// Tells an answer to a permission prompt from a message being typed.
+    pub approval_guard: crate::tui::app::approval_guard::ApprovalGuard,
     /// Allow-pattern of the most recent approval request (persists after the
     /// request resolves) so `/approve` can re-allow it for the session.
     pub last_approval_pattern: Option<String>,

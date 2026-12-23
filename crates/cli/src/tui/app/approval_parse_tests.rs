@@ -18,6 +18,7 @@ use tempfile::tempdir;
 #[test]
 fn parses_yes_with_punctuation_and_synonyms() {
     assert_eq!(parse_approval_verdict("yes"), Some(true));
+    assert_eq!(parse_approval_verdict("yes but slower"), None);
     assert_eq!(parse_approval_verdict("Yes."), Some(true));
     assert_eq!(parse_approval_verdict("  OK! "), Some(true));
     assert_eq!(parse_approval_verdict("approve"), Some(true));

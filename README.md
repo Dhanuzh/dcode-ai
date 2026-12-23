@@ -204,8 +204,8 @@ A command fails in any terminal: press `Alt+F` and dcode-ai opens on it, finds o
 #### 🤿 `/dive`: it looks at the screen and acts
 `/dive sign up on localhost:3000 and tell me what breaks` opens your app and uses it like a person: it reads the page, takes a screenshot with numbered marks when it needs to see, fills a whole form in one step, and tells you what happened. Type or talk while it works to steer it, and press Esc to stop it.
 - **Guide mode:** `/dive guide <task>` highlights what to click and you do the clicking.
-- **Every prompt:** `/dive on` makes every prompt a dive, and `/dive voice` runs it hands-free (speech is turned into text locally).
-- **The Dive panel:** `/dive` opens a native panel on the right of your screen. It shows a live status orb, the task, each step as it happens and the reply. Type or talk into it **while it works** to change what it's doing ("no, use Chrome"), or press Stop.
+- **Every prompt:** `/dive on` makes every prompt a dive, and `/dive voice` runs it hands-free (speech is turned into text locally; `/talk model small.en` hears best).
+- **The Dive panel:** `/dive` opens a small native card at the top right of your screen. It shows a live status orb, the current step and the reply, and grows only as needed. Type or talk into it **while it works** to change what it's doing ("no, use Chrome"), or press Stop.
   - It's silent unless you turn on its speaker button.
   - It never takes the keyboard from the app being driven, and it's hidden from the screenshots the model sees.
   - `/dive panel off` keeps it closed.

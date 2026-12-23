@@ -201,7 +201,7 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
             (
                 "model",
                 false,
-                "the speech model: tiny.en, base.en, tiny, base, small",
+                "the speech model: tiny.en, base.en, small.en, tiny, base, small",
             ),
         ],
     ),

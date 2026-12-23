@@ -238,6 +238,11 @@ pub(super) fn handle_key_event(
         return KeyFlow::Continue;
     }
 
+    // A message typed while it works never answers the prompt by accident.
+    let Some(key) = super::approval_guard::filter(g, key) else {
+        return KeyFlow::Continue;
+    };
+
     // Permission prompt: 1 yes · 2 always · 3 no, same as y / a / n; Esc is
     // "No, and tell dcode-ai what to do differently (esc)", as the box says.
     let key = if g.active_approval.is_some()
@@ -1586,7 +1591,9 @@ pub(super) fn handle_key_event(
                     let _ = cmd_tx.send(TuiCmd::Submit(line));
                     return KeyFlow::Continue;
                 }
-                if let Some(approved) = parse_approval_verdict(t) {
+                if !g.approval_guard.continues
+                    && let Some(approved) = parse_approval_verdict(t)
+                {
                     let call_id = req.call_id.clone();
                     g.active_approval = None;
                     g.approval_option_index = 0;
@@ -1597,10 +1604,20 @@ pub(super) fn handle_key_event(
                     }
                     return KeyFlow::Continue;
                 }
-                g.push_block(DisplayBlock::System(
-                    "Could not parse approval — try y, n, yes, no, ok, deny, or Ctrl+Y / Ctrl+N."
-                        .into(),
-                ));
+                // A message, not an answer: the agent reads it at its next
+                // step, and the prompt stays open.
+                g.set_input_text(line);
+                g.keep_typed_as_draft();
+                g.approval_guard.reset();
+                let text = g.draft_before_prompt.replace(String::new());
+                let text = expand_paste_tokens(&text.unwrap_or_default(), &g.paste_store);
+                if !g.steer(text.clone()) {
+                    g.followup_queue.push_back(text);
+                }
+                g.show_toast(
+                    "Message sent; the question still needs your answer",
+                    crate::tui::state::ToastKind::Info,
+                );
                 g.touch_transcript();
                 return KeyFlow::Continue;
             }
@@ -1986,6 +2003,7 @@ pub(super) fn handle_key_event(
             *composer_history_index = None;
             composer_history_draft.clear();
             g.insert_input_char(c);
+            g.approval_guard.typed();
             // The `@` list is ranked again: start from the best match.
             g.at_menu_index = 0;
             if slash_panel_visible(&g.input_buffer) {

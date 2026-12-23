@@ -542,6 +542,12 @@ fn approval_box(g: &TuiSessionState, req: &ApprovalRequest, inner_w: usize) -> P
     {
         lines.push(muted("h choose which hunks to apply"));
     }
+    if !g.input_buffer.is_empty() {
+        lines.push(muted(truncate_chars(
+            &format!("  ✎ {}▏ (Enter sends it as a message)", g.input_buffer),
+            inner_w,
+        )));
+    }
     let keep_tail = lines.len() - tail_start;
     PromptBox {
         title,

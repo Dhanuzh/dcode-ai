@@ -4,7 +4,8 @@
 //!   PulseAudio and PipeWire, and links no audio library, so dcode-ai still
 //!   starts on machines without sound.
 //! - macOS and Windows: cpal (CoreAudio / WASAPI).
-//! - `DCODE_AI_FAKE_AUDIO=tone|silence`: no sound card (tests, CI).
+//! - `DCODE_AI_FAKE_AUDIO=tone|silence|<file.wav>`: no sound card (tests,
+//!   CI). A 16 kHz mono 16-bit file is heard once, then silence.
 
 use super::mixer::Mixer;
 use super::{FRAME, RATE};
@@ -64,7 +65,7 @@ pub fn start(
 ) -> Result<AudioIo, String> {
     let stop = Arc::new(AtomicBool::new(false));
     if let Ok(kind) = std::env::var("DCODE_AI_FAKE_AUDIO") {
-        fake(kind == "tone", capture, mixer, stop.clone());
+        fake(&kind, capture, mixer, stop.clone());
         return Ok(AudioIo {
             stop,
             backend: "fake",
@@ -93,13 +94,30 @@ pub fn start(
     }
 }
 
-/// No sound card: a tone or silence in, output pulled and thrown away.
+/// No sound card: a tone, silence or a recording in, output pulled and thrown away.
 fn fake(
-    tone: bool,
+    kind: &str,
     capture: UnboundedSender<Vec<i16>>,
     mixer: Arc<Mutex<Mixer>>,
     stop: Arc<AtomicBool>,
 ) {
+    let tone = kind == "tone";
+    let file: Vec<i16> = if kind.ends_with(".wav") {
+        let b = std::fs::read(kind).unwrap_or_default();
+        let at = b
+            .windows(4)
+            .position(|w| w == b"data")
+            .map_or(b.len(), |i| i + 8);
+        b.get(at..)
+            .unwrap_or_default()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|c| i16::from_le_bytes(*c))
+            .collect()
+    } else {
+        Vec::new()
+    };
     std::thread::spawn(move || {
         let mut t = 0u64;
         let mut out = vec![0i16; FRAME];
@@ -111,7 +129,7 @@ fn fake(
                         ((t as f32 * 2.0 * std::f32::consts::PI * 440.0 / RATE as f32).sin()
                             * 8000.0) as i16
                     } else {
-                        0
+                        file.get(t as usize - 1).copied().unwrap_or(0)
                     }
                 })
                 .collect();
@@ -251,6 +269,10 @@ mod native {
         step: f64,
         pos: f64,
         last: f32,
+        /// The last input samples, averaged when going down in rate: what
+        /// is above the new rate would otherwise turn into noise.
+        recent: std::collections::VecDeque<f32>,
+        span: usize,
     }
 
     impl Resampler {
@@ -259,10 +281,17 @@ mod native {
                 step: from as f64 / to as f64,
                 pos: 0.0,
                 last: 0.0,
+                recent: Default::default(),
+                span: (from as usize / to.max(1) as usize).max(1),
             }
         }
         pub(super) fn run(&mut self, input: &[f32], out: &mut Vec<f32>) {
             for &x in input {
+                self.recent.push_back(x);
+                if self.recent.len() > self.span {
+                    self.recent.pop_front();
+                }
+                let x = self.recent.iter().sum::<f32>() / self.recent.len() as f32;
                 while self.pos <= 1.0 {
                     out.push(self.last + (x - self.last) * self.pos as f32);
                     self.pos += self.step;

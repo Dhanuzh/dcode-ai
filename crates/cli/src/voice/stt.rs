@@ -2,8 +2,8 @@
 //! Rust, CPU). The model is downloaded once into `~/.dcode-ai/models/`;
 //! audio never leaves the computer.
 //!
-//! `tiny.en` (quantized, ~40 MB) is the default; `base.en` (~290 MB) is
-//! slower and better.
+//! `tiny.en` (quantized, ~40 MB) is the default for `/talk`; `base.en` and
+//! `small.en` hear better. They're made 8-bit after the download.
 
 use std::path::PathBuf;
 #[cfg(not(feature = "speech"))]
@@ -20,6 +20,38 @@ pub(super) struct Spec {
     pub(super) files: [(&'static str, &'static str); 3],
     #[cfg_attr(not(feature = "speech"), allow(dead_code))]
     pub(super) quantized: bool,
+    /// Downloaded full size, made 8-bit on first use.
+    #[cfg_attr(not(feature = "speech"), allow(dead_code))]
+    pub(super) compress: bool,
+}
+
+impl Spec {
+    /// Whether `file` is there (the full-size model may be 8-bit by now).
+    fn has(&self, file: &str) -> bool {
+        let dir = models_dir().join(self.dir);
+        dir.join(file).is_file()
+            || (self.compress && file == "model.safetensors" && dir.join("model.gguf").is_file())
+    }
+}
+
+/// Words to expect (app names, commands), shown to the model before it
+/// listens.
+pub(super) static HINT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+pub fn expect_words(hint: Option<&str>) {
+    if let Ok(mut h) = HINT.lock() {
+        *h = hint.map(str::to_string);
+    }
+}
+
+/// The best English model for spoken commands: what's downloaded, else
+/// `base.en`.
+pub fn best_for_commands() -> &'static str {
+    if is_downloaded("small.en") {
+        "small.en"
+    } else {
+        "base.en"
+    }
 }
 
 pub(super) fn spec(name: &str) -> Spec {
@@ -40,7 +72,27 @@ pub(super) fn spec(name: &str) -> Spec {
                     "https://huggingface.co/openai/whisper-base.en/resolve/main/tokenizer.json",
                 ),
             ],
-            quantized: false,
+            quantized: true,
+            compress: true,
+        },
+        "small.en" => Spec {
+            dir: "whisper-small.en",
+            files: [
+                (
+                    "model.safetensors",
+                    "https://huggingface.co/openai/whisper-small.en/resolve/main/model.safetensors",
+                ),
+                (
+                    "config.json",
+                    "https://huggingface.co/openai/whisper-small.en/resolve/main/config.json",
+                ),
+                (
+                    "tokenizer.json",
+                    "https://huggingface.co/openai/whisper-small.en/resolve/main/tokenizer.json",
+                ),
+            ],
+            quantized: true,
+            compress: true,
         },
         // Multilingual, bigger and better at languages like Tamil (downloaded
         // only when chosen with `[ui] stt_model`).
@@ -60,7 +112,8 @@ pub(super) fn spec(name: &str) -> Spec {
                     "https://huggingface.co/openai/whisper-base/resolve/main/tokenizer.json",
                 ),
             ],
-            quantized: false,
+            quantized: true,
+            compress: true,
         },
         "small" => Spec {
             dir: "whisper-small",
@@ -78,7 +131,8 @@ pub(super) fn spec(name: &str) -> Spec {
                     "https://huggingface.co/openai/whisper-small/resolve/main/tokenizer.json",
                 ),
             ],
-            quantized: false,
+            quantized: true,
+            compress: true,
         },
         // Multilingual: hears ~99 languages and says which it heard.
         "tiny" => Spec {
@@ -98,6 +152,7 @@ pub(super) fn spec(name: &str) -> Spec {
                 ),
             ],
             quantized: true,
+            compress: false,
         },
         _ => Spec {
             dir: "whisper-tiny.en",
@@ -116,6 +171,7 @@ pub(super) fn spec(name: &str) -> Spec {
                 ),
             ],
             quantized: true,
+            compress: false,
         },
     }
 }
@@ -129,8 +185,7 @@ pub(super) fn models_dir() -> PathBuf {
 /// Whether `name` is downloaded already.
 pub fn is_downloaded(name: &str) -> bool {
     let s = spec(name);
-    let dir = models_dir().join(s.dir);
-    s.files.iter().all(|(f, _)| dir.join(f).is_file())
+    s.files.iter().all(|(f, _)| s.has(f))
 }
 
 /// Downloads `name` if needed; `progress` gets short status lines.
@@ -140,7 +195,7 @@ pub async fn ensure_model(name: &str, progress: impl Fn(String)) -> Result<PathB
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     for (file, url) in s.files {
         let path = dir.join(file);
-        if path.is_file() {
+        if s.has(file) {
             continue;
         }
         progress(format!("downloading the speech model ({name}): {file}…"));
@@ -280,6 +335,155 @@ pub async fn record(
         });
     }
     Ok(pcm)
+}
+
+/// One thing said, cut out of an open microphone.
+pub struct Phrase {
+    pub pcm: Vec<i16>,
+    /// What `tag` said when it began.
+    pub tag: bool,
+}
+
+/// Cuts what the microphone hears into phrases.
+struct Cutter {
+    gate: super::vad::Gate,
+    /// The last moments before speech, so the first word isn't clipped.
+    before: std::collections::VecDeque<Vec<i16>>,
+    pcm: Vec<i16>,
+    voiced: usize,
+    silent: usize,
+    quiet: usize,
+    tag: bool,
+}
+
+/// Kept from before speech starts (20 ms frames).
+const PRE_ROLL: usize = 25;
+/// Shorter sounds (a click, a cough) aren't phrases.
+const MIN_VOICED: usize = 10;
+/// Whisper reads 30 s at a time.
+const MAX_FRAMES: usize = 28 * 50;
+
+impl Cutter {
+    fn new(quiet: std::time::Duration) -> Self {
+        Self {
+            gate: Default::default(),
+            before: Default::default(),
+            pcm: Vec::new(),
+            voiced: 0,
+            silent: 0,
+            quiet: (quiet.as_millis() / 20) as usize,
+            tag: false,
+        }
+    }
+
+    /// Takes one frame; a phrase when it just ended.
+    fn push(&mut self, frame: Vec<i16>, tag: impl Fn() -> bool) -> Option<Phrase> {
+        let open = self.gate.open(&frame);
+        if self.pcm.is_empty() {
+            if !open {
+                self.before.push_back(frame);
+                if self.before.len() > PRE_ROLL {
+                    self.before.pop_front();
+                }
+                return None;
+            }
+            self.tag = tag();
+            self.voiced = 0;
+            self.silent = 0;
+            self.pcm = self.before.drain(..).flatten().collect();
+        }
+        let frames = self.pcm.len() / super::FRAME;
+        self.pcm.extend(frame);
+        if open {
+            self.voiced += 1;
+            self.silent = 0;
+        } else {
+            self.silent += 1;
+        }
+        if self.silent < self.quiet && frames < MAX_FRAMES {
+            return None;
+        }
+        let pcm = std::mem::take(&mut self.pcm);
+        // The gate stays open for 15 frames after a sound.
+        (self.voiced >= MIN_VOICED + 15).then_some(Phrase { pcm, tag: self.tag })
+    }
+}
+
+/// Listens until `stop` is set, with the microphone open the whole time (it
+/// takes a moment to wake up, which used to cost the first word), and sends
+/// each phrase as it ends. Nothing said while an earlier phrase is being
+/// understood is lost. `level` gets the loudness (0–1) while someone speaks
+/// and 0 when they stop; `tag` is asked when a phrase begins.
+pub async fn phrases(
+    quiet: std::time::Duration,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    out: tokio::sync::mpsc::UnboundedSender<Phrase>,
+    level: impl Fn(f32),
+    tag: impl Fn() -> bool,
+) -> Result<(), String> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<i16>>();
+    let mixer = std::sync::Arc::new(std::sync::Mutex::new(super::mixer::Mixer::default()));
+    let _io = super::audio::start(tx, mixer)?;
+    let mut cut = Cutter::new(quiet);
+    let (mut n, mut peak) = (0usize, 0f32);
+    let mut last = std::time::Instant::now();
+    while !stop.load(Ordering::SeqCst) && !out.is_closed() {
+        let wait = std::time::Duration::from_millis(200);
+        let frame = match tokio::time::timeout(wait, rx.recv()).await {
+            Ok(Some(f)) => f,
+            Ok(None) => return Err("the microphone stopped".into()),
+            Err(_) if last.elapsed() > std::time::Duration::from_secs(10) => {
+                return Err(
+                    "no sound comes from the microphone — check it's connected and allowed".into(),
+                );
+            }
+            Err(_) => continue,
+        };
+        last = std::time::Instant::now();
+        peak = peak.max(super::vad::rms(&frame));
+        let was = !cut.pcm.is_empty();
+        let phrase = cut.push(frame, &tag);
+        let now = !cut.pcm.is_empty();
+        n += 1;
+        if now && n >= 5 {
+            // Loudness as it's felt: 90 (barely) to 6000 (loud).
+            level(((peak.max(90.0) / 90.0).ln() / 4.2).clamp(0.05, 1.0));
+            (n, peak) = (0, 0.0);
+        } else if was && !now {
+            level(0.0);
+        }
+        if let Some(p) = phrase {
+            let _ = out.send(p);
+        }
+    }
+    Ok(())
+}
+
+/// Evens out the volume: a quiet microphone is as clear to Whisper as a
+/// loud one. Removes the offset some microphones add.
+pub(super) fn level_out(pcm: &[i16]) -> Vec<f32> {
+    if pcm.is_empty() {
+        return Vec::new();
+    }
+    let mean = pcm.iter().map(|&s| s as f64).sum::<f64>() / pcm.len() as f64;
+    let mut v: Vec<f32> = pcm
+        .iter()
+        .map(|&s| (s as f32 - mean as f32) / 32768.0)
+        .collect();
+    // The loud part of the speech, not one click.
+    let mut peaks: Vec<f32> = v
+        .chunks(super::FRAME)
+        .map(|c| c.iter().fold(0f32, |m, x| m.max(x.abs())))
+        .collect();
+    peaks.sort_by(f32::total_cmp);
+    let loud = peaks[(peaks.len() - 1) * 95 / 100];
+    if loud > 0.0005 {
+        let gain = (0.5 / loud).clamp(0.5, 30.0);
+        for x in &mut v {
+            *x = (*x * gain).clamp(-1.0, 1.0);
+        }
+    }
+    v
 }
 
 /// A build without the `speech` feature: everything else about voice works
@@ -481,6 +685,47 @@ mod tests {
         assert!(is_stop("Stop."));
         assert!(is_stop("that's all"));
         assert!(!is_stop("stop the server and restart it"));
+    }
+
+    fn tone(level: i16) -> Vec<i16> {
+        (0..super::super::FRAME)
+            .map(|i| if i % 2 == 0 { level } else { -level })
+            .collect()
+    }
+
+    #[test]
+    fn phrases_are_cut_at_pauses_and_keep_their_start() {
+        let mut c = Cutter::new(std::time::Duration::from_millis(600));
+        let mut got = Vec::new();
+        let mut feed = |level: i16, frames: usize| {
+            for _ in 0..frames {
+                got.extend(c.push(tone(level), || true));
+            }
+        };
+        feed(5, 100);
+        feed(3000, 50); // one phrase, with a short breath
+        feed(5, 20);
+        feed(3000, 50);
+        feed(5, 80);
+        feed(3000, 3); // a click
+        feed(5, 80);
+        feed(3000, 60); // another phrase
+        feed(5, 80);
+        assert_eq!(got.len(), 2);
+        assert!(got[0].tag);
+        let frames = got[0].pcm.len() / super::super::FRAME;
+        assert!(frames >= PRE_ROLL + 120, "{frames}");
+        assert_eq!(got[0].pcm[0].abs(), 5, "starts before the speech");
+    }
+
+    #[test]
+    fn a_quiet_recording_is_brought_up() {
+        let quiet: Vec<i16> = tone(200).repeat(50).iter().map(|s| s + 300).collect();
+        let v = level_out(&quiet);
+        let top = v.iter().fold(0f32, |m, x| m.max(x.abs()));
+        assert!((0.15..=0.6).contains(&top), "{top}");
+        assert!(level_out(&[0; 3200]).iter().all(|x| *x == 0.0));
+        assert!(level_out(&[]).is_empty());
     }
 
     /// `listen` end to end with the fake microphone: finishing listening

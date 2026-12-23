@@ -491,8 +491,9 @@ pub struct UiConfig {
     /// <tool>" is sent — no code, no commands.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub push_url: Option<String>,
-    /// Speech-to-text model for `/talk`: `tiny.en` (default, ~40 MB) or
-    /// `base.en` (~290 MB, better).
+    /// Speech-to-text model for `/talk`: `tiny.en` (default, ~40 MB),
+    /// `base.en`, `small.en` (best), or `tiny`, `base`, `small` for any
+    /// language. `/dive voice` picks `small.en` or `base.en` when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stt_model: Option<String>,
     /// Warm a downloaded speech model in the background at TUI startup so
@@ -641,7 +642,7 @@ impl UiConfig {
             self.prompt_suggestions = v;
         }
         if let Some(v) = partial.stt_model {
-            self.stt_model = Some(v).filter(|m| matches!(m.as_str(), "tiny.en" | "base.en"));
+            self.stt_model = Some(v).filter(|m| STT_MODELS.contains(&m.as_str()));
         }
         if let Some(v) = partial.warm_stt_model {
             self.warm_stt_model = v;
@@ -863,6 +864,9 @@ pub fn edit_permission_rule(
     }
     Ok(changed)
 }
+
+/// Speech models `[ui] stt_model` accepts.
+pub const STT_MODELS: &[&str] = &["tiny.en", "base.en", "small.en", "tiny", "base", "small"];
 
 /// Hook events `[hooks]` accepts, in lifecycle order.
 pub const HOOK_EVENTS: &[&str] = &[

@@ -684,11 +684,27 @@ fn fit(w: u32, h: u32) -> (u32, u32) {
     )
 }
 
+/// A small grey copy of the screen, fine enough to see one digit change
+/// (a cell is about 6×6 pixels at 1080p).
 fn signature(img: &RgbaImage) -> Vec<u8> {
-    image::DynamicImage::ImageRgba8(img.clone())
-        .resize_exact(64, 40, image::imageops::FilterType::Triangle)
+    image::DynamicImage::ImageRgba8(image::imageops::thumbnail(img, SIG_W, SIG_H))
         .to_luma8()
         .into_raw()
+}
+
+const SIG_W: u32 = 320;
+const SIG_H: u32 = 180;
+
+/// Whether two signatures show the same screen. A blinking caret (a thin
+/// line: a few cells) or a faint hover tint isn't a change; a new digit in
+/// a calculator is.
+fn same_screen(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len()
+        && a.iter()
+            .zip(b)
+            .filter(|(x, y)| x.abs_diff(**y) > 20)
+            .count()
+            < 8
 }
 
 /// Waits for the screen to settle after an action, then says whether it
@@ -712,12 +728,10 @@ fn settle(b: &dyn Backend, st: &mut State, action: &str) -> Option<bool> {
         let Ok(cap) = b.capture(front.as_ref()) else {
             return None;
         };
-        let sig = signature(&image::imageops::thumbnail(&cap.image, 256, 160));
-        let changed = before
-            .as_ref()
-            .is_none_or(|old| !crate::browser::same_screen(old, &sig));
+        let sig = signature(&cap.image);
+        let changed = before.as_ref().is_none_or(|old| !same_screen(old, &sig));
         still = match &last {
-            Some(l) if crate::browser::same_screen(l, &sig) => still + 1,
+            Some(l) if same_screen(l, &sig) => still + 1,
             _ => 0,
         };
         last = Some(sig);
@@ -736,20 +750,20 @@ fn look(b: &dyn Backend, st: &mut State, force: bool) -> Reply {
         Ok(c) => c,
         Err(e) => return Reply::err(format!("couldn't take a screenshot: {e}")),
     };
+    let sig = signature(&cap.image);
     let (pw, ph) = fit(cap.image.width(), cap.image.height());
     let mut pic = if (pw, ph) == cap.image.dimensions() {
         cap.image
     } else {
         image::imageops::resize(&cap.image, pw, ph, image::imageops::FilterType::Triangle)
     };
-    let sig = signature(&image::imageops::thumbnail(&pic, 256, 160));
     let same_window =
         st.look.as_ref().map(|l| l.window.clone()) == Some(front.as_ref().map(|w| w.id.clone()));
     let unchanged = same_window
         && st
             .look_sig
             .as_ref()
-            .is_some_and(|old| crate::browser::same_screen(old, &sig));
+            .is_some_and(|old| same_screen(old, &sig));
     let header = format!(
         "Front window: {}",
         front
@@ -1238,6 +1252,30 @@ mod tests {
                 terminal,
             }),
         }
+    }
+
+    #[test]
+    fn a_new_digit_is_a_change_and_a_caret_is_not() {
+        let blank = RgbaImage::from_pixel(1920, 1080, image::Rgba([32, 32, 32, 255]));
+        let before = signature(&blank);
+        let draw = |x: u32, y: u32, w: u32, h: u32| {
+            let mut i = blank.clone();
+            for px in x..x + w {
+                for py in y..y + h {
+                    i.put_pixel(px, py, image::Rgba([255, 255, 255, 255]));
+                }
+            }
+            signature(&i)
+        };
+        // A 1: a 5×32 stem with a 14×4 foot.
+        let mut one = draw(400, 300, 5, 32);
+        for (a, b) in one.iter_mut().zip(draw(395, 330, 14, 4)) {
+            *a = (*a).max(b);
+        }
+        assert!(!same_screen(&before, &one));
+        // A 1×20 text caret.
+        assert!(same_screen(&before, &draw(400, 300, 1, 20)));
+        assert!(same_screen(&before, &before));
     }
 
     #[test]

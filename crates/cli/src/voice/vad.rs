@@ -11,13 +11,16 @@ pub struct Gate {
 const HANGOVER: u32 = 15;
 /// Speech must be this much louder than the noise floor.
 const MARGIN: f32 = 3.0;
-/// Quietest level that can count as speech (RMS, 16-bit).
-const MIN_LEVEL: f32 = 300.0;
+/// Quietest level that can count as speech (RMS, 16-bit). Low enough for a
+/// quiet microphone; in a noisy room the floor below decides.
+const MIN_LEVEL: f32 = 90.0;
+/// The noise floor assumed until the room has been heard.
+const START_NOISE: f32 = 100.0;
 
 impl Default for Gate {
     fn default() -> Self {
         Self {
-            noise: MIN_LEVEL,
+            noise: START_NOISE,
             hang: 0,
         }
     }
@@ -75,6 +78,19 @@ mod tests {
             }
         }
         assert_eq!(open_after, HANGOVER as usize - 1);
+    }
+
+    #[test]
+    fn a_quiet_microphone_is_heard() {
+        let mut g = Gate::default();
+        let room = vec![15i16; 320];
+        let voice: Vec<i16> = (0..320)
+            .map(|i| if i % 2 == 0 { 200 } else { -200 })
+            .collect();
+        for _ in 0..25 {
+            assert!(!g.open(&room));
+        }
+        assert!(g.open(&voice));
     }
 
     #[test]

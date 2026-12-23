@@ -670,16 +670,14 @@ copy) and asks before removing them.
 | `/dive guide <task>` | Highlight what to click; you click. Clicks and typing are refused. |
 | `/dive on` / `off` | Every prompt you send, typed or spoken, is a dive. |
 | `/dive guide` | Every prompt is a guide. |
-| `/dive voice` | `/dive on` with the mic always listening. Say what to do. While it works, what you say becomes a change of course that it reads at its next step. "Stop" cancels the run. Speech is turned into text locally. |
+| `/dive voice` | `/dive on` with the mic always listening. Say what to do. While it works, what you say becomes a change of course that it reads at its next step. "Stop" cancels the run. Speech is turned into text locally, with `small.en` when downloaded (`/talk model small.en`, 970 MB, best), else `base.en` (290 MB). |
 | `/dive panel [on\|off]` | Open the Dive panel, or keep it from opening with `/dive`. |
+| `/dive setup` / `remove` | Optional: also add DeskDive over MCP. Not needed; the desktop tool is built in. |
 
-**The Dive panel.** A native window docked to the right of the screen, opened by `/dive`. In WSL it runs through the Windows build of dcode-ai, like the desktop tool.
-- **Header:** a status orb shows the state: breathing when ready, rings when listening, spinning when working, waves when speaking, amber when it needs your OK.
-- **Body:**
-  - the task;
-  - each step, with a check or cross when it ends;
-  - what you said;
-  - the reply.
+**The Dive panel.** A small native card at the top right of the screen, opened by `/dive`. It's only as tall as what it shows. In WSL it runs through the Windows build of dcode-ai, like the desktop tool.
+- **Header:** the status orb, what it's doing right now, the task and the time. The orb turns while it works, has rings while it listens and bars while it speaks, and is amber when it needs your OK (you answer in the terminal).
+- **Steps:** the last three, with a check or cross. Click "+N earlier" to see all of them.
+- **Reply:** shown when it's done; the steps fold into a count.
 - **Bottom row:**
   - a text box: a new task when it's idle, a change of course while it works;
   - mic (on/off);
@@ -690,7 +688,6 @@ copy) and asks before removing them.
   - It's hidden from screenshots, so the model never sees or clicks it.
   - The desktop tool treats it as dcode-ai's own window.
 - **Moving it:** drag it by its header; double-click the header to fold it.
-| `/dive setup` / `remove` | Optional: also add DeskDive over MCP. Not needed; the desktop tool is built in. |
 
 How it stays fast:
 

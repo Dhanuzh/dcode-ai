@@ -22,8 +22,8 @@ pub(crate) fn parse_approval_verdict(line: &str) -> Option<bool> {
         "/deny" | "/n" | "/no" => return Some(false),
         _ => {}
     }
-    let word = s.split_whitespace().next()?;
-    match word {
+    // The whole line: "yes but slower" is a message, not a yes.
+    match s {
         "y" | "yes" | "ok" | "okay" | "approve" | "approved" | "allow" | "1" | "true" => Some(true),
         "n" | "no" | "deny" | "denied" | "reject" | "rejected" | "decline" | "declined" | "0"
         | "false" => Some(false),

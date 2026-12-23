@@ -57,6 +57,7 @@ use crate::tui::keymap::translate_key;
 use crate::tui::render::pickers::*;
 use crate::tui::transcript_overlay::run_transcript_overlay;
 
+pub mod approval_guard;
 mod chrome;
 mod dashboard;
 mod frame;
@@ -1511,6 +1512,15 @@ pub fn run_blocking(
         } else {
             Duration::from_millis(80)
         };
+
+        // An answer key that no other key followed is an answer.
+        if pending_events.is_empty()
+            && !poll(Duration::ZERO)?
+            && let Ok(mut g) = state.lock()
+            && let Some(key) = approval_guard::due(&mut g)
+        {
+            pending_events.push_back(Event::Key(key));
+        }
 
         if !pending_events.is_empty() || poll(poll_timeout)? {
             input_since_draw = true;

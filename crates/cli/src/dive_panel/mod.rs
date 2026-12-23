@@ -158,6 +158,12 @@ pub fn heard(text: &str) {
     send(json!({"t": "you", "text": text}));
 }
 
+/// How loud the user is speaking (0 when they stop): the panel shows that
+/// it hears them.
+pub fn level(v: f32) {
+    send(json!({"t": "level", "v": v}));
+}
+
 /// Closes the panel.
 pub fn close() {
     send(json!({"t": "close"}));
@@ -254,15 +260,76 @@ fn step_text(tool: &str, input: &Value) -> (String, String) {
     ("tool".to_string(), text)
 }
 
-/// The first sentence of a desktop or browser result ("Clicked [9] menu
-/// item "View"").
+/// What a finished desktop or browser step says: its first sentence without
+/// element numbers and positions ("Clicked “View”"), or a short line for
+/// screenshots and batches.
 fn result_text(output: &str) -> String {
     let line = output.lines().next().unwrap_or("");
+    if line.starts_with("Saved a screenshot") || line.starts_with("Front window: ") {
+        let app = output
+            .lines()
+            .find_map(|l| l.strip_prefix("Front window: "))
+            .and_then(quoted);
+        return match app {
+            Some(a) => format!("Looked at {}", short(a, 60)),
+            None => "Looked at the screen".into(),
+        };
+    }
+    if line.starts_with("1. ") {
+        let n = output
+            .lines()
+            .filter(|l| {
+                l.split_once(". ")
+                    .is_some_and(|(d, _)| d.parse::<u32>().is_ok())
+            })
+            .count();
+        return format!("Did {n} step{}", if n == 1 { "" } else { "s" });
+    }
+    if let Some((verb, rest)) = line.split_once(" [")
+        && !verb.contains(' ')
+        && let Some(name) = quoted(rest)
+    {
+        return format!("{verb} “{}”", short(name, 60));
+    }
     let end = line
         .find(". Front window")
         .or_else(|| line.find(". The screen"))
         .unwrap_or(line.len());
     short(&line[..end], 90)
+}
+
+/// The first "quoted" part.
+fn quoted(s: &str) -> Option<&str> {
+    let (_, rest) = s.split_once('"')?;
+    let (name, _) = rest.split_once('"')?;
+    (!name.trim().is_empty()).then_some(name)
+}
+
+/// What the user said or typed while the agent works, until it reads it.
+static STEERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The step a permission prompt is about.
+static LAST_STEP: Mutex<String> = Mutex::new(String::new());
+
+/// The user changed the task while it runs (typed in the terminal or the
+/// panel, or said).
+pub fn steered(text: &str) {
+    if !is_open() {
+        return;
+    }
+    if let Ok(mut s) = STEERS.lock() {
+        s.push(text.to_string());
+    }
+    send(json!({"t": "steer", "text": text}));
+}
+
+/// Whether a user message is a change that is already on the panel, rather
+/// than a new task.
+fn was_steered(content: &str) -> bool {
+    STEERS.lock().is_ok_and(|mut s| {
+        let hit = s.iter().any(|t| content.contains(t.as_str()));
+        s.clear();
+        hit
+    })
 }
 
 /// Feeds the panel from the agent's events (called by the TUI for each).
@@ -271,6 +338,8 @@ pub fn on_event(e: &AgentEvent) {
         return;
     }
     match e {
+        AgentEvent::MessageReceived { role, content } if role == "user" && was_steered(content) => {
+        }
         AgentEvent::MessageReceived { role, content } if role == "user" => {
             send(json!({"t": "task", "text": task_text(content)}));
             state("thinking", "Thinking");
@@ -301,20 +370,22 @@ pub fn on_event(e: &AgentEvent) {
             let (icon, text) = step_text(tool, input);
             send(json!({"t": "step", "id": call_id, "icon": icon, "text": text}));
             state("acting", &text);
+            if let Ok(mut l) = LAST_STEP.lock() {
+                *l = text;
+            }
         }
         AgentEvent::ToolCallCompleted { call_id, output } => {
             let text = if output.success {
                 result_text(&output.output)
             } else {
-                short(output.error.as_deref().unwrap_or(&output.output), 90)
+                result_text(output.error.as_deref().unwrap_or(&output.output))
             };
             send(json!({"t": "done", "id": call_id, "ok": output.success, "text": text}));
         }
         AgentEvent::ApprovalRequested { description, .. } => {
-            state(
-                "approval",
-                &format!("Needs your OK in the terminal: {}", short(description, 120)),
-            );
+            let step = LAST_STEP.lock().map(|l| l.clone()).unwrap_or_default();
+            let what = if step.is_empty() { description } else { &step };
+            state("approval", &short(what, 120));
         }
         AgentEvent::ApprovalResolved { .. } => state("acting", "Working"),
         AgentEvent::Error { message } => state("error", &short(message, 160)),
@@ -488,9 +559,7 @@ pub fn submit_or_steer(st: &Arc<Mutex<TuiSessionState>>, tx: &UnboundedSender<Tu
             false
         }
     });
-    if steered {
-        send(json!({"t": "steer", "text": text}));
-    } else {
+    if !steered {
         let _ = tx.send(TuiCmd::Submit(text.to_string()));
     }
 }
@@ -529,7 +598,21 @@ mod tests {
         assert_eq!(t, "Opening notepad");
         assert_eq!(
             result_text("Clicked [9] menu item \"View\". Front window: \"x\". The screen changed."),
-            "Clicked [9] menu item \"View\""
+            "Clicked “View”"
+        );
+        assert_eq!(
+            result_text(
+                "Saved a screenshot to a.jpg\nFront window: \"Calculator\" (App)\nPicture: 1"
+            ),
+            "Looked at Calculator"
+        );
+        assert_eq!(
+            result_text("1. Clicked [1] button \"One\".\n2. Clicked [2] button \"Two\"."),
+            "Did 2 steps"
+        );
+        assert_eq!(
+            result_text("Typed 17 characters. Front window: x"),
+            "Typed 17 characters"
         );
     }
 }

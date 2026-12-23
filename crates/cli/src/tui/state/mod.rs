@@ -147,6 +147,7 @@ impl TuiSessionState {
             command_palette_query: String::new(),
             active_approval: None,
             draft_before_prompt: None,
+            approval_guard: Default::default(),
             last_approval_pattern: None,
             approval_option_index: 0,
             approval_hunk_selection: Vec::new(),
@@ -536,15 +537,31 @@ impl TuiSessionState {
             (true, false) => {
                 let draft = self.take_input_text();
                 self.draft_before_prompt = Some(draft);
+                self.approval_guard.reset();
             }
             (false, true) => {
+                self.keep_typed_as_draft();
                 let draft = self.draft_before_prompt.take().unwrap_or_default();
-                if !draft.is_empty() && self.composer.text().trim().is_empty() {
+                if !draft.is_empty() {
                     self.set_input_text(draft);
                 }
             }
             _ => {}
         }
+    }
+
+    /// Text typed while a permission prompt was open joins the message it
+    /// interrupted, which comes back once the prompt is gone.
+    pub fn keep_typed_as_draft(&mut self) {
+        let typed = self.take_input_text();
+        if typed.trim().is_empty() {
+            return;
+        }
+        let draft = self.draft_before_prompt.get_or_insert_default();
+        if !draft.is_empty() && !self.approval_guard.continues && !draft.ends_with(' ') {
+            draft.push(' ');
+        }
+        draft.push_str(&typed);
     }
 
     pub fn clear_input(&mut self) {
@@ -1198,6 +1215,7 @@ impl TuiSessionState {
     pub fn steer(&mut self, line: String) -> bool {
         match self.steer_inbox.as_ref().map(|inbox| inbox.lock()) {
             Some(Ok(mut inbox)) => {
+                crate::dive_panel::steered(&line);
                 inbox.push(line);
                 true
             }

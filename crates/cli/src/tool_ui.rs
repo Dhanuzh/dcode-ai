@@ -68,6 +68,18 @@ pub fn preview_from_value(tool: &str, value: &Value) -> String {
     }
 
     let value = parse_embedded_json(value);
+    // "launch notepad", not just "launch": what a permission prompt is about.
+    if tool == "desktop"
+        && let Some(action) = value["action"].as_str()
+    {
+        let what = ["app", "text", "key", "window", "direction"]
+            .iter()
+            .find_map(|k| value[*k].as_str())
+            .map(str::to_string)
+            .or_else(|| value["ref"].as_u64().map(|r| format!("[{r}]")))
+            .unwrap_or_default();
+        return format!("{action} {what}").trim().to_string();
+    }
     if let Some(obj) = value.as_object() {
         for key in preview_keys(tool) {
             if let Some(text) = obj.get(*key).and_then(value_to_preview) {
@@ -326,6 +338,20 @@ fn plural(n: usize) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_prompt_says_what_it_acts_on() {
+        let p = |v| preview_from_value("desktop", &v);
+        assert_eq!(
+            p(serde_json::json!({"action": "launch", "app": "notepad"})),
+            "launch notepad"
+        );
+        assert_eq!(
+            p(serde_json::json!({"action": "click", "ref": 7})),
+            "click [7]"
+        );
+        assert_eq!(p(serde_json::json!({"action": "look"})), "look");
+    }
 
     #[test]
     fn metadata_handles_mcp_tools() {
