@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.3.18 — 2026-12-23
+
+### Fixed
+- **Typing while it works can't approve anything by accident.** A permission prompt that opened while you were typing took the next letters as its answer: the `a` in "change…" meant "always allow".
+  - An answer key now counts only when no other key follows it for a third of a second. Anything longer is a message.
+  - Enter sends that message to the agent, and the prompt stays open for your answer.
+  - "yes but slower" is a message too; only a plain "yes" is a yes.
+- **Desktop actions notice small changes.** One new digit in a calculator was read as "nothing changed", and three of those stopped the run. The screen comparison is now fine enough to see it, and still ignores a blinking caret.
+- **The Dive panel no longer takes the focus when you click it.** On Windows it also stays out of Alt+Tab. Its bottom row is no longer cut off.
+- **`/dive voice` hears you properly.**
+  - The microphone stays open the whole time. It used to close between phrases, which clipped first words and lost what you said while it was still working out the last phrase.
+  - Eight seconds of silence no longer ends voice.
+  - It uses a better speech model: `small.en` when you have it (`/talk model small.en`, about 3 seconds a phrase), otherwise `base.en` (about 1 second). `[ui] stt_model` still decides when set.
+  - Quiet microphones are heard, and every recording is evened out in volume first.
+  - Background noise is no longer turned into made-up words.
+  - The panel shows "Hearing you…" and a ring that follows your voice.
+- `/talk model tiny`, `base` and `small` are kept after a restart; they were dropped when the config was read.
+- **The Dive panel's fold and close buttons work.** Pressing them started a window drag instead.
+- Windows 11 no longer draws a thin box around the Dive panel.
+- A change you type or say mid-task shows as a change in the panel instead of replacing the task.
+
+### Changed
+- **New Dive panel:** a small card that is only as tall as what it shows, instead of a full-height column.
+  - The header shows the current step, the task and the time. Below it are the last three steps, with earlier ones one click away.
+  - It uses the system's own font, and sits below the title bar so a maximized window's close button stays free.
+  - It redraws only when something moves.
+- **Faster speech recognition:** short phrases are read in a 10-second window instead of 30, and larger models are made 8-bit after the download (`small.en`: 970 MB to 260 MB).
+- A desktop permission prompt says what it's about: "launch notepad", not "launch".
+- Steps read plainly: "Clicked “Seven”" and "Looked at Calculator" instead of element numbers, positions and file names.
+- The transcript shows `/dive <task>` instead of the whole page of instructions behind it.
+
 ## 1.3.17 — 2026-12-22
 
 ### Added
