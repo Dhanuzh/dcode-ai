@@ -582,6 +582,9 @@ pub struct TuiSessionState {
     pub draft_before_prompt: Option<String>,
     /// Tells an answer to a permission prompt from a message being typed.
     pub approval_guard: crate::tui::app::approval_guard::ApprovalGuard,
+    /// A permission prompt answered with the Dive panel's buttons (its call
+    /// id and the answer), until the event loop passes it on.
+    pub panel_answer: Option<(String, crate::dive_panel::Choice)>,
     /// Allow-pattern of the most recent approval request (persists after the
     /// request resolves) so `/approve` can re-allow it for the session.
     pub last_approval_pattern: Option<String>,

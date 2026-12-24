@@ -54,6 +54,11 @@ libc = "0.2"
 # The `desktop` tool: screen capture, input and accessibility per OS.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = [
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Dwm",

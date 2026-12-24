@@ -77,7 +77,7 @@ eframe = { version = "0.38", optional = true, default-features = false, features
 raw-window-handle = { version = "0.6", optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi", "Win32_UI_WindowsAndMessaging"] }
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 
 [target.'cfg(not(windows))'.dependencies]
@@ -92,7 +92,7 @@ speech = ["dep:candle-core", "dep:candle-nn", "dep:candle-transformers"]
 # Direct peer-to-peer invites over iroh (`/invite`, QUIC with hole-punching).
 # Off for a lean build: invites still work on the LAN, Tailscale and the relay.
 p2p = ["dep:iroh"]
-# The Dive panel: a native window on the right of the screen (egui).
+# The Dive panel: a small native window on the desktop (egui).
 dive-panel = ["dep:eframe", "dep:raw-window-handle"]
 
 [dev-dependencies]

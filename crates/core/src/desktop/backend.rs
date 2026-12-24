@@ -150,6 +150,11 @@ pub trait Backend: Send + Sync {
     fn focus(&self, id: &str) -> Result<(), String>;
     /// The controls of `win`, in input coordinates.
     fn elements(&self, win: &Window) -> Vec<Element>;
+    /// Lines of text in a picture and where they are in it (empty where this
+    /// OS has no text recognition we can use).
+    fn read_text(&self, _img: &RgbaImage) -> Vec<(String, Rect)> {
+        Vec::new()
+    }
     fn move_to(&self, x: i32, y: i32) -> Result<(), String>;
     fn button(&self, b: Button, down: bool) -> Result<(), String>;
     fn click(&self, x: i32, y: i32, b: Button, count: u8) -> Result<(), String> {
@@ -172,6 +177,9 @@ pub trait Backend: Send + Sync {
     fn text(&self, s: &str) -> Result<(), String>;
     /// The top-level window under a point.
     fn window_at(&self, x: i32, y: i32) -> Option<String>;
+    /// Moves the Dive panel off these points if it covers one, so the
+    /// action reaches what is under it.
+    fn make_way(&self, _points: &[(i32, i32)]) {}
     /// Whether window id `id` belongs to the home window `home`.
     fn is_home(&self, id: &str, home: &str) -> bool {
         id == home

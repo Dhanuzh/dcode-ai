@@ -21,6 +21,8 @@
 mod backend;
 pub mod bridge;
 mod marks;
+mod replay;
+pub mod tasks;
 
 pub use backend::{Backend, Button, Capture, Element, Rect, Window};
 
@@ -120,6 +122,10 @@ pub struct Reply {
     /// The window in front after the call.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window: Option<WinBrief>,
+    /// The actions that worked, as steps that can be found again later
+    /// (see [`tasks`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub steps: Vec<Value>,
 }
 
 impl Reply {
@@ -159,6 +165,8 @@ struct State {
     turn: u64,
     escapes_seen: u64,
     unchanged: u8,
+    /// What worked during this call, for [`Reply::steps`].
+    steps: Vec<Value>,
 }
 
 fn state() -> &'static Mutex<State> {
@@ -190,13 +198,36 @@ pub fn handle(input: &Value, turn: u64) -> Reply {
             b.set_home(&h.id);
         }
     }
+    st.steps.clear();
     let mut reply = run(b, &mut st, input);
+    let action = input["action"].as_str().unwrap_or("");
+    if reply.ok && acts(action) {
+        see_new_window(b, &mut st, &mut reply);
+    }
+    reply.steps = std::mem::take(&mut st.steps);
     reply.window = b.foreground().map(|w| WinBrief {
         terminal: w.is_terminal(),
         title: w.title,
         app: w.app,
     });
     reply
+}
+
+/// After an action that brought another window to the front: shows it right
+/// away. The model would ask for exactly that next, and each time it's asked
+/// costs seconds.
+fn see_new_window(b: &dyn Backend, st: &mut State, reply: &mut Reply) {
+    let Some(front) = b.foreground() else { return };
+    let seen = st.look.as_ref().and_then(|l| l.window.as_ref());
+    if seen == Some(&front.id) || is_locked(&front) || home_in_front(b, st) {
+        return;
+    }
+    let new = look(b, st, true);
+    if new.ok {
+        reply.text = format!("{}\nThis is the window now:\n{}", reply.text, new.text);
+        reply.image = new.image;
+        reply.elements = new.elements;
+    }
 }
 
 /// Actions that change something on the desktop.
@@ -219,7 +250,10 @@ pub fn acts(action: &str) -> bool {
 }
 
 pub fn is_read_only_action(action: &str) -> bool {
-    matches!(action, "look" | "windows" | "status" | "point" | "wait")
+    matches!(
+        action,
+        "look" | "windows" | "status" | "point" | "wait" | "tasks"
+    )
 }
 
 /// dcode-ai's own window: the one in front at the first call if it's a
@@ -249,6 +283,7 @@ fn run(b: &dyn Backend, st: &mut State, input: &Value) -> Reply {
     }
     match action {
         "look" | "screenshot" => look(b, st, input["force"].as_bool().unwrap_or(false)),
+        "replay_step" => replay::step(b, st, &input["step"]),
         "windows" => list_windows(b),
         "status" => status(b, st),
         "wait" => {
@@ -285,10 +320,40 @@ fn guard(b: &dyn Backend, st: &State) -> Result<(), String> {
 }
 
 fn on_home(b: &dyn Backend, st: &State, x: i32, y: i32) -> bool {
-    match (&st.home, b.window_at(x, y)) {
-        (Some(h), Some(id)) => b.is_home(&id, &h.id),
-        _ => false,
+    let Some(id) = b.window_at(x, y) else {
+        return false;
+    };
+    // The Dive panel has the buttons that approve the agent's own actions.
+    // (On Windows `is_home` knows it.)
+    let panel = !cfg!(windows)
+        && b.windows()
+            .is_ok_and(|all| all.iter().any(|w| w.id == id && w.title == PANEL_TITLE));
+    panel || st.home.as_ref().is_some_and(|h| b.is_home(&id, &h.id))
+}
+
+/// The nearest place for `panel` inside `area` that covers none of `points`.
+#[cfg(any(windows, test))]
+fn aside(panel: Rect, area: Rect, points: &[(i32, i32)]) -> Option<(i32, i32)> {
+    const PAD: i32 = 16;
+    let mut xs = vec![panel.x];
+    let mut ys = vec![panel.y];
+    for &(x, y) in points {
+        xs.extend([x + PAD, x - PAD - panel.w]);
+        ys.extend([y + PAD, y - PAD - panel.h]);
     }
+    let fits = |x: i32, y: i32| {
+        x >= area.x
+            && y >= area.y
+            && x + panel.w <= area.x + area.w
+            && y + panel.h <= area.y + area.h
+            && !points
+                .iter()
+                .any(|&(px, py)| Rect { x, y, ..panel }.contains(px, py))
+    };
+    xs.iter()
+        .flat_map(|&x| ys.iter().map(move |&y| (x, y)))
+        .filter(|&(x, y)| fits(x, y))
+        .min_by_key(|&(x, y)| i64::from(x - panel.x).pow(2) + i64::from(y - panel.y).pow(2))
 }
 
 fn home_in_front(b: &dyn Backend, st: &State) -> bool {
@@ -299,8 +364,7 @@ fn home_in_front(b: &dyn Backend, st: &State) -> bool {
     }
 }
 
-const HOME_POINT: &str =
-    "That point is on dcode-ai's own terminal window; the desktop tool doesn't act on it.";
+const HOME_POINT: &str = "That point is on dcode-ai's own window (its terminal or the Dive panel); the desktop tool doesn't act on it.";
 const HOME_FRONT: &str = "dcode-ai's own terminal is the window in front, so keys would go to it. Bring the target window forward first (focus {window}, or click into it).";
 
 /// A point from `ref` or `x`/`y` (picture pixels), in input coordinates,
@@ -366,10 +430,15 @@ fn act(b: &dyn Backend, st: &mut State, v: &Value) -> Reply {
         return Reply::err(e);
     }
     let action = v["action"].as_str().unwrap_or("");
+    let mut step = replay::write_down(b, st, v);
     let done = match do_one(b, st, v, action) {
         Ok(t) => t,
         Err(e) => return Reply::err(e),
     };
+    if let Some(mut s) = step.take() {
+        replay::note_focused(b, &mut s);
+        st.steps.push(s);
+    }
     let changed = settle(b, st, action);
     let front = b
         .foreground()
@@ -419,6 +488,7 @@ fn do_one(b: &dyn Backend, st: &mut State, v: &Value, action: &str) -> Result<St
     match action {
         "click" | "double_click" | "right_click" | "move" => {
             let ((x, y), what) = target(st, v, b)?;
+            b.make_way(&[(x, y)]);
             if on_home(b, st, x, y) {
                 return Err(HOME_POINT.into());
             }
@@ -446,6 +516,7 @@ fn do_one(b: &dyn Backend, st: &mut State, v: &Value, action: &str) -> Result<St
         "drag" => {
             let from = target(st, &v["from"], b)?.0;
             let to = target(st, &v["to"], b)?.0;
+            b.make_way(&[from, to]);
             if on_home(b, st, from.0, from.1) || on_home(b, st, to.0, to.1) {
                 return Err(HOME_POINT.into());
             }
@@ -474,6 +545,7 @@ fn do_one(b: &dyn Backend, st: &mut State, v: &Value, action: &str) -> Result<St
                     .map(|l| l.area.center())
                     .ok_or("no screenshot yet: call look first")?
             };
+            b.make_way(&[(x, y)]);
             if on_home(b, st, x, y) {
                 return Err(HOME_POINT.into());
             }
@@ -490,6 +562,7 @@ fn do_one(b: &dyn Backend, st: &mut State, v: &Value, action: &str) -> Result<St
             let mut what = String::new();
             if v.get("ref").is_some() || v.get("x").is_some() {
                 let ((x, y), w) = target(st, v, b)?;
+                b.make_way(&[(x, y)]);
                 if on_home(b, st, x, y) {
                     return Err(HOME_POINT.into());
                 }
@@ -650,7 +723,7 @@ fn batch(b: &dyn Backend, st: &mut State, v: &Value) -> Reply {
             });
             if now != start && uses_refs {
                 lines.push(format!(
-                    "The front window changed; steps {}–{} were not run (look again for the new numbers).",
+                    "The front window changed; steps {}–{} were not run (their numbers were for the old window).",
                     i + 1,
                     steps.len()
                 ));
@@ -744,6 +817,45 @@ fn settle(b: &dyn Backend, st: &mut State, action: &str) -> Option<bool> {
     }
 }
 
+/// Whether an app tells next to nothing about its controls: below its title
+/// bar, under three have a name.
+fn shares_little(elements: &[Element], win: &Rect) -> bool {
+    const BAR: i32 = 60;
+    elements
+        .iter()
+        .filter(|e| !e.name.trim().is_empty() && e.rect.y > win.y + BAR)
+        .count()
+        < 3
+}
+
+/// The text in a window, read from the picture, as elements to click on.
+fn read_picture(b: &dyn Backend, img: &RgbaImage, area: &Rect, win: &Rect) -> Vec<Element> {
+    let (x, y) = ((win.x - area.x).max(0), (win.y - area.y).max(0));
+    let w = (win.x + win.w - area.x).min(area.w) - x;
+    let h = (win.y + win.h - area.y).min(area.h) - y;
+    // Only where a picture pixel is an input unit (not on scaled macOS).
+    if w < 20 || h < 20 || img.width() as i32 != area.w {
+        return Vec::new();
+    }
+    let part = image::imageops::crop_imm(img, x as u32, y as u32, w as u32, h as u32).to_image();
+    b.read_text(&part)
+        .into_iter()
+        // A lone letter is an icon (the title bar's "x"); a digit is a key.
+        .filter(|(t, _)| t.chars().count() > 1 || t.chars().all(|c| c.is_ascii_digit()))
+        .map(|(name, r)| Element {
+            role: "text".into(),
+            name,
+            rect: Rect {
+                x: r.x + x + area.x,
+                y: r.y + y + area.y,
+                ..r
+            },
+            enabled: true,
+            ..Element::default()
+        })
+        .collect()
+}
+
 fn look(b: &dyn Backend, st: &mut State, force: bool) -> Reply {
     let front = b.foreground();
     let cap = match b.capture(front.as_ref()) {
@@ -753,7 +865,7 @@ fn look(b: &dyn Backend, st: &mut State, force: bool) -> Reply {
     let sig = signature(&cap.image);
     let (pw, ph) = fit(cap.image.width(), cap.image.height());
     let mut pic = if (pw, ph) == cap.image.dimensions() {
-        cap.image
+        cap.image.clone()
     } else {
         image::imageops::resize(&cap.image, pw, ph, image::imageops::FilterType::Triangle)
     };
@@ -787,6 +899,22 @@ fn look(b: &dyn Backend, st: &mut State, force: bool) -> Reply {
         .into_iter()
         .filter(|e| e.rect.w > 1 && e.rect.h > 1 && e.rect.intersects(&cap.area))
         .collect();
+    if let Some(r) = front.as_ref().and_then(|w| w.rect)
+        && shares_little(&elements, &r)
+    {
+        let words = read_picture(b, &cap.image, &cap.area, &r);
+        elements.extend(
+            words
+                .into_iter()
+                .filter(|w| {
+                    let (x, y) = w.rect.center();
+                    !elements
+                        .iter()
+                        .any(|e| e.name == w.name && e.rect.contains(x, y))
+                })
+                .collect::<Vec<_>>(),
+        );
+    }
     elements.sort_by_key(|e| (e.rect.y / 8, e.rect.x));
     elements.truncate(MAX_ELEMENTS);
     let to_pic = |r: &Rect| Rect {
@@ -842,7 +970,7 @@ fn look(b: &dyn Backend, st: &mut State, force: bool) -> Reply {
         ),
         image: Some(base64::engine::general_purpose::STANDARD.encode(jpeg)),
         elements: Some(briefs),
-        window: None,
+        ..Reply::default()
     }
 }
 
@@ -904,6 +1032,14 @@ fn point(b: &dyn Backend, st: &mut State, v: &Value) -> Reply {
             Err(e) => return Reply::err(e),
         },
     };
+    let (r, d) = (rect.x + rect.w - 1, rect.y + rect.h - 1);
+    b.make_way(&[
+        rect.center(),
+        (rect.x, rect.y),
+        (r, rect.y),
+        (rect.x, d),
+        (r, d),
+    ]);
     match b.highlight(Some(rect), note) {
         Ok(true) => Reply::ok(format!(
             "Highlighted it for the user{}.",
@@ -986,6 +1122,10 @@ pub async fn call(input: &Value) -> Reply {
             .await
             .unwrap_or_else(|e| Reply::err(format!("desktop call failed: {e}")))
     };
+    // What a saved task does isn't a new task.
+    if input["action"] != "replay_step" {
+        tasks::record(turn, reply.steps.clone());
+    }
     if let Ok(mut s) = seen().lock() {
         if let Some(e) = &reply.elements {
             s.elements = e.clone();
@@ -995,6 +1135,11 @@ pub async fn call(input: &Value) -> Reply {
         }
     }
     reply
+}
+
+/// The name of what a call aims at ("button \"Send\""), from the last look.
+pub fn aimed_at(v: &Value) -> Option<String> {
+    aimed(v, &*seen().lock().ok()?).map(|e| e.label)
 }
 
 /// The element a call aims at, from the last look.
@@ -1032,6 +1177,7 @@ fn risk_with(v: &Value, s: &Seen) -> Risk {
                     .fold(Risk::None, Risk::max)
             })
             .unwrap_or(Risk::None),
+        "run_task" => tasks::risk(v["name"].as_str().unwrap_or("")),
         "launch" => Risk::Ask(format!(
             "it starts a program: {}",
             v["app"].as_str().unwrap_or("")
@@ -1119,7 +1265,7 @@ impl ToolExecutor for DesktopTool {
             description: "See and control the whole desktop: any app's windows, not just the browser \
                 (for web pages prefer the `browser` tool). look: a screenshot of the screen the front \
                 window is on, with its controls numbered in pink, plus their list (says when nothing \
-                changed, at no cost). Then act by number (`ref`) or by `x`, `y` in picture pixels: \
+                changed, at no cost). An action that opens another window shows it right away, so don't look again after it. Then act by number (`ref`) or by `x`, `y` in picture pixels: \
                 click, double_click, right_click, move, drag {from, to}, type {text, ref?, submit?} \
                 (types into the focused control, or clicks `ref` first; pass `window` to make sure the keys go where you mean), press {key} (\"enter\", \
                 \"ctrl+s\", \"alt+tab\"; on macOS \"cmd+s\"), scroll {direction: up|down, amount?, ref?}. \
@@ -1127,7 +1273,9 @@ impl ToolExecutor for DesktopTool {
                 title); launch {app} starts a program by name (notepad, calc, \"Microsoft Excel\"…). \
                 do {steps}: several actions in one call (stops at the first failure). wait {ms}. \
                 point {ref | x, y, note}: highlight a control for the user (guide mode; no ref clears). \
-                status: what this desktop supports. Each action says whether the screen changed. \
+                tasks lists the tasks the user saved, and run_task {name} does one again by itself, step \
+                by step, much faster than you can: use it when the user asks for a task that is saved; \
+                if a step fails, finish the rest yourself. status: what this desktop supports. Each action says whether the screen changed. \
                 It pauses when the user uses the mouse or keyboard, stops when they press Esc twice, \
                 and never acts on dcode-ai's own terminal window. Never type passwords: ask the user."
                 .into(),
@@ -1136,7 +1284,7 @@ impl ToolExecutor for DesktopTool {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["look", "click", "double_click", "right_click", "move", "drag", "type", "press", "scroll", "windows", "focus", "launch", "wait", "point", "do", "status"]
+                        "enum": ["look", "click", "double_click", "right_click", "move", "drag", "type", "press", "scroll", "windows", "focus", "launch", "wait", "point", "do", "tasks", "run_task", "status"]
                     },
                     "ref": {"type": "integer", "description": "Element number from the last look"},
                     "x": {"type": "number", "description": "Picture pixels from the left of the last look"},
@@ -1155,6 +1303,7 @@ impl ToolExecutor for DesktopTool {
                     "ms": {"type": "integer", "description": "wait: milliseconds (up to 5000)"},
                     "note": {"type": "string", "description": "point: a short note for the user"},
                     "steps": {"type": "array", "items": {"type": "object"}, "description": "do: actions in order, each like {\"action\":\"click\",\"ref\":4}"},
+                    "name": {"type": "string", "description": "run_task: the saved task's name"},
                     "force": {"type": "boolean", "description": "look: send a picture even if nothing changed"}
                 },
                 "required": ["action"]
@@ -1170,10 +1319,22 @@ impl ToolExecutor for DesktopTool {
             output: String::new(),
             error: Some(e),
         };
-        if crate::dive::mode() == crate::dive::Mode::Guide && acts(action) {
+        if crate::dive::mode() == crate::dive::Mode::Guide && (acts(action) || action == "run_task")
+        {
             return fail("dive guide mode: you can't click or type — `point` at the control and tell the user what to do".into());
         }
-        let reply = self::call(&call.input).await;
+        let reply = match action {
+            "tasks" => {
+                let all = tasks::list();
+                Reply::ok(if all.is_empty() {
+                    "No saved tasks (the user saves one with /dive tasks save <name>).".to_string()
+                } else {
+                    format!("Saved tasks: {}", all.join(", "))
+                })
+            }
+            "run_task" => tasks::run(call.input["name"].as_str().unwrap_or("")).await,
+            _ => self::call(&call.input).await,
+        };
         let mut text = reply.text;
         if let Some(img) = &reply.image {
             match save_picture(&self.workspace_root, img) {
@@ -1252,6 +1413,44 @@ mod tests {
                 terminal,
             }),
         }
+    }
+
+    #[test]
+    fn the_panel_steps_aside_the_short_way_and_stays_on_screen() {
+        let area = Rect {
+            x: 0,
+            y: 0,
+            w: 1920,
+            h: 1040,
+        };
+        let panel = Rect {
+            x: 786,
+            y: 410,
+            w: 348,
+            h: 250,
+        };
+        // Near its bottom edge: up is the shortest.
+        let (x, y) = aside(panel, area, &[(960, 640)]).unwrap();
+        assert_eq!((x, y), (786, 640 - 16 - 250));
+        // In a corner it never leaves the screen.
+        let corner = Rect {
+            x: 1572,
+            y: 790,
+            ..panel
+        };
+        let p = (1900, 1030);
+        let (x, y) = aside(corner, area, &[p]).unwrap();
+        assert!(!Rect { x, y, ..corner }.contains(p.0, p.1));
+        assert!(x >= 0 && y >= 0 && x + 348 <= 1920 && y + 250 <= 1040);
+        // Both ends of a drag.
+        let ends = [(800, 420), (1100, 640)];
+        let (x, y) = aside(panel, area, &ends).unwrap();
+        assert!(
+            ends.iter()
+                .all(|e| !Rect { x, y, ..panel }.contains(e.0, e.1))
+        );
+        // No room at all.
+        assert_eq!(aside(panel, panel, &[(960, 535)]), None);
     }
 
     #[test]

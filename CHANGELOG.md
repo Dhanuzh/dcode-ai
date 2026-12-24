@@ -1,5 +1,42 @@
 # Changelog
 
+## 1.3.19 — 2026-12-24
+
+### Added
+- **Answer permission prompts in the Dive panel** with **Accept**, **Always allow** and **Reject**, instead of going back to the terminal.
+  - It shows all of what the agent wants to do: the whole command, the text it would type, or the button it would click.
+  - It says what "Always allow" would cover. As in the terminal, that lasts for the session.
+  - A click answers only the prompt you see, and the buttons wake up after half a second, so a stray click can't approve anything.
+  - Answering in the terminal still works. The agent can't press these buttons itself.
+- **A key for the Dive panel (Windows and WSL):** Ctrl+Alt+D brings it up from any app, ready to type. Press it again to talk.
+  - When a permission prompt is open, the key lets you answer it from the keyboard: Y, A or N. Until you press it, what you type goes to your app and never answers anything.
+  - It works from the first `/dive` of a session. `/dive hotkey always` turns it on from the start, `/dive hotkey off` turns it off, and `/dive hotkey win+shift+d` picks other keys.
+  - Closing the panel now hides it, so the key can bring it back.
+- **Saved desktop tasks:** do something once with `/dive`, then click **Save this task** in the panel or type `/dive tasks save <name>`. Run it again with a click, `/dive tasks run <name>`, or by asking for it.
+  - The steps run by themselves, without asking the model about each one. Buttons and fields are found by name, so windows can have moved.
+  - It asks you once first, and shows every step. When a step can't be found it stops, and the model finishes the rest.
+  - Passwords and card details are never saved; at that step it asks you to type them.
+- **Recent tasks in the Dive panel:** when it's idle, click one to do it again. `/dive tasks clear` forgets them.
+- **The desktop tool reads text from the picture (Windows)** in apps that don't share their buttons, so it can click on words instead of guessing a position. It uses the text recognition built into Windows, on your computer.
+
+### Changed
+- **"Always allow" is narrower.** Commands that delete, push, publish or need root now get only that exact command, not every later `rm` or `git push`. In the browser and on the desktop, it no longer covers clicks that send, delete or pay, or starting a program: those ask each time.
+- **Faster on the desktop:** when an action opens another window, the agent sees it right away instead of spending another model call to look.
+- **The Dive panel remembers where you dragged it.**
+- **The Dive panel opens in the middle of the screen, and you can drag it anywhere** by any empty part of the card, not only its header. On macOS and Linux it still opens at the top right.
+  - Dropped partly off the screen, or grown past its edge, it glides back in.
+  - Moving it no longer takes the focus on Windows.
+- **The Dive panel is animated:**
+  - It fades in and out, and grows, shrinks and folds smoothly.
+  - While the agent works, two lights run round its edge, arcs circle the orb and a light passes over the headline.
+  - New steps slide in, checks draw themselves, and colours blend from one state to the next.
+  - Bars in the orb move with your voice.
+  - At rest it holds still, so it costs next to nothing.
+
+### Fixed
+- When MCP servers finished loading late, the note about their tools was shown as part of your next message, and as the task in the Dive panel. It's for the model only.
+- **The Dive panel no longer blocks the agent.** On Windows, a click, drag, scroll or highlight under the panel was refused as "dcode-ai's own terminal window". The panel now glides out of the way first.
+
 ## 1.3.18 — 2026-12-23
 
 ### Fixed

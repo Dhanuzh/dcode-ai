@@ -1414,11 +1414,16 @@ impl Repl {
         Ok(true)
     }
 
-    /// Opens the Dive panel on the right of the screen (TUI only, unless
-    /// `/dive panel off`). It opens in the background; a failure is one line.
+    /// Opens the Dive panel (TUI only, unless `/dive panel off`), or shows it
+    /// again. It opens in the background; a failure is one line.
     fn open_dive_panel(&self, out: ReplOutput) {
+        self.start_dive_panel(out, false);
+    }
+
+    /// `hidden`: only its key works, until the user presses it.
+    fn start_dive_panel(&self, out: ReplOutput, hidden: bool) {
         use dcode_ai_cli::dive_panel;
-        if !dive_panel::enabled() || dive_panel::is_open() {
+        if !dive_panel::enabled() {
             return;
         }
         let (ReplOutput::Tui(st), Some(tx)) = (out, self.self_cmd_tx.clone()) else {
@@ -1426,7 +1431,7 @@ impl Repl {
         };
         let st = Arc::clone(st);
         tokio::spawn(async move {
-            if let Err(e) = dive_panel::open(Arc::clone(&st), tx).await
+            if let Err(e) = dive_panel::open(Arc::clone(&st), tx, hidden).await
                 && let Ok(mut g) = st.lock()
             {
                 g.push_block(DisplayBlock::System(format!("[dive] {e}")));
@@ -2096,6 +2101,12 @@ impl Repl {
             g.agents_registry = Some(self.runtime.background_agents());
             g.parent_session = self.runtime.snapshot().parent_session_id;
             g.steer_inbox = Some(steer_inbox.clone());
+        }
+        // `/dive hotkey always`: its key works from the start.
+        if (cfg!(windows) || dcode_ai_core::desktop::bridge::wanted())
+            && dcode_ai_cli::dive_panel::hotkey().is_some_and(|h| h.always)
+        {
+            self.start_dive_panel(ReplOutput::Tui(&tui_state), true);
         }
         if self.runtime.config().ui.warm_stt_model {
             let model = self

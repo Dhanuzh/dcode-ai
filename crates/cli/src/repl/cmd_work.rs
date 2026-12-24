@@ -912,7 +912,7 @@ impl Repl {
                     .unwrap_or((rest, ""));
                 match first {
                     "" => out.println(&format!(
-                        "[dive] {} — /dive <task> looks at the screen and acts · /dive guide <task> points, you click · /dive on|off for every prompt · /dive voice talks hands-free (also while it works) · /dive panel on|off · works in the browser and any desktop app (dcode-ai desktop status) · Esc stops it; on the desktop, Esc twice",
+                        "[dive] {} — /dive <task> looks at the screen and acts · /dive guide <task> points, you click · /dive on|off for every prompt · /dive voice talks hands-free (also while it works) · /dive panel on|off · /dive hotkey · /dive tasks (save one, run it again) · works in the browser and any desktop app (dcode-ai desktop status) · Esc stops it; on the desktop, Esc twice",
                         match dive::mode() {
                             Mode::Off => "off",
                             Mode::On => "on: every prompt dives",
@@ -949,12 +949,62 @@ impl Repl {
                     "panel" if tail != "off" => {
                         dcode_ai_cli::dive_panel::set_enabled(true);
                         self.open_dive_panel(out);
-                        out.println("[dive] panel on — it opens on the right of your screen with /dive (/dive panel off turns it off)");
+                        out.println("[dive] panel on — it opens with /dive (/dive panel off turns it off)");
                     }
                     "panel" => {
                         dcode_ai_cli::dive_panel::set_enabled(false);
                         dcode_ai_cli::dive_panel::close();
                         out.println("[dive] panel off — /dive shows its progress here only");
+                    }
+                    "hotkey" => out.println(&format!("[dive] {}", dcode_ai_cli::dive_panel::set_hotkey(tail))),
+                    "tasks" => {
+                        use dcode_ai_cli::dive_panel;
+                        use dcode_ai_core::desktop::tasks;
+                        let (what, name) = tail
+                            .split_once(char::is_whitespace)
+                            .map(|(a, b)| (a, b.trim()))
+                            .unwrap_or((tail, ""));
+                        let said = match what {
+                            "save" => tasks::save(name).map(|(name, n)| {
+                                dive_panel::saved(&name);
+                                format!("saved {n} steps as \"{name}\" — /dive tasks run {name} does them again, or just ask for it")
+                            }),
+                            "show" => tasks::load(name)
+                                .map(|s| format!("{}\n{}", tasks::slug(name), tasks::describe_all(&s))),
+                            "remove" => tasks::remove(name).map(|n| {
+                                dive_panel::send_tasks();
+                                format!("removed \"{n}\"")
+                            }),
+                            "clear" => {
+                                dive_panel::clear_recent();
+                                Ok("forgot the recent tasks (saved ones stay)".into())
+                            }
+                            "run" => match tasks::load(name) {
+                                Ok(_) => {
+                                    self.open_dive_panel(out);
+                                    let before = dive::mode();
+                                    dive::set_mode(Mode::Off);
+                                    let prompt = dive_panel::run_prompt(&tasks::slug(name));
+                                    let r = self.run_preset(dive::DIVE_PROMPT, &prompt, out).await;
+                                    dive::set_mode(before);
+                                    r?;
+                                    return Ok(true);
+                                }
+                                Err(e) => Err(e),
+                            },
+                            _ => {
+                                let all = tasks::list();
+                                Ok(if all.is_empty() {
+                                    "no saved tasks yet: do something on the desktop with /dive, then /dive tasks save <name>".into()
+                                } else {
+                                    format!("saved tasks: {} — /dive tasks run|show|remove <name>, save <name>, clear (forget recent ones)", all.join(", "))
+                                })
+                            }
+                        };
+                        match said {
+                            Ok(m) => out.println(&format!("[dive] {m}")),
+                            Err(e) => out.eprintln(&format!("[dive] {e}")),
+                        }
                     }
                     "guide" if tail.is_empty() => {
                         dive::set_mode(Mode::Guide);

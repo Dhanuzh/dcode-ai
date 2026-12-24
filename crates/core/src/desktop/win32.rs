@@ -491,6 +491,60 @@ fn uia_elements(h: HWND) -> windows::core::Result<Vec<Element>> {
     }
 }
 
+/// Text in a picture, line by line, with the recognizer built into Windows
+/// (in the languages the user has set up; nothing leaves the computer).
+fn ocr(img: &RgbaImage) -> windows::core::Result<Vec<(String, Rect)>> {
+    use windows::Graphics::Imaging::{BitmapPixelFormat, SoftwareBitmap};
+    use windows::Media::Ocr::OcrEngine;
+    use windows::Storage::Streams::DataWriter;
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let engine = OcrEngine::TryCreateFromUserProfileLanguages()?;
+    // Small interface text reads much better enlarged.
+    let most = OcrEngine::MaxImageDimension()?.max(1);
+    let k = (f64::from(most) / f64::from(img.width().max(img.height()))).min(2.0);
+    let (w, h) = (
+        (f64::from(img.width()) * k) as u32,
+        (f64::from(img.height()) * k) as u32,
+    );
+    let mut big = image::imageops::resize(img, w, h, image::imageops::FilterType::Triangle);
+    for px in big.pixels_mut() {
+        px.0.swap(0, 2);
+    }
+    let data = DataWriter::new()?;
+    data.WriteBytes(big.as_raw())?;
+    let bitmap = SoftwareBitmap::CreateCopyFromBuffer(
+        &data.DetachBuffer()?,
+        BitmapPixelFormat::Bgra8,
+        w as i32,
+        h as i32,
+    )?;
+    let mut out = Vec::new();
+    for line in engine.RecognizeAsync(&bitmap)?.join()?.Lines()? {
+        let (mut l, mut t, mut r, mut d) = (f32::MAX, f32::MAX, 0f32, 0f32);
+        for word in line.Words()? {
+            let b = word.BoundingRect()?;
+            l = l.min(b.X);
+            t = t.min(b.Y);
+            r = r.max(b.X + b.Width);
+            d = d.max(b.Y + b.Height);
+        }
+        let px = |v: f32| (f64::from(v) / k).round() as i32;
+        let text = line.Text()?.to_string();
+        if r > l && !text.trim().is_empty() {
+            let at = Rect {
+                x: px(l),
+                y: px(t),
+                w: px(r - l),
+                h: px(d - t),
+            };
+            out.push((text, at));
+        }
+    }
+    Ok(out)
+}
+
 impl Backend for Win32 {
     fn name(&self) -> &'static str {
         "Windows"
@@ -634,6 +688,16 @@ impl Backend for Win32 {
         rx.recv_timeout(Duration::from_secs(5)).unwrap_or_default()
     }
 
+    fn read_text(&self, img: &RgbaImage) -> Vec<(String, Rect)> {
+        // On a thread of its own, like the controls above.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let img = img.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(ocr(&img).unwrap_or_default());
+        });
+        rx.recv_timeout(Duration::from_secs(4)).unwrap_or_default()
+    }
+
     fn move_to(&self, x: i32, y: i32) -> Result<(), String> {
         unsafe {
             let vx = GetSystemMetrics(SM_XVIRTUALSCREEN);
@@ -726,6 +790,60 @@ impl Backend for Win32 {
             return None;
         }
         Some(id_of(unsafe { GetAncestor(h, GA_ROOT) }))
+    }
+
+    fn make_way(&self, points: &[(i32, i32)]) {
+        let covered = || points.iter().any(|&(x, y)| over_panel(POINT { x, y }));
+        find_panel();
+        if !covered() {
+            return;
+        }
+        let h = HWND(PANEL.load(Ordering::Relaxed) as *mut _);
+        let mut r = RECT::default();
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        let known = unsafe {
+            GetWindowRect(h, &mut r).is_ok()
+                && GetMonitorInfoW(MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST), &mut mi)
+                    .as_bool()
+        };
+        let rect = |r: RECT| Rect {
+            x: r.left,
+            y: r.top,
+            w: r.right - r.left,
+            h: r.bottom - r.top,
+        };
+        if !known {
+            return;
+        }
+        let Some((x, y)) = super::aside(rect(r), rect(mi.rcWork), points) else {
+            return;
+        };
+        // A short glide, so the user sees where it went.
+        for i in 1..=10 {
+            let k = 1.0 - (1.0 - i as f32 / 10.0).powi(3);
+            let at = |from: i32, to: i32| from + ((to - from) as f32 * k).round() as i32;
+            unsafe {
+                let _ = SetWindowPos(
+                    h,
+                    None,
+                    at(r.left, x),
+                    at(r.top, y),
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_ASYNCWINDOWPOS,
+                );
+            }
+            std::thread::sleep(Duration::from_millis(14));
+        }
+        for _ in 0..20 {
+            if !covered() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 
     fn is_home(&self, id: &str, home: &str) -> bool {

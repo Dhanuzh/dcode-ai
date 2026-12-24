@@ -148,6 +148,7 @@ impl TuiSessionState {
             active_approval: None,
             draft_before_prompt: None,
             approval_guard: Default::default(),
+            panel_answer: None,
             last_approval_pattern: None,
             approval_option_index: 0,
             approval_hunk_selection: Vec::new(),
@@ -1371,6 +1372,7 @@ impl TuiSessionState {
     }
 
     pub fn clear_active_approval_if_matches(&mut self, call_id: &str) {
+        crate::dive_panel::asked(call_id);
         let mut cleared = false;
         if self
             .active_approval
@@ -1476,7 +1478,7 @@ impl TuiSessionState {
                         self.suppress_next_user_block = false;
                     } else {
                         self.push_block(DisplayBlock::User(crate::tui::team::strip_todo_block(
-                            content,
+                            crate::dive_panel::without_notes(content),
                         )));
                     }
                     self.set_process("queued prompt", truncate(content, 96));
@@ -1683,6 +1685,7 @@ impl TuiSessionState {
                 };
                 self.last_approval_pattern = Some(req.allow_pattern());
                 self.active_approval = Some(req.clone());
+                crate::dive_panel::ask(&req);
                 self.approval_option_index = 0;
                 self.set_busy_state(BusyState::ApprovalPending);
                 if let Some(idx) = self.blocks.iter().rposition(

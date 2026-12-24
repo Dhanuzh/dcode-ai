@@ -205,7 +205,9 @@ A command fails in any terminal: press `Alt+F` and dcode-ai opens on it, finds o
 `/dive sign up on localhost:3000 and tell me what breaks` opens your app and uses it like a person: it reads the page, takes a screenshot with numbered marks when it needs to see, fills a whole form in one step, and tells you what happened. Type or talk while it works to steer it, and press Esc to stop it.
 - **Guide mode:** `/dive guide <task>` highlights what to click and you do the clicking.
 - **Every prompt:** `/dive on` makes every prompt a dive, and `/dive voice` runs it hands-free (speech is turned into text locally; `/talk model small.en` hears best).
-- **The Dive panel:** `/dive` opens a small native card at the top right of your screen. It shows a live status orb, the current step and the reply, and grows only as needed. Type or talk into it **while it works** to change what it's doing ("no, use Chrome"), or press Stop.
+- **Save a task, run it again:** after a desktop task, click **Save this task** (or `/dive tasks save morning-report`). Next time its steps run by themselves, without a model call for each one, after you approve the list once.
+- **The Dive panel:** `/dive` opens a small animated native card in the middle of your screen (top right on macOS and Linux). Answer permission prompts right there: **Accept**, **Always allow** or **Reject**. Drag it anywhere; on Windows it glides aside when the agent needs to click under it. It shows a live status orb, the current step and the reply, and grows only as needed. Type or talk into it **while it works** to change what it's doing ("no, use Chrome"), or press Stop.
+  - **Ctrl+Alt+D** brings it up from any app; press it again to talk (Windows and WSL; `/dive hotkey` changes it).
   - It's silent unless you turn on its speaker button.
   - It never takes the keyboard from the app being driven, and it's hidden from the screenshots the model sees.
   - `/dive panel off` keeps it closed.

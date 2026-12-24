@@ -128,3 +128,12 @@ The TUI feeds the panel from the events it already gets:
 - The panel is now a 324 pt card, as tall as its content, under the title bar at the top right.
 - Voice reworked: one open microphone, phrases queued (`stt::phrases`), volume evened out, 10 s window, word hints, `small.en`/`base.en` made 8-bit. Checked end to end with recordings (`DCODE_AI_FAKE_AUDIO=<file.wav>`).
 - Still untested live: a real voice and microphone, Esc-Esc stop.
+
+## Panel buttons, key and saved tasks (2026-12-24, v1.3.19)
+
+- Accept / Always allow / Reject in the panel; centered, movable, animated.
+- Global key (Ctrl+Alt+D, Windows and WSL), Y/A/N answers after the key, remembered place, recent tasks.
+- Saved desktop tasks: `core/src/desktop/{replay,tasks}.rs`, `run_task`.
+- Text read from the picture (Windows.Media.Ocr) when an app shares almost no controls.
+- **S5 (act while the reply streams) dropped.** Measured on 8 test calls: 9 ms between the finished tool call and the end of the reply, against 4.4 s of waiting for the model between steps. Instead, an action that opens another window returns its picture, which saves a model call.
+- Not tested live: a real voice and mic, Esc-Esc, macOS and X11.

@@ -526,7 +526,10 @@ fn approval_box(g: &TuiSessionState, req: &ApprovalRequest, inner_w: usize) -> P
     )));
     let options = vec![
         "Yes".to_string(),
-        format!("Yes, and don't ask again for {}", req.allow_pattern()),
+        format!(
+            "Yes, and don't ask again for {}",
+            dcode_ai_core::approval::describe_allow_pattern(&req.allow_pattern())
+        ),
         "No, and tell dcode-ai what to do differently (esc)".to_string(),
     ];
     lines.extend(numbered_options(

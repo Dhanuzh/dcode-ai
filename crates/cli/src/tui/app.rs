@@ -1513,6 +1513,12 @@ pub fn run_blocking(
             Duration::from_millis(80)
         };
 
+        if let Ok(mut g) = state.lock()
+            && g.panel_answer.is_some()
+        {
+            approval_guard::from_panel(&mut g, approval_answer_tx.as_ref());
+        }
+
         // An answer key that no other key followed is an answer.
         if pending_events.is_empty()
             && !poll(Duration::ZERO)?

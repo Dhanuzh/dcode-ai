@@ -406,7 +406,7 @@ pub fn slash_command_description(command: &str) -> &'static str {
             "try a task 2–4 ways in separate worktrees, compare, keep one: /bestof [n] [--models a,b] <task>"
         }
         "/dive" => {
-            "look at the screen and act, like a person: /dive <task> · guide · on|off · voice · setup"
+            "look at the screen and act, like a person: /dive <task> · guide · on|off · voice · tasks · hotkey"
         }
         "/auto-answer" => "auto-accept the suggested answer",
         "/retry" => "retry the last request",

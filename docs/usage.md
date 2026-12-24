@@ -672,10 +672,16 @@ copy) and asks before removing them.
 | `/dive guide` | Every prompt is a guide. |
 | `/dive voice` | `/dive on` with the mic always listening. Say what to do. While it works, what you say becomes a change of course that it reads at its next step. "Stop" cancels the run. Speech is turned into text locally, with `small.en` when downloaded (`/talk model small.en`, 970 MB, best), else `base.en` (290 MB). |
 | `/dive panel [on\|off]` | Open the Dive panel, or keep it from opening with `/dive`. |
+| `/dive hotkey [on\|off\|always\|<keys>]` | The key that brings up the panel from any app (Windows and WSL; Ctrl+Alt+D unless changed). `always`: from the start of every session, not only after the first `/dive`. |
+| `/dive tasks` | List saved desktop tasks. `save <name>` keeps the steps just done, `run`, `show` and `remove <name>` use them, and `clear` forgets the recent tasks. |
 | `/dive setup` / `remove` | Optional: also add DeskDive over MCP. Not needed; the desktop tool is built in. |
 
-**The Dive panel.** A small native card at the top right of the screen, opened by `/dive`. It's only as tall as what it shows. In WSL it runs through the Windows build of dcode-ai, like the desktop tool.
-- **Header:** the status orb, what it's doing right now, the task and the time. The orb turns while it works, has rings while it listens and bars while it speaks, and is amber when it needs your OK (you answer in the terminal).
+**The Dive panel.** A small native card in the middle of the screen (top right on macOS and Linux), opened by `/dive`. It's only as tall as what it shows. In WSL it runs through the Windows build of dcode-ai, like the desktop tool.
+- **Header:** the status orb, what it's doing right now, the task and the time. While it works, the orb turns and two lights run round the edge of the card. The orb has rings while it listens and bars while it speaks, and is amber when it needs your OK.
+- **Permission prompts:** what it wants to do in full, with **Accept**, **Always allow** (for this session; the line below says for what) and **Reject**. You can still answer in the terminal.
+  - "Always allow" never covers everything: a command that deletes, pushes, publishes or needs root is allowed only exactly as shown, and browser or desktop actions that send, delete, pay or start a program ask each time.
+- **The key (Windows and WSL):** Ctrl+Alt+D shows the panel from any app with the cursor in its text box. Press it again to talk. With a permission prompt open it lets the keyboard answer: Y, A, N or Esc. Afterwards the app you were in has the keyboard again.
+- **When idle:** your saved and recent tasks, one click to do again.
 - **Steps:** the last three, with a check or cross. Click "+N earlier" to see all of them.
 - **Reply:** shown when it's done; the steps fold into a count.
 - **Bottom row:**
@@ -684,10 +690,11 @@ copy) and asks before removing them.
   - speaker (replies are read aloud only when it's on, and the choice is remembered);
   - Stop, the same as Esc.
 - **Staying out of the way:**
-  - It doesn't take the keyboard from the app being driven, except while you type into it.
+  - It doesn't take the keyboard from the app being driven, except while you type into it or answer with keys.
   - It's hidden from screenshots, so the model never sees or clicks it.
   - The desktop tool treats it as dcode-ai's own window.
-- **Moving it:** drag it by its header; double-click the header to fold it.
+- **Moving it:** drag it anywhere by any empty part of the card; it opens there next time too. Dropped partly off the screen, it glides back in. Double-click the header to fold it.
+- **Stepping aside:** on Windows, when the agent needs to click something under the panel, the panel glides out of the way first.
 
 How it stays fast:
 
@@ -719,9 +726,12 @@ Safety:
 | `launch {app}` | Start a program by name (`notepad`, `calc`, `Microsoft Excel`). Always asks first. |
 | `do {steps}` | Up to 12 actions in one call; stops at the first failure or when the front window changes. |
 | `point {ref, note}` | Guide mode: an orange box and a note on the screen (Windows); elsewhere it describes the spot. |
+| `tasks` / `run_task {name}` | List saved tasks; do one again. |
 | `status` | What this desktop supports, and missing permissions. |
 
-Each action reports whether the screen changed. Element numbers come from the OS accessibility API: Windows UI Automation and the macOS Accessibility API. Linux (X11) has no numbers yet, so it clicks by position. Wayland-only sessions aren't supported.
+**Saved tasks.** Every action that works is noted by the name of the button or field, not its position. `/dive tasks save <name>` writes the last task's steps to `~/.dcode-ai/dive-tasks/<name>.json` (only you can read it; it holds the text that was typed, but never passwords or card details). `run_task` does them again without the model, after one permission prompt that lists every step. It waits up to 8 seconds for each window and button; if one is missing, or there are more of the same name than before, it stops and the model takes over. A spot without a name needs the window to have the same size.
+
+Each action reports whether the screen changed, and shows the new window when it opened one. Element numbers come from the OS accessibility API: Windows UI Automation and the macOS Accessibility API. When a Windows app shares almost none, the text in its window is read from the picture (with Windows' own text recognition) and numbered instead. Linux (X11) has no numbers yet, so it clicks by position. Wayland-only sessions aren't supported.
 
 Safety:
 - **You take over, it stops.** Using the mouse or keyboard pauses it (typing in dcode-ai's own terminal to steer it doesn't count). Pressing Esc twice stops it until your next message (Windows).

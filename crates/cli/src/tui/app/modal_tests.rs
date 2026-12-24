@@ -373,3 +373,34 @@ fn an_answer_right_after_sending_a_message_counts() {
     answer(&mut g, '1');
     assert!(g.active_approval.is_none());
 }
+
+#[test]
+fn the_dive_panels_buttons_answer_only_their_own_prompt() {
+    use crate::dive_panel::Choice;
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut g = state();
+    open(&mut g, Modal::Approval).unwrap();
+    // A click on a prompt that is gone must not approve the next one.
+    g.panel_answer = Some(("c0".into(), Choice::Yes));
+    approval_guard::from_panel(&mut g, Some(&tx));
+    assert!(g.active_approval.is_some() && g.panel_answer.is_none());
+    assert!(rx.try_recv().is_err());
+
+    for choice in [Choice::Yes, Choice::Always, Choice::No] {
+        let mut g = state();
+        open(&mut g, Modal::Approval).unwrap();
+        g.panel_answer = Some(("c1".into(), choice));
+        approval_guard::from_panel(&mut g, Some(&tx));
+        assert!(g.active_approval.is_none());
+        let sent = rx.try_recv().expect("an answer");
+        let right = match (choice, &sent) {
+            (Choice::Always, ApprovalAnswer::AllowPattern { call_id, pattern }) => {
+                call_id == "c1" && pattern == "execute_bash:ls*"
+            }
+            (Choice::Yes, ApprovalAnswer::Verdict { approved, .. }) => *approved,
+            (Choice::No, ApprovalAnswer::Verdict { approved, .. }) => !approved,
+            _ => false,
+        };
+        assert!(right, "{choice:?} sent {sent:?}");
+    }
+}

@@ -146,6 +146,44 @@ pub(super) fn due(g: &mut TuiSessionState) -> Option<KeyEvent> {
     Some(KeyEvent::new(KeyCode::Char(c), KeyModifiers::NONE))
 }
 
+/// Passes on an answer given with the Dive panel's buttons. It counts only
+/// for the prompt it was given to, and only while that one is open. What's
+/// typed in the terminal is kept.
+pub(super) fn from_panel(
+    g: &mut TuiSessionState,
+    tx: Option<&tokio::sync::mpsc::UnboundedSender<super::ApprovalAnswer>>,
+) {
+    use super::ApprovalAnswer;
+    use crate::dive_panel::Choice;
+    let Some((call_id, choice)) = g.panel_answer.take() else {
+        return;
+    };
+    let Some(req) = g.active_approval.take_if(|r| r.call_id == call_id) else {
+        return;
+    };
+    g.keep_typed_as_draft();
+    g.approval_option_index = 0;
+    g.approval_hunk_mode = false;
+    g.approval_hunk_selection.clear();
+    let answer = match choice {
+        Choice::Always => {
+            let pattern = req.allow_pattern();
+            g.push_block(crate::tui::state::DisplayBlock::System(format!(
+                "Always allowing: {pattern}"
+            )));
+            ApprovalAnswer::AllowPattern { call_id, pattern }
+        }
+        _ => ApprovalAnswer::Verdict {
+            call_id,
+            approved: choice == Choice::Yes,
+        },
+    };
+    g.touch_transcript();
+    if let Some(tx) = tx {
+        let _ = tx.send(answer);
+    }
+}
+
 #[cfg(test)]
 impl ApprovalGuard {
     /// Tests: as if the last key was a while ago.

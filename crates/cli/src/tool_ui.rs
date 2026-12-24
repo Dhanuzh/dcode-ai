@@ -72,6 +72,14 @@ pub fn preview_from_value(tool: &str, value: &Value) -> String {
     if tool == "desktop"
         && let Some(action) = value["action"].as_str()
     {
+        // All it would do: the prompt is about these steps.
+        if action == "run_task" {
+            use dcode_ai_core::desktop::tasks;
+            let name = value["name"].as_str().unwrap_or("");
+            let steps = tasks::load(name).unwrap_or_default();
+            let steps: Vec<String> = steps.iter().map(tasks::describe).collect();
+            return format!("run {name}: {}", steps.join(" → "));
+        }
         let what = ["app", "text", "key", "window", "direction"]
             .iter()
             .find_map(|k| value[*k].as_str())

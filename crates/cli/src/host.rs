@@ -695,12 +695,16 @@ mod tests {
             })
         };
         let sock = socket_of(&id);
-        for _ in 0..100 {
-            if sock.exists() {
-                break;
+        // The file is there a moment before anyone listens on it.
+        let connect = || {
+            for _ in 0..200 {
+                if let Ok(s) = std::os::unix::net::UnixStream::connect(&sock) {
+                    return s;
+                }
+                std::thread::sleep(Duration::from_millis(20));
             }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            panic!("nobody listens on {}", sock.display())
+        };
         let read_until = |s: &mut std::os::unix::net::UnixStream, want: &str| {
             let mut seen = String::new();
             s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
@@ -714,7 +718,7 @@ mod tests {
             seen
         };
         // First terminal types a line, then goes away.
-        let mut t1 = std::os::unix::net::UnixStream::connect(&sock).unwrap();
+        let mut t1 = connect();
         t1.write_all(&frame(INPUT, b"one\r")).unwrap();
         let seen = read_until(&mut t1, "got:one");
         assert!(seen.contains("got:one"), "{seen:?}");

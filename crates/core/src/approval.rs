@@ -84,8 +84,16 @@ pub fn extract_meaningful_text(input: &serde_json::Value) -> String {
 
 /// Generate a smart wildcard allow pattern from a tool name and its JSON input.
 /// E.g. ("execute_bash", {"command":"git status"}) -> "execute_bash:git *"
+///
+/// Deleting, pushing, `sudo` and the like get only this exact command
+/// (`execute_bash:=rm -r build`): one OK must not cover every later `rm`.
 pub fn suggest_allow_pattern(tool_name: &str, tool_input: &serde_json::Value) -> String {
     let text = extract_meaningful_text(tool_input);
+    if !text.is_empty()
+        && (tool_name == "delete_path" || is_shell(tool_name) && needs_own_ok(&text))
+    {
+        return format!("{tool_name}:={text}");
+    }
     let mut words = text.split_whitespace();
     let first_word = words.next().unwrap_or("");
     if first_word.is_empty() {
@@ -96,6 +104,60 @@ pub fn suggest_allow_pattern(tool_name: &str, tool_input: &serde_json::Value) ->
     } else {
         // Single-word input: wildcard directly after (no space)
         format!("{tool_name}:{first_word}*")
+    }
+}
+
+fn is_shell(tool_name: &str) -> bool {
+    matches!(tool_name, "execute_bash" | "run_background")
+}
+
+/// Commands an "always allow" for their program's name doesn't cover.
+fn needs_own_ok(command: &str) -> bool {
+    auto_mode_risky(command) || classify_command(command) == CommandSafety::Dangerous
+}
+
+/// Whether an "always allow" given in this session covers a call.
+/// `tool:=text` is exactly that text. A wider pattern leaves out what
+/// deserves its own OK: risky shell commands (unless the pattern itself
+/// names one, or is a plain `*`), and browser or desktop actions that send,
+/// delete, pay or start a program.
+fn session_allow_covers(pattern: &str, tool_name: &str, description: &str, readable: &str) -> bool {
+    let input = serde_json::from_str::<serde_json::Value>(description).ok();
+    let text = input
+        .as_ref()
+        .map(extract_meaningful_text)
+        .unwrap_or_else(|| description.to_string());
+    let body = pattern
+        .strip_prefix(tool_name)
+        .and_then(|p| p.strip_prefix(':'));
+    if let Some(exact) = body.and_then(|b| b.strip_prefix('=')) {
+        return exact == text;
+    }
+    if !wildcard_matches(pattern, &format!("{tool_name}:{description}"))
+        && !wildcard_matches(pattern, readable)
+    {
+        return false;
+    }
+    match tool_name {
+        "browser" => {
+            input.is_none_or(|v| crate::browser::action_risk(&v) == crate::dive::Risk::None)
+        }
+        "desktop" => {
+            input.is_none_or(|v| crate::desktop::action_risk(&v) == crate::dive::Risk::None)
+        }
+        t if is_shell(t) => {
+            !needs_own_ok(&text)
+                || body.is_some_and(|b| b == "*" || auto_mode_risky(b.trim_end_matches('*')))
+        }
+        _ => true,
+    }
+}
+
+/// An "always allow" pattern in words, for the prompt that offers it.
+pub fn describe_allow_pattern(pattern: &str) -> String {
+    match pattern.split_once(':') {
+        Some((_, exact)) if exact.starts_with('=') => format!("exactly `{}`", &exact[1..]),
+        _ => pattern.to_string(),
     }
 }
 
@@ -228,12 +290,13 @@ impl ApprovalPolicy {
         }
         let allow_rule = rules(&self.config.allow, &self.config.policy.allow)
             .into_iter()
-            .chain(
+            .find(|(pattern, _)| hits(pattern))
+            .or_else(|| {
                 self.session_allow
                     .iter()
-                    .map(|p| (p.clone(), "this session".to_string())),
-            )
-            .find(|(pattern, _)| hits(pattern));
+                    .find(|p| session_allow_covers(p, tool_name, description, &readable_key))
+                    .map(|p| (p.clone(), "this session".to_string()))
+            });
         if let Some((dcode_ai_common::command_rules::Decision::Prompt, r)) = prefix {
             return (
                 PermissionTier::Ask,
@@ -1163,6 +1226,33 @@ decision = "allow"
             &serde_json::json!({"command": "npm install"}).to_string(),
         );
         assert_ne!(tier, PermissionTier::Allowed);
+    }
+
+    #[test]
+    fn always_allow_never_covers_risky_calls() {
+        let bash = |c: &str| serde_json::json!({ "command": c }).to_string();
+        let mut policy = ApprovalPolicy::new(PermissionConfig::default());
+        let rm = serde_json::json!({"command": "rm -r build"});
+        let p = suggest_allow_pattern("execute_bash", &rm);
+        assert_eq!(p, "execute_bash:=rm -r build");
+        assert_eq!(describe_allow_pattern(&p), "exactly `rm -r build`");
+        policy.add_session_allow(p);
+        policy.add_session_allow("execute_bash:git *".into());
+        policy.add_session_allow("desktop:*".into());
+        let ask = |tool: &str, d: &str| policy.check(tool, d) != PermissionTier::Allowed;
+        assert!(!ask("execute_bash", &bash("rm -r build")));
+        for c in [
+            "rm -r src",
+            "rm -r build && rm -r src",
+            "git push --force",
+            "git status; rm -r src",
+        ] {
+            assert!(ask("execute_bash", &bash(c)), "{c}");
+        }
+        assert!(!ask("execute_bash", &bash("git commit -m x")));
+        assert!(!ask("desktop", r#"{"action":"scroll","direction":"down"}"#));
+        assert!(ask("desktop", r#"{"action":"launch","app":"notepad"}"#));
+        assert!(ask("desktop", r#"{"action":"press","key":"alt+f4"}"#));
     }
 
     #[test]

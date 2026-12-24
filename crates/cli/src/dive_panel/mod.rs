@@ -1,4 +1,4 @@
-//! The Dive panel: a native window on the right of the screen that shows
+//! The Dive panel: a small native window you can put anywhere that shows
 //! what `/dive` is doing (status orb, task, steps, reply) and takes input
 //! (type or talk, Stop, speaker on/off) while the agent works.
 //!
@@ -19,6 +19,8 @@ use tokio::sync::mpsc::UnboundedSender;
 use crate::tui::app::TuiCmd;
 use crate::tui::state::TuiSessionState;
 
+pub mod keys;
+
 #[cfg(feature = "dive-panel")]
 mod gui;
 #[cfg(feature = "dive-panel")]
@@ -36,6 +38,8 @@ pub const PROTOCOL: u64 = 1;
 
 static OUT: Mutex<Option<UnboundedSender<String>>> = Mutex::new(None);
 static OPEN: AtomicBool = AtomicBool::new(false);
+/// Closed by the user, but still there for its key.
+static HIDDEN: AtomicBool = AtomicBool::new(false);
 static OPENING: AtomicBool = AtomicBool::new(false);
 static SPEAK: AtomicBool = AtomicBool::new(false);
 static SPEAK_LOADED: AtomicBool = AtomicBool::new(false);
@@ -104,6 +108,147 @@ pub fn is_open() -> bool {
     OPEN.load(Ordering::SeqCst)
 }
 
+/// Whether the user can see it.
+fn visible() -> bool {
+    is_open() && !HIDDEN.load(Ordering::SeqCst)
+}
+
+/// When the panel's key works.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Hotkey {
+    pub keys: String,
+    /// From the start of every session, not only after the first `/dive`.
+    pub always: bool,
+}
+
+/// The panel's key; `None` when it's turned off.
+pub fn hotkey() -> Option<Hotkey> {
+    let saved = home_file("dive-hotkey")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .unwrap_or_default();
+    read_hotkey(&saved)
+}
+
+fn read_hotkey(saved: &str) -> Option<Hotkey> {
+    let saved = saved.trim();
+    if saved == "off" {
+        return None;
+    }
+    let (always, k) = match saved.strip_prefix("always") {
+        Some(k) => (true, k.trim()),
+        None => (false, saved),
+    };
+    let k = if keys::parse(k).is_some() {
+        k
+    } else {
+        keys::DEFAULT
+    };
+    Some(Hotkey {
+        keys: k.to_lowercase(),
+        always,
+    })
+}
+
+/// `/dive hotkey …`: `on`, `off`, `always` or the keys. Returns what to say.
+pub fn set_hotkey(arg: &str) -> String {
+    let now = hotkey();
+    let k = now
+        .as_ref()
+        .map_or(keys::DEFAULT.to_string(), |h| h.keys.clone());
+    let always = now.as_ref().is_some_and(|h| h.always);
+    let save = match arg.trim().to_lowercase().as_str() {
+        "" => None,
+        "off" => Some("off".to_string()),
+        "on" => Some(k),
+        "always" => Some(format!("always {k}")),
+        new if keys::parse(new).is_some() => {
+            Some(format!("{}{new}", if always { "always " } else { "" }))
+        }
+        bad => {
+            return format!(
+                "\"{bad}\" can't be the key: use Ctrl, Alt or Win with a letter, digit or Space (ctrl+alt+d), or an F key"
+            );
+        }
+    };
+    if let Some(s) = save
+        && let Some(p) = home_file("dive-hotkey")
+    {
+        if let Err(e) = std::fs::write(p, s) {
+            return format!("couldn't save it: {e}");
+        }
+        send_hotkey();
+    }
+    match hotkey() {
+        None => "key off — /dive hotkey on brings it back".into(),
+        Some(h) => format!(
+            "{} brings up the Dive panel from any app{}; press it again to talk (Windows and WSL). /dive hotkey always|on|off, or other keys such as win+shift+d",
+            keys::pretty(&h.keys),
+            if h.always {
+                ", from the start of every session"
+            } else {
+                ", after the first /dive of a session"
+            }
+        ),
+    }
+}
+
+fn send_hotkey() {
+    let k = hotkey().map(|h| h.keys).unwrap_or_default();
+    send(json!({"t": "hotkey", "keys": k}));
+}
+
+/// Tasks asked for before, newest first.
+pub fn recent() -> Vec<String> {
+    home_file("dive-recent.json")
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+/// `task` first, without a second copy of it.
+fn with_recent(mut all: Vec<String>, task: &str) -> Vec<String> {
+    all.retain(|t| t != task);
+    all.insert(0, task.to_string());
+    all.truncate(8);
+    all
+}
+
+fn remember(task: &str) {
+    if task.is_empty() || task.chars().count() > 400 {
+        return;
+    }
+    if let Some(p) = home_file("dive-recent.json")
+        && let Ok(text) = serde_json::to_string_pretty(&with_recent(recent(), task))
+    {
+        let _ = std::fs::write(&p, text);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o600));
+        }
+    }
+}
+
+/// Forgets the recent tasks.
+pub fn clear_recent() {
+    if let Some(p) = home_file("dive-recent.json") {
+        let _ = std::fs::remove_file(p);
+    }
+    send_tasks();
+}
+
+/// The tasks to offer again while the panel is idle.
+pub fn send_tasks() {
+    let saved = dcode_ai_core::desktop::tasks::list();
+    send(json!({"t": "tasks", "saved": saved, "recent": recent()}));
+}
+
+/// The last task was saved under this name.
+pub fn saved(name: &str) {
+    send(json!({"t": "saved", "name": name}));
+    send_tasks();
+}
+
 /// Dive voice started or ended (the panel's mic button follows it).
 pub fn set_voice(on: bool) {
     VOICE.store(on, Ordering::SeqCst);
@@ -169,9 +314,17 @@ pub fn close() {
     send(json!({"t": "close"}));
 }
 
+/// A user message without the notes for the model that may follow it
+/// (tools that finished loading, a server that failed).
+pub fn without_notes(content: &str) -> &str {
+    content
+        .find("\n\n(Note from dcode-ai:")
+        .map_or(content, |at| &content[..at])
+}
+
 /// The task part of a user message: the dive instructions are left out.
 fn task_text(content: &str) -> String {
-    let mut t = content;
+    let mut t = without_notes(content);
     for p in [
         dcode_ai_core::dive::DIVE_PROMPT,
         dcode_ai_core::dive::GUIDE_PROMPT,
@@ -245,6 +398,8 @@ fn step_text(tool: &str, input: &Value) -> (String, String) {
                 ),
             ),
             "status" => ("info", "Checking the desktop".to_string()),
+            "tasks" => ("info", "Looking at your saved tasks".to_string()),
+            "run_task" => ("batch", format!("Running “{}”", short(&s("name"), 40))),
             "" => ("info", "Working".to_string()),
             a => ("info", a.replace('_', " ")),
         };
@@ -264,6 +419,15 @@ fn step_text(tool: &str, input: &Value) -> (String, String) {
 /// element numbers and positions ("Clicked “View”"), or a short line for
 /// screenshots and batches.
 fn result_text(output: &str) -> String {
+    // An action that opened a window has a picture of it on the first line.
+    let output = match output.split_once('\n') {
+        Some((first, rest))
+            if first.starts_with("Saved a screenshot") && !rest.starts_with("Front window: ") =>
+        {
+            rest
+        }
+        _ => output,
+    };
     let line = output.lines().next().unwrap_or("");
     if line.starts_with("Saved a screenshot") || line.starts_with("Front window: ") {
         let app = output
@@ -307,6 +471,8 @@ fn quoted(s: &str) -> Option<&str> {
 
 /// What the user said or typed while the agent works, until it reads it.
 static STEERS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// The newest `/dive` task.
+static TASK: Mutex<String> = Mutex::new(String::new());
 /// The step a permission prompt is about.
 static LAST_STEP: Mutex<String> = Mutex::new(String::new());
 
@@ -332,8 +498,142 @@ fn was_steered(content: &str) -> bool {
     })
 }
 
+/// The permission prompt the panel shows.
+static ASKING: Mutex<String> = Mutex::new(String::new());
+
+/// An answer given with the panel's buttons.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Choice {
+    Yes,
+    Always,
+    No,
+}
+
+/// Shows a permission prompt with its buttons.
+pub fn ask(req: &crate::tui::state::ApprovalRequest) {
+    if !is_open() {
+        return;
+    }
+    if let Ok(mut a) = ASKING.lock() {
+        *a = req.call_id.clone();
+    }
+    let input: Value = serde_json::from_str(&req.input).unwrap_or_default();
+    let (what, detail) = ask_text(&req.tool, &input, &req.description);
+    let always = always_text(&req.allow_pattern());
+    send(json!({"t": "ask", "id": req.call_id, "what": what, "detail": detail, "always": always}));
+}
+
+/// A permission prompt is over (answered anywhere, or gone).
+pub fn asked(call_id: &str) {
+    let ours = ASKING.lock().is_ok_and(|mut a| {
+        let ours = !a.is_empty() && *a == call_id;
+        if ours {
+            a.clear();
+        }
+        ours
+    });
+    if ours {
+        send(json!({"t": "ask", "id": ""}));
+    }
+}
+
+/// What "Always allow" would cover: `desktop:*` is every desktop action.
+fn always_text(pattern: &str) -> String {
+    match pattern.split_once(':') {
+        // One of these that sends, deletes or pays still asks.
+        Some((tool @ ("desktop" | "browser"), "*")) => {
+            format!("{tool} actions, except risky ones")
+        }
+        Some((_, exact)) if exact.starts_with('=') => "only exactly this".to_string(),
+        Some((tool, "*")) => format!(
+            "everything {} does",
+            crate::tool_ui::metadata(tool).label.to_lowercase()
+        ),
+        Some(("execute_bash", what)) => format!("commands like “{what}”"),
+        _ => pattern.to_string(),
+    }
+}
+
+/// A permission prompt in the panel: what it wants to do, and all of what it
+/// would run, type or change.
+fn ask_text(tool: &str, input: &Value, description: &str) -> (String, String) {
+    let (what, detail) = match tool {
+        "execute_bash" => (
+            "Run this command?".to_string(),
+            input["command"].as_str().unwrap_or(description).to_string(),
+        ),
+        "desktop" if input["action"] == "run_task" => {
+            let name = input["name"].as_str().unwrap_or("");
+            let steps = match dcode_ai_core::desktop::tasks::load(name) {
+                Ok(s) => dcode_ai_core::desktop::tasks::describe_all(&s),
+                Err(e) => e,
+            };
+            (format!("Run your saved task “{name}”?"), steps)
+        }
+        "desktop" | "browser" => {
+            let one = |v: &Value| {
+                let mut t = step_text(tool, v).1;
+                if tool == "desktop"
+                    && let Some(name) = dcode_ai_core::desktop::aimed_at(v)
+                {
+                    t = format!("{t}: {name}");
+                }
+                // All of the text, not the start of it.
+                match v["text"].as_str() {
+                    Some(s) if s.chars().count() > 48 => format!("{t}\n{s}"),
+                    _ => t,
+                }
+            };
+            let steps = input["steps"].as_array().filter(|s| !s.is_empty());
+            let detail = match steps {
+                Some(s) => s
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| format!("{}. {}", i + 1, one(v)))
+                    .collect::<Vec<_>>()
+                    .join("\n"),
+                None => one(input),
+            };
+            let place = if tool == "desktop" {
+                "on your desktop"
+            } else {
+                "in the browser"
+            };
+            (format!("Do this {place}?"), detail)
+        }
+        _ => {
+            let preview = crate::tool_ui::preview_from_value(tool, input);
+            let label = crate::tool_ui::metadata(tool).label;
+            if preview.is_empty() {
+                (format!("{label}?"), description.to_string())
+            } else {
+                (format!("{label}?"), preview)
+            }
+        }
+    };
+    const MOST: usize = 4000;
+    if detail.chars().count() <= MOST {
+        return (what, detail);
+    }
+    let cut: String = detail.chars().take(MOST).collect();
+    (what, format!("{cut}…\n(cut: the terminal shows the rest)"))
+}
+
 /// Feeds the panel from the agent's events (called by the TUI for each).
 pub fn on_event(e: &AgentEvent) {
+    if let AgentEvent::MessageReceived { role, content } = e
+        && role == "user"
+        && let task = task_text(content)
+        && without_notes(content).starts_with(dcode_ai_core::dive::DIVE_PROMPT)
+    {
+        if !cfg!(test) && !task.starts_with(RUN) {
+            remember(&task);
+        }
+        // `/dive <task>` starts at once; the panel may open a bit later.
+        if let Ok(mut t) = TASK.lock() {
+            *t = task;
+        }
+    }
     if !is_open() {
         return;
     }
@@ -346,7 +646,11 @@ pub fn on_event(e: &AgentEvent) {
         }
         AgentEvent::MessageReceived { role, content } if role == "assistant" => {
             send(json!({"t": "reply", "text": content}));
-            if speak_on() && !content.trim().is_empty() {
+            send_tasks();
+            if dcode_ai_core::desktop::tasks::just_recorded() > 0 {
+                send(json!({"t": "savable"}));
+            }
+            if visible() && speak_on() && !content.trim().is_empty() {
                 let text = crate::tui::notify::speakable(content);
                 SPEAK_STOP.store(false, Ordering::SeqCst);
                 SPEAKING.store(true, Ordering::SeqCst);
@@ -387,23 +691,41 @@ pub fn on_event(e: &AgentEvent) {
             let what = if step.is_empty() { description } else { &step };
             state("approval", &short(what, 120));
         }
-        AgentEvent::ApprovalResolved { .. } => state("acting", "Working"),
+        AgentEvent::ApprovalResolved { call_id, .. } => {
+            asked(call_id);
+            state("acting", "Working");
+        }
         AgentEvent::Error { message } => state("error", &short(message, 160)),
         AgentEvent::PromptTakenBack { .. } => state("idle", "Stopped"),
         _ => {}
     }
 }
 
-/// Opens the panel (no-op when it's open or opening). Errors say why it
+/// How the prompt that runs a saved task starts.
+const RUN: &str = "Run my saved task ";
+
+/// The prompt that runs a saved task.
+pub fn run_prompt(name: &str) -> String {
+    format!(
+        "{RUN}\"{name}\": call the desktop tool's run_task with that name first, before looking at anything, then say in a line how it went."
+    )
+}
+
+/// Opens the panel (shows it when it's hidden; no-op when it's opening). Errors say why it
 /// couldn't, for one line in the transcript.
 pub async fn open(
     st: Arc<Mutex<TuiSessionState>>,
     tx: UnboundedSender<TuiCmd>,
+    hidden: bool,
 ) -> Result<(), String> {
-    if is_open() || OPENING.swap(true, Ordering::SeqCst) {
+    if is_open() {
+        send(json!({"t": "show"}));
         return Ok(());
     }
-    let r = open_inner(st, tx).await;
+    if OPENING.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let r = open_inner(st, tx, hidden).await;
     OPENING.store(false, Ordering::SeqCst);
     r
 }
@@ -411,6 +733,7 @@ pub async fn open(
 async fn open_inner(
     st: Arc<Mutex<TuiSessionState>>,
     tx: UnboundedSender<TuiCmd>,
+    hidden: bool,
 ) -> Result<(), String> {
     let wsl = dcode_ai_core::desktop::bridge::wanted();
     let exe = if wsl {
@@ -418,7 +741,7 @@ async fn open_inner(
     } else {
         std::env::current_exe().map_err(|e| e.to_string())?
     };
-    let (child, stdin, out) = match start(&exe, wsl).await {
+    let (child, stdin, out) = match start(&exe, wsl, hidden).await {
         Ok(c) => c,
         // An older dcode-ai.exe (on PATH) has no panel: use this version's.
         Err(first) if wsl => {
@@ -428,7 +751,7 @@ async fn open_inner(
             if managed == exe {
                 return Err(first);
             }
-            start(&managed, wsl).await?
+            start(&managed, wsl, hidden).await?
         }
         Err(e) => return Err(e),
     };
@@ -442,6 +765,7 @@ async fn open_inner(
     if let Ok(mut last) = LAST_STATE.lock() {
         last.clear();
     }
+    HIDDEN.store(hidden, Ordering::SeqCst);
     OPEN.store(true, Ordering::SeqCst);
     tokio::spawn(async move {
         while let Some(line) = orx.recv().await {
@@ -455,11 +779,22 @@ async fn open_inner(
     });
     send(json!({"t": "speak", "on": speak_on()}));
     send(json!({"t": "mic", "on": voice_on()}));
+    send_hotkey();
+    send_tasks();
     let busy = st.lock().is_ok_and(|g| g.busy);
+    if busy
+        && let Ok(t) = TASK.lock()
+        && !t.is_empty()
+    {
+        send(json!({"t": "task", "text": *t}));
+    }
     state(
         if busy { "acting" } else { "idle" },
         if busy { "Working" } else { "" },
     );
+    if let Some(req) = st.lock().ok().and_then(|g| g.active_approval.clone()) {
+        ask(&req);
+    }
     tokio::spawn(async move {
         while let Ok(Some(line)) = out.next_line().await {
             let Ok(v) = serde_json::from_str::<Value>(&line) else {
@@ -483,9 +818,10 @@ type Started = (
 );
 
 /// Starts `exe dive panel` and checks its hello line.
-async fn start(exe: &std::path::Path, wsl: bool) -> Result<Started, String> {
+async fn start(exe: &std::path::Path, wsl: bool, hidden: bool) -> Result<Started, String> {
     let mut cmd = tokio::process::Command::new(exe);
     cmd.args(["dive", "panel"])
+        .args(hidden.then_some("--hidden"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -522,6 +858,21 @@ fn handle(v: &Value, st: &Arc<Mutex<TuiSessionState>>, tx: &UnboundedSender<TuiC
                 submit_or_steer(st, tx, &text);
             }
         }
+        "answer" => {
+            let choice = match v["v"].as_str() {
+                Some("yes") => Choice::Yes,
+                Some("always") => Choice::Always,
+                Some("no") => Choice::No,
+                _ => return,
+            };
+            // The terminal's loop gives the answer, if that prompt is still
+            // the open one.
+            if let Some(id) = v["id"].as_str()
+                && let Ok(mut g) = st.lock()
+            {
+                g.panel_answer = Some((id.to_string(), choice));
+            }
+        }
         "stop" => {
             stop_speaking();
             cancel(st, tx);
@@ -539,6 +890,34 @@ fn handle(v: &Value, st: &Arc<Mutex<TuiSessionState>>, tx: &UnboundedSender<TuiC
                 {
                     stop.store(true, Ordering::SeqCst);
                 }
+            }
+        }
+        "again" => {
+            let text = v["text"].as_str().unwrap_or("").trim();
+            if !text.is_empty() {
+                let _ = tx.send(TuiCmd::Submit(format!("/dive {text}")));
+            }
+        }
+        "run" | "save" => {
+            let (what, name) = (&v["t"], v["name"].as_str().unwrap_or("").trim());
+            if let Some(what) = what.as_str()
+                && !name.is_empty()
+            {
+                let _ = tx.send(TuiCmd::Submit(format!("/dive tasks {what} {name}")));
+            }
+        }
+        "hidden" => {
+            HIDDEN.store(true, Ordering::SeqCst);
+            stop_speaking();
+        }
+        "shown" => HIDDEN.store(false, Ordering::SeqCst),
+        "hotkey" if v["ok"].as_bool() == Some(false) => {
+            if let Ok(mut g) = st.lock() {
+                let k = keys::pretty(v["keys"].as_str().unwrap_or(""));
+                g.push_block(crate::tui::state::DisplayBlock::System(format!(
+                    "[dive] {k} is already taken (by another app or dcode-ai session), so it won't bring up this panel; pick other keys with /dive hotkey <keys>"
+                )));
+                g.touch_transcript();
             }
         }
         "speak" => set_speak(v["on"].as_bool() == Some(true)),
@@ -588,6 +967,42 @@ mod tests {
         let c = format!("{}open notepad", dcode_ai_core::dive::DIVE_PROMPT);
         assert_eq!(task_text(&c), "open notepad");
         assert_eq!(task_text("hello"), "hello");
+        let tools = "mcp__a__b, ".repeat(60);
+        let noted = format!("{c}\n\n(Note from dcode-ai: more tools: {tools}.)");
+        assert_eq!(task_text(&noted), "open notepad");
+    }
+
+    #[test]
+    fn the_key_and_recent_tasks_are_read_back() {
+        let k = |s: &str| read_hotkey(s).map(|h| (h.keys, h.always));
+        assert_eq!(k("off"), None);
+        assert_eq!(k(""), Some((keys::DEFAULT.into(), false)));
+        assert_eq!(k("always"), Some((keys::DEFAULT.into(), true)));
+        assert_eq!(k("always win+j\n"), Some(("win+j".into(), true)));
+        assert_eq!(k("nonsense"), Some((keys::DEFAULT.into(), false)));
+        let all = (0..9).fold(Vec::new(), |a, i| with_recent(a, &format!("t{i}")));
+        assert_eq!(all.len(), 8);
+        assert_eq!(with_recent(all, "t4")[..2], ["t4", "t8"]);
+    }
+
+    #[test]
+    fn a_question_shows_all_of_what_it_would_do() {
+        let long = format!("echo {} && rm -rf build", "x".repeat(300));
+        let (what, d) = ask_text("execute_bash", &json!({"command": long}), "");
+        assert_eq!((what.as_str(), d), ("Run this command?", long));
+        let typed = "word ".repeat(30);
+        let v = json!({"action": "do", "steps": [
+            {"action": "launch", "app": "notepad"}, {"action": "type", "text": typed}]});
+        let (_, d) = ask_text("desktop", &v, "");
+        assert!(d.starts_with("1. Opening notepad\n2. Typing"), "{d}");
+        assert!(d.contains(&typed), "{d}");
+        // A cut is never silent.
+        let (_, d) = ask_text("execute_bash", &json!({"command": "y".repeat(9000)}), "");
+        assert!(d.ends_with("(cut: the terminal shows the rest)"));
+        assert_eq!(always_text("execute_bash:git *"), "commands like “git *”");
+        assert!(always_text("desktop:*").contains("except risky"));
+        assert!(always_text("delete_path:*").starts_with("everything"));
+        assert_eq!(always_text("execute_bash:=rm -r x"), "only exactly this");
     }
 
     #[test]
@@ -609,6 +1024,12 @@ mod tests {
         assert_eq!(
             result_text("1. Clicked [1] button \"One\".\n2. Clicked [2] button \"Two\"."),
             "Did 2 steps"
+        );
+        assert_eq!(
+            result_text(
+                "Saved a screenshot to a.jpg\nClicked [2] button \"Open\" at (1, 2). Front window: x"
+            ),
+            "Clicked “Open”"
         );
         assert_eq!(
             result_text("Typed 17 characters. Front window: x"),
