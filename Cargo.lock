@@ -1869,7 +1869,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-ai-autoresearch"
-version = "1.3.18"
+version = "1.3.19"
 dependencies = [
  "anyhow",
  "jiff",
@@ -1883,7 +1883,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-ai-cli"
-version = "1.3.18"
+version = "1.3.19"
 dependencies = [
  "anyhow",
  "arboard",
@@ -1947,7 +1947,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-ai-common"
-version = "1.3.18"
+version = "1.3.19"
 dependencies = [
  "anyhow",
  "jiff",
@@ -1965,7 +1965,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-ai-core"
-version = "1.3.18"
+version = "1.3.19"
 dependencies = [
  "ab_glyph",
  "async-trait",
@@ -2015,7 +2015,7 @@ dependencies = [
 
 [[package]]
 name = "dcode-ai-runtime"
-version = "1.3.18"
+version = "1.3.19"
 dependencies = [
  "anyhow",
  "async-trait",
