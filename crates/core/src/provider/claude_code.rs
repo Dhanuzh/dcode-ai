@@ -878,6 +878,73 @@ mod tests {
     }
 
     #[test]
+    fn stray_markup_before_the_json_does_not_hide_the_call() {
+        // From a real session: the turn ended with this printed as text.
+        let whole = "On it.\n\n<tool_call>\n<br>{\"name\": \"run_script\", \"input\": \
+{\"code\": \"print('<br>')\"}}\n</tool_call>";
+        for cut in 0..whole.len() {
+            let (a, b) = whole.split_at(cut);
+            let (segments, rest) = split_all(&[a, b]);
+            let Some(Segment::ToolCall(raw)) = segments.last() else {
+                panic!("cut {cut}: {segments:?}");
+            };
+            let (name, input) = parse_tool_call(raw).unwrap();
+            assert_eq!(
+                (name.as_str(), &input["code"]),
+                ("run_script", &json!("print('<br>')"))
+            );
+            assert_eq!(rest, Ok(None));
+        }
+        let (segments, _) =
+            split_all(&["<tool_call><p>{\"name\":\"git_status\"}</p><br/></tool_call>"]);
+        let Segment::ToolCall(raw) = &segments[0] else {
+            panic!("{segments:?}");
+        };
+        assert_eq!(parse_tool_call(raw).unwrap().0, "git_status");
+    }
+
+    #[test]
+    fn a_wrapped_native_call_leaves_no_markup_behind() {
+        let whole = "Reading.\n<tool_call>\n<invoke name=\"read_file\">\n<parameter name=\"path\">\
+a.rs</parameter>\n</invoke>\n</tool_call>\nDone.";
+        for cut in 0..whole.len() {
+            let (a, b) = whole.split_at(cut);
+            let (segments, rest) = split_all(&[a, b]);
+            let calls = segments
+                .iter()
+                .filter(|s| matches!(s, Segment::Invoke(_)))
+                .count();
+            assert_eq!(calls, 1, "cut {cut}: {segments:?}");
+            let text: String = segments
+                .iter()
+                .filter_map(|s| match s {
+                    Segment::Text(t) => Some(t.as_str()),
+                    _ => None,
+                })
+                .collect::<String>()
+                + rest.unwrap().as_deref().unwrap_or("");
+            assert!(!text.contains("tool_call"), "cut {cut}: {text:?}");
+            assert!(text.ends_with("Done."), "cut {cut}: {text:?}");
+        }
+    }
+
+    #[test]
+    fn an_unreadable_call_on_its_own_lines_goes_back_to_the_model() {
+        let (segments, _) = split_all(&["<tool_call>\n<invoke>\n</invoke>\n</tool_call>"]);
+        let Segment::ToolCall(raw) = &segments[0] else {
+            panic!("{segments:?}");
+        };
+        assert!(parse_tool_call(raw).is_err());
+        // Said in a sentence, it is still only a mention.
+        let (segments, rest) = split_all(&["A <tool_call>\nopens a call."]);
+        assert!(
+            segments.iter().all(|s| matches!(s, Segment::Text(_))),
+            "{segments:?}"
+        );
+        assert_eq!(rest, Ok(None));
+    }
+
+    #[test]
     fn real_call_after_a_mention_and_split_before_body() {
         let (segments, rest) = split_all(&[
             "See `<tool_call>`. Now:\n<tool_call>",

@@ -78,42 +78,9 @@ pub fn render_indicator(state: BusyState, state_since: Instant) -> String {
     }
 }
 
-/// Claude-style line after a turn: `Crunched for 1m 9s · 1 shell still
-/// running`. Quick turns without running shells get none.
-pub fn turn_summary(elapsed: std::time::Duration, shells: usize, tokens: u64) -> Option<String> {
-    let secs = elapsed.as_secs();
-    if secs < 5 && shells == 0 {
-        return None;
-    }
-    let took = if secs >= 60 {
-        format!("{}m {}s", secs / 60, secs % 60)
-    } else {
-        format!("{secs}s")
-    };
-    let mut line = format!("done in {took}");
-    // What the turn cost, so heavy turns are visible.
-    if tokens >= 1_000 {
-        line.push_str(&format!(" · {:.1}k tokens", tokens as f64 / 1_000.0));
-    } else if tokens > 0 {
-        line.push_str(&format!(" · {tokens} tokens"));
-    }
-    match shells {
-        0 => {}
-        1 => line.push_str(" · 1 shell still running"),
-        n => line.push_str(&format!(" · {n} shells still running")),
-    }
-    Some(line)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn turn_summary_shows_tokens() {
-        let line = turn_summary(std::time::Duration::from_secs(12), 0, 48_300).unwrap();
-        assert_eq!(line, "done in 12s · 48.3k tokens");
-    }
 
     #[test]
     fn frame_cycles_through_thinking_frames() {
@@ -160,15 +127,5 @@ mod tests {
         assert_eq!(trailing_dots(700), "..");
         assert_eq!(trailing_dots(1050), "...");
         assert_eq!(trailing_dots(1400), "");
-    }
-
-    #[test]
-    fn turn_summary_says_how_long_and_what_runs_on() {
-        use std::time::Duration;
-        assert_eq!(super::turn_summary(Duration::from_secs(2), 0, 0), None);
-        let line = super::turn_summary(Duration::from_secs(69), 1, 0).unwrap();
-        assert!(line == "done in 1m 9s · 1 shell still running", "{line}");
-        let line = super::turn_summary(Duration::from_secs(1), 2, 0).unwrap();
-        assert_eq!(line, "done in 1s · 2 shells still running");
     }
 }

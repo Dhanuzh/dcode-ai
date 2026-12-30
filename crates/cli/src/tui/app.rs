@@ -16,11 +16,11 @@ use crate::tui::paste::{expand_paste_tokens, pasted_lines_token};
 use crate::tui::path_parse::{extract_embedded_path_fragments, parse_candidate_image_path};
 use crate::tui::render::modals::{
     render_at_panel, render_command_palette, render_connect_modal, render_info_modal,
-    render_slash_panel,
+    render_list_picker, render_slash_panel,
 };
+use crate::tui::render_helpers::truncate_chars;
 use crate::tui::slash_entries::{
-    SLASH_PANEL_MAX_ROWS, SlashEntry, filter_slash_entries, load_slash_entries, slash_panel_height,
-    slash_panel_visible,
+    SlashEntry, filter_slash_entries, load_slash_entries, slash_panel_height, slash_panel_visible,
 };
 use crate::tui::state::Modal;
 use crate::tui::state::{
@@ -100,6 +100,8 @@ pub(crate) enum LineClickHit {
     OpenLink(String),
     /// Toggle collapse/expand of an assistant response block.
     ToggleAssistant(usize),
+    /// Show each step of a group of reads (their call ids).
+    OpenGroup(Vec<String>),
     /// A project file mentioned as `path` or `path:line`: open it in the
     /// editor at that line.
     OpenFile(std::path::PathBuf, Option<u32>),
@@ -273,71 +275,178 @@ fn show_first_run_tips() -> bool {
     })
 }
 
-pub fn banner_lines(model: &str, workspace: &str, width: u16) -> Vec<Line<'static>> {
-    let version = env!("CARGO_PKG_VERSION");
-    // Claude-style welcome box: accent border, greeting, hints, cwd, model.
-    let box_w = (width as usize).clamp(30, 60);
-    let inner = box_w - 4;
-    // Keep the start of `text`; shorten the path that follows `label`.
-    let fit_path = |label: &str, path: &str| -> String {
-        let room = inner.saturating_sub(label.chars().count()).max(4);
-        let n = path.chars().count();
-        if n <= room {
-            format!("{label}{path}")
-        } else {
-            let tail: String = path.chars().skip(n - (room - 1)).collect();
-            format!("{label}…{tail}")
+/// What the start card shows.
+#[derive(Debug, Clone, Default)]
+pub struct StartInfo {
+    pub model: String,
+    pub workspace: String,
+    pub branch: String,
+    /// The last conversation in this folder: title and `3h ago`.
+    pub last_session: Option<(String, String)>,
+}
+
+impl StartInfo {
+    pub(crate) fn of(g: &TuiSessionState) -> Self {
+        Self {
+            model: g.model.clone(),
+            workspace: if g.workspace_display.is_empty() {
+                g.workspace_root.display().to_string()
+            } else {
+                g.workspace_display.clone()
+            },
+            branch: g.current_branch.clone(),
+            last_session: g.last_session.clone(),
         }
-    };
-    let fit = |text: &str| fit_path("", text);
+    }
+}
+
+/// The start card, flushed once to the terminal's scrollback:
+///
+/// ```text
+/// ╭ ✻ dcode-ai ──────────────────────────────── v1.3.20 ╮
+/// │ claude-opus-5-5                                      │
+/// │ ~/acme-shop · main                                   │
+/// │                                                      │
+/// │ Last time  fix the login bug · 3h ago                │
+/// │            /resume to continue                       │
+/// │                                                      │
+/// │ Try        explain this project                      │
+/// │            /bestof 3 <task>  three agents race on it │
+/// │            /dive <task>      it works your browser   │
+/// ╰ @ file · ! shell · / commands · ? keys ──────────────╯
+/// ```
+pub fn banner_lines(info: &StartInfo, width: u16) -> Vec<Line<'static>> {
+    use crate::tui::popup;
+    let version = env!("CARGO_PKG_VERSION");
+    let model = info.model.as_str();
+    let box_w = (width as usize).clamp(30, 68);
+    let inner = box_w - 4;
     let home = std::env::var("HOME").unwrap_or_default();
-    let workspace = match workspace.strip_prefix(home.as_str()) {
+    let workspace = match info.workspace.strip_prefix(home.as_str()) {
         Some(rest) if !home.is_empty() => format!("~{rest}"),
-        _ => workspace.to_string(),
+        _ => info.workspace.clone(),
     };
     let border = Style::default().fg(theme::accent());
+    let muted = Style::default().fg(theme::muted());
+    let text = Style::default().fg(theme::text());
     let row = |spans: Vec<Span<'static>>| -> Line<'static> {
-        let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
+        let used = Line::from(spans.clone()).width();
         let mut out = vec![Span::styled("│ ", border)];
         out.extend(spans);
         out.push(Span::raw(" ".repeat(inner.saturating_sub(used))));
         out.push(Span::styled(" │", border));
         Line::from(out)
     };
-    let muted = Style::default().fg(theme::muted());
+    // An edge with a text at its start and maybe one at its end.
+    let edge = |ends: [&'static str; 2], a: Span<'static>, b: String| {
+        let b = if a.width() + b.chars().count() + 4 <= box_w {
+            b
+        } else {
+            String::new()
+        };
+        let fill = box_w.saturating_sub(2 + a.width() + b.chars().count());
+        Line::from(vec![
+            Span::styled(ends[0], border),
+            a,
+            Span::styled("─".repeat(fill), border),
+            Span::styled(b, muted),
+            Span::styled(ends[1], border),
+        ])
+    };
+    // Where: the end of a long path matters more than its start.
+    let branch = match info.branch.trim() {
+        "" => String::new(),
+        b => format!(" · {}", truncate_chars(b, inner / 3)),
+    };
+    let room = inner
+        .saturating_sub(Span::raw(branch.as_str()).width())
+        .max(4);
+    let n = workspace.chars().count();
+    let place = if n <= room {
+        workspace
+    } else {
+        let tail: String = workspace.chars().skip(n + 1 - room).collect();
+        format!("…{tail}")
+    };
+    const COL: usize = 11;
+    let pair = |head: &str, body: Vec<Span<'static>>| {
+        let mut spans = vec![Span::styled(format!("{head:<COL$}"), muted)];
+        spans.extend(body);
+        row(spans)
+    };
     let mut lines: Vec<Line<'static>> = vec![
         Line::default(),
-        Line::from(Span::styled(format!("╭{}╮", "─".repeat(box_w - 2)), border)),
-        row(vec![
-            Span::styled("✻ ", Style::default().fg(theme::accent())),
+        edge(
+            ["╭", "╮"],
             Span::styled(
-                "Welcome to dcode-ai!",
+                " ✻ dcode-ai ",
                 Style::default()
-                    .fg(theme::text())
+                    .fg(theme::accent())
                     .add_modifier(Modifier::BOLD),
             ),
-        ]),
+            format!(" v{version} "),
+        ),
+        row(vec![Span::styled(truncate_chars(model, inner), text)]),
+        row(vec![Span::styled(format!("{place}{branch}"), muted)]),
         row(vec![]),
-        row(vec![Span::styled(
-            fit("  /help for help, /model to switch model"),
-            Style::default()
-                .fg(theme::muted())
-                .add_modifier(Modifier::ITALIC),
-        )]),
-        row(vec![Span::styled(
-            fit("  Ctrl+\\ dashboard view · Shift+Tab modes"),
-            Style::default()
-                .fg(theme::muted())
-                .add_modifier(Modifier::ITALIC),
-        )]),
-        row(vec![]),
-        row(vec![Span::styled(fit_path("  cwd: ", &workspace), muted)]),
-        row(vec![Span::styled(
-            fit(&format!("  model: {model} · v{version}")),
-            muted,
-        )]),
-        Line::from(Span::styled(format!("╰{}╯", "─".repeat(box_w - 2)), border)),
     ];
+    if let Some((title, when)) = &info.last_session {
+        let room = inner.saturating_sub(COL + when.chars().count() + 3);
+        lines.push(pair(
+            "Last time",
+            vec![
+                Span::styled(truncate_chars(title, room), text),
+                Span::styled(format!(" · {when}"), muted),
+            ],
+        ));
+        lines.push(pair(
+            "",
+            vec![
+                Span::styled("/resume", border),
+                Span::styled(
+                    if inner >= COL + 19 {
+                        " to continue"
+                    } else {
+                        ""
+                    },
+                    muted,
+                ),
+            ],
+        ));
+        lines.push(row(vec![]));
+    }
+    for (i, (what, why)) in [
+        ("explain this project", ""),
+        ("/bestof 3 <task>", "agents race, you keep the best"),
+        ("/dive <task>", "it works your browser and desktop"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let head = if i == 0 { "Try" } else { "" };
+        let mut body = vec![Span::styled(
+            truncate_chars(what, inner.saturating_sub(COL)),
+            if why.is_empty() { text } else { border },
+        )];
+        if !why.is_empty() && COL + 18 + why.chars().count() <= inner {
+            body.push(Span::styled(
+                format!("{}{why}", " ".repeat(18 - what.chars().count())),
+                muted,
+            ));
+        }
+        lines.push(pair(head, body));
+    }
+    lines.push(edge(
+        ["╰", "╯"],
+        Span::styled(
+            format!(
+                " {} ",
+                popup::fit_hint("@ file · ! shell · / commands · ? keys", box_w - 4)
+            ),
+            muted,
+        ),
+        String::new(),
+    ));
     // First run only: three tips, then a clean start every time after.
     if show_first_run_tips() {
         for tip in [
@@ -889,25 +998,20 @@ pub fn run_blocking(
     // native scrollback (it scrolls away as the conversation grows). Shown on
     // fresh sessions and explicit run mode; skipped when resuming.
     {
-        let (model, ws_path, show) = if let Ok(g) = state.lock() {
-            let ws = if g.workspace_display.is_empty() {
-                g.workspace_root.display().to_string()
-            } else {
-                g.workspace_display.clone()
-            };
+        let (info, show) = if let Ok(g) = state.lock() {
             // System notes (e.g. the remembered permission mode) don't count;
             // a resumed conversation does.
             let fresh = g
                 .blocks
                 .iter()
                 .all(|b| matches!(b, crate::tui::state::DisplayBlock::System(_)));
-            (g.model.clone(), ws, show_run_banner || fresh)
+            (StartInfo::of(&g), show_run_banner || fresh)
         } else {
-            (String::new(), String::new(), show_run_banner)
+            (StartInfo::default(), show_run_banner)
         };
         if show {
             let term_w = crossterm::terminal::size().map(|(w, _)| w).unwrap_or(80);
-            let blines = banner_lines(&model, &ws_path, term_w);
+            let blines = banner_lines(&info, term_w);
             let n = blines.len() as u16;
             let _ = terminal.insert_before(n, |buf| {
                 let area = buf.area;
@@ -1342,16 +1446,9 @@ pub fn run_blocking(
                 );
                 let _ = terminal.clear();
                 // Re-flush the banner so the cleared screen still shows context.
-                let (model, ws_path) = {
-                    let ws = if g.workspace_display.is_empty() {
-                        g.workspace_root.display().to_string()
-                    } else {
-                        g.workspace_display.clone()
-                    };
-                    (g.model.clone(), ws)
-                };
+                let info = StartInfo::of(&g);
                 let term_w = crossterm::terminal::size().map(|(w, _)| w).unwrap_or(80);
-                let blines = banner_lines(&model, &ws_path, term_w);
+                let blines = banner_lines(&info, term_w);
                 let n = blines.len() as u16;
                 let _ = terminal.insert_before(n, |buf| {
                     let area = buf.area;
@@ -1389,6 +1486,11 @@ pub fn run_blocking(
                             break;
                         }
                     }
+                }
+                // A run of reads still growing goes up once, complete.
+                if g.busy {
+                    flush_target =
+                        crate::tui::transcript::hold_open_group(&g, flushed, flush_target);
                 }
                 if flush_target > flushed {
                     let term_w = crossterm::terminal::size().map(|(w, _)| w).unwrap_or(80);
@@ -1588,6 +1690,8 @@ pub fn run_blocking(
                 {
                     continue;
                 }
+                Event::Mouse(m)
+                    if mouse::click_panel_row(m, &mut g, &slash_entries, &workspace_files) => {}
                 Event::Mouse(m) if g.view_mode == crate::tui::state::ViewMode::Dashboard => {
                     handle_dashboard_mouse(m, &mut g, &mut transcript_cache);
                 }
@@ -1882,7 +1986,7 @@ pub fn open_link_in_system(target: &str) -> std::io::Result<()> {
 
 fn keybindings_cheatsheet(bindings: &[crate::tui::keymap::KeyBinding]) -> Vec<String> {
     // Remappable keys (`/keymap`) are shown as they are now.
-    let k = |action: &str| format!("{:<18}", crate::tui::keymap::action_label(action, bindings));
+    let k = |action: &str| format!("{:<19}", crate::tui::keymap::action_label(action, bindings));
     let lines: Vec<String> = vec![
         "─── Essentials ───────────────────────────────────────".into(),
         "  Shift+Tab          Cycle mode: default → accept edits → plan".into(),

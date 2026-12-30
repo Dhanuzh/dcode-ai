@@ -480,6 +480,34 @@ pub fn mention_bg() -> Color {
     current().mention_bg
 }
 
+/// `base` moved a little towards the text colour. A theme that leaves the
+/// background to the terminal is taken for near-black (or white, when light);
+/// ANSI-only themes have no such shade.
+fn band_on(base: Color) -> Color {
+    let t = current();
+    let Color::Rgb(tr, tg, tb) = t.text else {
+        return Color::Reset;
+    };
+    let (br, bg, bb) = match base {
+        Color::Rgb(r, g, b) => (r, g, b),
+        _ if t.light => (255, 255, 255),
+        _ => (26, 26, 26),
+    };
+    let k = if t.light { 0.08 } else { 0.13 };
+    let mix = |b: u8, t: u8| (b as f32 + (t as f32 - b as f32) * k).round() as u8;
+    Color::Rgb(mix(br, tr), mix(bg, tg), mix(bb, tb))
+}
+
+/// Behind the selected row of a popup (`Color::Reset` = none).
+pub fn select_band() -> Color {
+    band_on(current().surface)
+}
+
+/// Behind the prompts you typed, in the conversation (`Color::Reset` = none).
+pub fn prompt_band() -> Color {
+    band_on(current().bg)
+}
+
 #[inline]
 pub fn user() -> Color {
     current().user

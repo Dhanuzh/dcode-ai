@@ -1052,18 +1052,14 @@ pub(crate) fn run_board_overlay(
                     );
                     hits.detail = Some(r);
                     frame.render_widget(Clear, r);
-                    let block = Block::default()
-                        .borders(Borders::ALL)
-                        .border_type(BorderType::Rounded)
-                        .border_style(Style::default().fg(theme::accent()))
-                        .style(Style::default().bg(theme::bg()))
-                        .title(Span::styled(
-                            format!(" {} ", c.shown_key()),
-                            Style::default()
-                                .fg(theme::accent())
-                                .add_modifier(Modifier::BOLD),
-                        ))
-                        .padding(Padding::new(2, 2, 1, 0));
+                    let block = crate::tui::popup::card(
+                        c.shown_key(),
+                        "",
+                        "↑↓ scroll · esc close",
+                        theme::accent(),
+                        r.width,
+                    )
+                    .padding(Padding::new(2, 2, 1, 0));
                     let inner = block.inner(r);
                     frame.render_widget(block, r);
                     // The body scrolls; the key hints stay at the bottom.

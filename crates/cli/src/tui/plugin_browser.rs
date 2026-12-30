@@ -7,7 +7,7 @@ use dcode_ai_core::plugin_installer::{self, KnownMarkets};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph};
+use ratatui::widgets::{Block, Clear, Paragraph};
 
 use super::render_helpers::truncate_chars;
 use super::theme;
@@ -533,12 +533,13 @@ impl PluginBrowser {
             Block::default().style(Style::default().bg(theme::bg())),
             area,
         );
-        let block = Block::default()
-            .borders(Borders::TOP)
-            .border_type(BorderType::Plain)
-            .border_style(Style::default().fg(theme::accent()))
-            .padding(Padding::horizontal(1))
-            .style(Style::default().bg(theme::bg()));
+        let block = super::popup::card(
+            "Plugins",
+            &super::popup::position(self.index, self.visible().len()),
+            self.keys(),
+            theme::accent(),
+            rect.width,
+        );
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         let lines = self.lines(inner.width as usize, inner.height as usize);
@@ -552,10 +553,7 @@ impl PluginBrowser {
         let mut out: Vec<Line<'static>> = Vec::new();
 
         // Tabs.
-        let mut tabs = vec![Span::styled(
-            "Plugins  ",
-            accent.add_modifier(Modifier::BOLD),
-        )];
+        let mut tabs = Vec::new();
         for t in BrowserTab::ALL {
             let label = match t {
                 BrowserTab::Discover => "Discover".to_string(),
@@ -844,9 +842,6 @@ impl PluginBrowser {
     }
 
     fn footer(&self) -> Line<'static> {
-        let muted = Style::default()
-            .fg(theme::muted())
-            .add_modifier(Modifier::ITALIC);
         if let Some(input) = &self.adding_market {
             return Line::from(vec![
                 Span::styled(
@@ -854,7 +849,6 @@ impl PluginBrowser {
                     Style::default().fg(theme::text()),
                 ),
                 Span::styled(format!("{input}▏"), Style::default().fg(theme::accent())),
-                Span::styled("  Enter add · Esc cancel", muted),
             ]);
         }
         if let Some(busy) = &self.busy {
@@ -871,19 +865,25 @@ impl PluginBrowser {
             };
             return Line::from(Span::styled(msg.clone(), Style::default().fg(color)));
         }
-        let hint = match self.tab {
+        Line::default()
+    }
+
+    /// The keys of the open tab, for the card's bottom edge.
+    fn keys(&self) -> &'static str {
+        match self.tab {
+            _ if self.adding_market.is_some() => "enter add · esc cancel",
+            _ if self.details => "esc back",
             BrowserTab::Discover => {
-                "Type to search · Space to install/uninstall · Enter details · Tab next tab · Esc back"
+                "type to search · space install / uninstall · enter details · tab next tab · esc close"
             }
             BrowserTab::Installed => {
-                "Type to search · Space enable/disable · u update · x uninstall · Enter details · Esc back"
+                "type to search · space on / off · u update · x uninstall · enter details · esc close"
             }
             BrowserTab::Marketplaces => {
-                "Space/u update · a add · x remove · Tab next tab · Esc back"
+                "space or u update · a add · x remove · tab next tab · esc close"
             }
-            BrowserTab::Errors => "Tab next tab · Esc back",
-        };
-        Line::from(Span::styled(hint, muted))
+            BrowserTab::Errors => "tab next tab · esc close",
+        }
     }
 }
 
@@ -1025,6 +1025,6 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("● canva"));
-        assert!(text.contains("Space to install"));
+        assert!(b.keys().contains("space install"));
     }
 }

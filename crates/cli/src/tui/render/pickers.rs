@@ -1,91 +1,15 @@
-//! Centered list pickers (model/theme/agent/project/session) and their labels.
+//! What the list pickers show (model, agent, project), and the `/resume` panel.
 
-use crate::tui::layout::centered_rect;
-use crate::tui::render_helpers::{popup_block, truncate_chars};
+use crate::tui::popup;
+use crate::tui::render_helpers::truncate_chars;
 use crate::tui::state::TuiSessionState;
 use crate::tui::theme;
 use ratatui::{
     layout::Rect,
-    style::{Modifier, Style},
+    style::Style,
     text::{Line, Span, Text},
     widgets::{Clear as ClearWidget, Paragraph},
 };
-
-/// Generic centered list picker (model/theme/agent/project/session).
-pub(crate) fn render_list_picker(
-    frame: &mut ratatui::Frame<'_>,
-    area: Rect,
-    title: &str,
-    items: &[String],
-    selected: usize,
-    search: &str,
-) {
-    let has_search = !search.is_empty();
-    let rows = (items.len() as u16)
-        .saturating_add(if has_search { 3 } else { 2 })
-        .clamp(6, 22);
-    let popup = centered_rect(area, 56, rows);
-    frame.render_widget(ClearWidget, popup);
-    let mut lines: Vec<Line> = Vec::new();
-
-    // Search/filter line at the top so the user sees what they typed.
-    lines.push(Line::from(vec![
-        Span::styled(
-            "› ",
-            Style::default()
-                .fg(theme::accent())
-                .add_modifier(Modifier::BOLD),
-        ),
-        Span::styled(
-            if search.is_empty() {
-                "type to filter…".to_string()
-            } else {
-                search.to_string()
-            },
-            if search.is_empty() {
-                Style::default().fg(theme::muted())
-            } else {
-                Style::default().fg(theme::text())
-            },
-        ),
-    ]));
-
-    let inner_h = popup.height.saturating_sub(3) as usize;
-    let start = selected
-        .saturating_sub(inner_h.saturating_sub(1))
-        .min(items.len().saturating_sub(inner_h));
-    if items.is_empty() {
-        lines.push(Line::from(Span::styled(
-            "  (no matches)",
-            Style::default().fg(theme::muted()),
-        )));
-    }
-    for (i, item) in items.iter().enumerate().skip(start).take(inner_h) {
-        let sel = i == selected;
-        let style = if sel {
-            Style::default()
-                .fg(theme::on_accent())
-                .bg(theme::accent())
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::text())
-        };
-        let marker = if sel { "› " } else { "  " };
-        lines.push(Line::from(Span::styled(
-            format!(
-                "{marker}{}",
-                truncate_chars(item, popup.width.saturating_sub(3) as usize)
-            ),
-            style,
-        )));
-    }
-    frame.render_widget(
-        Paragraph::new(Text::from(lines))
-            .style(Style::default().bg(theme::surface()))
-            .block(popup_block(title)),
-        popup,
-    );
-}
 
 pub(crate) fn model_picker_labels_and_index(g: &TuiSessionState) -> (Vec<String>, usize) {
     let filter = g.model_picker_search.to_ascii_lowercase();
@@ -132,11 +56,11 @@ pub(crate) fn model_picker_labels_and_index(g: &TuiSessionState) -> (Vec<String>
 
 pub(crate) fn agent_picker_labels() -> Vec<String> {
     vec![
-        "@build   — full-access development".into(),
-        "@plan    — read-only analysis".into(),
-        "@review  — focused code review".into(),
-        "@fix     — bug diagnosis & fixes".into(),
-        "@test    — testing & validation".into(),
+        "@build  ·  full-access development".into(),
+        "@plan  ·  read-only analysis".into(),
+        "@review  ·  focused code review".into(),
+        "@fix  ·  bug diagnosis & fixes".into(),
+        "@test  ·  testing & validation".into(),
     ]
 }
 
@@ -160,107 +84,85 @@ fn session_picker_matches(
         .collect()
 }
 
-/// Rows the `/resume` panel needs: title, search, two rows per session (at
-/// most `max_rows` in all), the hint, and the two rules.
+/// Rows the `/resume` panel needs: the card, search, a blank row and two rows
+/// per session (at most `max_rows` in all).
 pub(crate) fn session_picker_height(g: &TuiSessionState, max_rows: u16) -> u16 {
-    let shown = session_picker_matches(g).len().max(1) as u16;
-    (5 + shown * 2).min(max_rows).max(7)
+    let shown = session_picker_matches(g).len().clamp(1, 60) as u16;
+    (popup::FRAME_H + 2 + shown * 2).min(max_rows).max(7)
 }
 
-/// The `/resume` panel, drawn in the composer's place (Claude Code style):
+/// The `/resume` panel, drawn in the composer's place:
 ///
 /// ```text
-/// ─────────────────────────────────────────────
-///  Resume a session
-///  ⌕ type to search
-/// ❯ fix the login bug
-///   3h ago · opus · main · 12.4k tokens
-///   add sharepoint sync
-///   2d ago · sonnet · 3.1k tokens
-///  ↑↓ choose · enter resume · esc cancel · 2 of 9
-/// ─────────────────────────────────────────────
+/// ╭ Resume a session ──────────────────── 2 of 9 ╮
+/// │ ⌕ type to search titles and what was said     │
+/// │                                               │
+/// │   fix the login bug                           │
+/// │   3h ago · opus · main · 12.4k tokens         │
+/// │ ❯ add sharepoint sync                         │
+/// │   2d ago · sonnet · 3.1k tokens               │
+/// ╰ ↑↓ choose · enter resume · esc cancel ────────╯
 /// ```
 pub(crate) fn render_session_picker(
     frame: &mut ratatui::Frame<'_>,
     rect: Rect,
     g: &TuiSessionState,
 ) {
-    use ratatui::widgets::{Block, Borders};
-    frame.render_widget(ClearWidget, rect);
-    let block = Block::default()
-        .borders(Borders::TOP | Borders::BOTTOM)
-        .border_style(Style::default().fg(theme::accent()));
+    let matches = session_picker_matches(g);
+    let selected = g.session_picker_index.min(matches.len().saturating_sub(1));
+    let block = popup::card(
+        "Resume a session",
+        &popup::position(selected, matches.len()),
+        "↑↓ choose · enter resume · esc cancel",
+        theme::accent(),
+        rect.width,
+    );
     let inner = block.inner(rect);
+    frame.render_widget(ClearWidget, rect);
     frame.render_widget(block, rect);
 
-    let matches = session_picker_matches(g);
     let muted = Style::default().fg(theme::muted());
-    let width = inner.width.saturating_sub(4) as usize;
+    let width = inner.width as usize;
     let mut lines: Vec<Line> = vec![
-        Line::from(Span::styled(
-            " Resume a session",
-            Style::default()
-                .fg(theme::accent())
-                .add_modifier(Modifier::BOLD),
-        )),
-        Line::from(vec![
-            Span::styled(" ⌕ ", muted),
-            if g.session_picker_search.is_empty() {
-                Span::styled("type to search titles and what was said", muted)
-            } else {
-                Span::styled(
-                    format!("{}▏", g.session_picker_search),
-                    Style::default().fg(theme::text()),
-                )
-            },
-        ]),
+        popup::search(
+            &g.session_picker_search,
+            "type to search titles and what was said",
+        ),
+        Line::default(),
     ];
-    let slots = (inner.height.saturating_sub(3) / 2).max(1) as usize;
-    let selected = g.session_picker_index.min(matches.len().saturating_sub(1));
+    let slots = (inner.height.saturating_sub(2) / 2).max(1) as usize;
     let start = selected.saturating_sub(slots - 1);
     if matches.is_empty() {
-        lines.push(Line::from(Span::styled("   no sessions match", muted)));
+        lines.push(Line::from(Span::styled("  No sessions match", muted)));
     }
     for (i, (entry, snippet)) in matches.iter().enumerate().skip(start).take(slots) {
         let sel = i == selected;
-        let title_style = if sel {
-            Style::default()
-                .fg(theme::accent())
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default().fg(theme::text())
-        };
-        lines.push(Line::from(vec![
-            Span::styled(if sel { " ❯ " } else { "   " }, title_style),
-            Span::styled(truncate_chars(&entry.label, width), title_style),
-        ]));
+        let room = width.saturating_sub(2);
+        lines.push(popup::row(
+            sel,
+            vec![Span::styled(
+                truncate_chars(&entry.label, room),
+                popup::label_style(sel),
+            )],
+            width,
+        ));
         // A match inside the conversation shows where it matched.
-        let second = snippet.as_deref().unwrap_or(&entry.meta);
-        lines.push(Line::from(Span::styled(
-            format!("   {}", truncate_chars(second, width)),
+        let second = Span::styled(
+            format!(
+                "  {}",
+                truncate_chars(snippet.as_deref().unwrap_or(&entry.meta), room)
+            ),
             if snippet.is_some() {
                 Style::default().fg(theme::accent())
             } else {
                 muted
             },
-        )));
+        );
+        lines.push(if sel {
+            popup::banded(Line::from(second), theme::select_band(), width)
+        } else {
+            Line::from(second)
+        });
     }
-    // The hint sits on the last row whatever the list length.
-    let used = lines.len() as u16;
-    for _ in used..inner.height.saturating_sub(1) {
-        lines.push(Line::default());
-    }
-    let position = if matches.is_empty() {
-        String::new()
-    } else {
-        format!(" · {} of {}", selected + 1, matches.len())
-    };
-    lines.push(Line::from(Span::styled(
-        format!(" ↑↓ choose · enter resume · esc cancel{position}"),
-        muted,
-    )));
-    frame.render_widget(
-        Paragraph::new(Text::from(lines)).style(Style::default().bg(theme::bg())),
-        inner,
-    );
+    frame.render_widget(Paragraph::new(Text::from(lines)), inner);
 }

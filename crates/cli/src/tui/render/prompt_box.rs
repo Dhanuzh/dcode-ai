@@ -3,25 +3,26 @@
 //!
 //! ```text
 //! ╭ Edit file ─────────────────────────────────╮
-//! │  a.txt | +1 -1                              │
-//! │  - line 11                                  │
-//! │  + line ELEVEN                              │
+//! │  10   line 10                               │
+//! │  11 - line 11                               │
+//! │  11 + line ELEVEN                           │
 //! │                                             │
 //! │ Do you want to make this edit to a.txt?     │
 //! │ ❯ 1. Yes                                    │
 //! │   2. Yes, and don't ask again for edit:*    │
 //! │   3. No, and tell dcode-ai what to do (esc) │
-//! ╰─────────────────────────────────────────────╯
+//! ╰ ↑↓ or 1-3 · enter choose · esc no ──────────╯
 //! ```
 
 use ratatui::{
     layout::Rect,
     style::{Color, Modifier, Style},
     text::{Line, Span, Text},
-    widgets::{Block, BorderType, Borders, Clear as ClearWidget, Padding, Paragraph},
+    widgets::{Clear as ClearWidget, Paragraph},
 };
 
 use crate::tool_ui;
+use crate::tui::popup;
 use crate::tui::render::modals::approval_hunk_lines;
 use crate::tui::render::tool_detail::{approval_diff_preview, tool_input_path, tool_input_preview};
 use crate::tui::render_helpers::{truncate_chars, wrap_text};
@@ -44,6 +45,8 @@ pub(crate) struct PromptBox {
     /// show: when the box is taller than the space, the preview above them
     /// is shortened instead of the choices being cut off.
     pub keep_tail: usize,
+    /// The keys, on the card's bottom edge.
+    pub hint: String,
 }
 
 /// The prompt that currently owns the composer area, if any.
@@ -96,18 +99,17 @@ pub(crate) fn active_prompt_box(g: &TuiSessionState, inner_w: usize) -> Option<P
             .collect();
         lines.push(Line::default());
         lines.extend(numbered_options(&c.options, c.index, inner_w));
-        lines.push(Line::default());
-        let mut hint = format!("Enter or 1-{} to choose", c.options.len());
+        let mut hint = format!("enter or 1-{} choose", c.options.len());
         if let Some(h) = &c.hint {
             hint.push_str(" · ");
             hint.push_str(h);
         }
-        lines.push(muted(hint));
         return Some(PromptBox {
             title: c.title.clone(),
             color: theme::accent(),
             lines,
             keep_tail: 0,
+            hint,
         });
     }
     if is(Modal::Rewind)
@@ -151,13 +153,12 @@ pub(crate) fn active_prompt_box(g: &TuiSessionState, inner_w: usize) -> Option<P
             .map(|s| s.label().to_string())
             .collect();
         lines.extend(numbered_options(&labels, pending.index, inner_w));
-        lines.push(Line::default());
-        lines.push(muted("Enter or 1-3 to choose · Esc cancel"));
         return Some(PromptBox {
             title: "Rewind".into(),
             color: theme::accent(),
             lines,
             keep_tail: 0,
+            hint: "enter or 1-3 choose · esc cancel".into(),
         });
     }
     if is(Modal::Backtrack) {
@@ -181,13 +182,12 @@ pub(crate) fn active_prompt_box(g: &TuiSessionState, inner_w: usize) -> Option<P
         if labels.len() > VISIBLE {
             lines.push(muted(format!("  {} messages", labels.len())));
         }
-        lines.push(Line::default());
-        lines.push(muted("↑↓ select · Enter choose · Esc cancel"));
         return Some(PromptBox {
             title: "Rewind".into(),
             color: theme::accent(),
             lines,
             keep_tail: 0,
+            hint: "↑↓ move · enter choose · esc cancel".into(),
         });
     }
     match modal {
@@ -207,13 +207,12 @@ pub(crate) fn active_prompt_box(g: &TuiSessionState, inner_w: usize) -> Option<P
         ];
         let labels: Vec<String> = PLAN_EXIT_OPTIONS.iter().map(|s| s.to_string()).collect();
         lines.extend(numbered_options(&labels, index, inner_w));
-        lines.push(Line::default());
-        lines.push(muted("Enter or 1-3 to choose · Esc keep planning"));
         return Some(PromptBox {
             title: "Ready to code?".into(),
             color: theme::accent(),
             lines,
             keep_tail: 0,
+            hint: "enter or 1-3 choose · esc keep planning".into(),
         });
     }
     None
@@ -294,18 +293,16 @@ fn question_box(g: &TuiSessionState, q: &InteractiveQuestionPayload, inner_w: us
     if let Some(row) = rows.submit {
         lines.push(option_line(row == selected, "Submit", inner_w));
     }
-    lines.push(Line::default());
     let pick = if q.multi_select {
-        "Space/Enter tick · ↑↓ move · Submit to send"
+        "space or enter tick · ↑↓ move · submit to send"
     } else {
-        "Enter select · ↑↓ move · 1-9 pick"
+        "enter choose · ↑↓ move · 1-9 pick"
     };
     let esc = if q.allow_custom {
-        " · Esc answer in chat"
+        " · esc answer in chat"
     } else {
         ""
     };
-    lines.push(muted(format!("{pick}{esc}")));
     let title = match q.header.as_deref() {
         Some(h) => format!("☐ {h}"),
         None => "☐ Question".to_string(),
@@ -315,6 +312,7 @@ fn question_box(g: &TuiSessionState, q: &InteractiveQuestionPayload, inner_w: us
         color: theme::accent(),
         lines,
         keep_tail: 0,
+        hint: format!("{pick}{esc}"),
     }
 }
 
@@ -352,21 +350,18 @@ fn btw_box(v: &crate::tui::btw::BtwView, inner_w: usize) -> PromptBox {
     };
     let start = v.scroll.min(body.len().saturating_sub(BTW_ROWS));
     lines.extend(body.iter().skip(start).take(BTW_ROWS).cloned());
-    lines.push(Line::default());
     let more = if body.len() > BTW_ROWS {
         "↑↓ scroll · "
     } else {
         ""
     };
     let state = if v.done { "" } else { "answering… · " };
-    lines.push(muted(format!(
-        "{state}{more}Esc/Enter/Space close · not added to the conversation"
-    )));
     PromptBox {
-        title: "btw".into(),
+        title: "Side question".into(),
         color: theme::accent(),
         lines,
         keep_tail: 0,
+        hint: format!("{state}{more}not added to the conversation · esc close"),
     }
 }
 
@@ -386,14 +381,12 @@ fn theme_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
         lines.push(option_line(i == g.theme_picker_index, &label, inner_w));
     }
     lines.extend(theme_preview(inner_w));
-    lines.push(muted(
-        "↑↓ preview · Enter select · Esc cancel · /theme <name> for more",
-    ));
     PromptBox {
         title: "Theme".into(),
         color: theme::accent(),
         lines,
         keep_tail: 0,
+        hint: "↑↓ preview · enter choose · /theme <name> for more · esc cancel".into(),
     }
 }
 
@@ -452,11 +445,16 @@ fn approval_box(g: &TuiSessionState, req: &ApprovalRequest, inner_w: usize) -> P
             g.approval_hunk_cursor,
             inner_w,
         ));
+        let on = g.approval_hunk_selection.iter().filter(|&&s| s).count();
         return PromptBox {
-            title: format!("{title} · choose hunks"),
+            title: format!(
+                "{title} · {on} of {} hunks",
+                g.approval_hunk_selection.len()
+            ),
             color: theme::warn(),
             lines,
             keep_tail: 0,
+            hint: "↑↓ move · space toggle · y/n accept / reject · enter apply".into(),
         };
     }
 
@@ -538,12 +536,13 @@ fn approval_box(g: &TuiSessionState, req: &ApprovalRequest, inner_w: usize) -> P
         inner_w,
     ));
     // Offered when the edit splits into more than one hunk to choose from.
+    let mut hint = "↑↓ or 1-3 · enter choose · esc no".to_string();
     if is_edit
         && crate::tui::diff_hunk::extract_approval_hunks(&req.tool, &req.input, &g.workspace_root)
             .len()
             > 1
     {
-        lines.push(muted("h choose which hunks to apply"));
+        hint = "↑↓ or 1-3 · enter choose · h choose hunks · esc no".into();
     }
     if !g.input_buffer.is_empty() {
         lines.push(muted(truncate_chars(
@@ -557,6 +556,7 @@ fn approval_box(g: &TuiSessionState, req: &ApprovalRequest, inner_w: usize) -> P
         color: theme::warn(),
         lines,
         keep_tail,
+        hint,
     }
 }
 
@@ -572,23 +572,12 @@ fn muted(text: impl Into<String>) -> Line<'static> {
 }
 
 fn option_line(selected: bool, label: &str, inner_w: usize) -> Line<'static> {
-    let text = truncate_chars(label, inner_w.saturating_sub(3));
-    if selected {
-        Line::from(vec![
-            Span::styled("❯ ", Style::default().fg(theme::accent())),
-            Span::styled(
-                text,
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ),
-        ])
-    } else {
-        Line::from(vec![
-            Span::raw("  "),
-            Span::styled(text, Style::default().fg(theme::text())),
-        ])
-    }
+    let text = truncate_chars(label, inner_w.saturating_sub(2));
+    popup::row(
+        selected,
+        vec![Span::styled(text, popup::label_style(selected))],
+        inner_w,
+    )
 }
 
 fn numbered_options(labels: &[String], selected: usize, inner_w: usize) -> Vec<Line<'static>> {
@@ -599,9 +588,9 @@ fn numbered_options(labels: &[String], selected: usize, inner_w: usize) -> Vec<L
         .collect()
 }
 
-/// Height the box needs for `pb` (content + borders), capped at `max`.
+/// Height the card needs for `pb`, capped at `max`.
 pub(crate) fn prompt_box_height(pb: &PromptBox, max: u16) -> u16 {
-    (pb.lines.len() as u16 + 1).min(max)
+    (pb.lines.len() as u16 + popup::FRAME_H).min(max)
 }
 
 /// `lines` fitted into `rows`: when they don't fit, the last `keep_tail`
@@ -636,20 +625,9 @@ pub(crate) fn fit_lines(
 
 pub(crate) fn render_prompt_box(frame: &mut ratatui::Frame<'_>, area: Rect, pb: PromptBox) {
     frame.render_widget(ClearWidget, area);
-    // One row is the top rule.
-    let rows = area.height.saturating_sub(1) as usize;
+    let rows = area.height.saturating_sub(popup::FRAME_H) as usize;
     let lines = fit_lines(pb.lines, pb.keep_tail, rows);
-    let block = Block::default()
-        // Claude's permission prompts: one rule on top, no box.
-        .borders(Borders::TOP)
-        .border_type(BorderType::Plain)
-        .border_style(Style::default().fg(pb.color))
-        .title(Span::styled(
-            format!(" {} ", pb.title),
-            Style::default().fg(pb.color).add_modifier(Modifier::BOLD),
-        ))
-        .padding(Padding::horizontal(1))
-        .style(Style::default().bg(theme::bg()));
+    let block = popup::card(&pb.title, "", &pb.hint, pb.color, area.width);
     frame.render_widget(Paragraph::new(Text::from(lines)).block(block), area);
 }
 
@@ -689,15 +667,10 @@ fn history_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
     let sel = g
         .composer_history_search_index
         .min(matches.len().saturating_sub(1));
-    let mut lines = vec![Line::from(vec![
-        Span::styled("/ ", Style::default().fg(theme::accent())),
-        Span::styled(
-            format!("{}▏", g.composer_history_search_query),
-            Style::default()
-                .fg(theme::text())
-                .add_modifier(Modifier::BOLD),
-        ),
-    ])];
+    let mut lines = vec![popup::search(
+        &g.composer_history_search_query,
+        "type to search what you sent",
+    )];
     lines.push(Line::default());
     if matches.is_empty() {
         lines.push(muted(if g.composer_history_search_items.is_empty() {
@@ -709,13 +682,12 @@ fn history_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
     for i in window(matches.len(), sel, 8) {
         lines.push(option_line(i == sel, &one_line(&matches[i]), inner_w));
     }
-    lines.push(Line::default());
-    lines.push(muted("type to search · ↑↓ select · Enter use · Esc close"));
     PromptBox {
         title: "Prompt history".into(),
         color: theme::accent(),
         lines,
         keep_tail: 0,
+        hint: "↑↓ move · enter use · esc close".into(),
     }
 }
 
@@ -734,15 +706,12 @@ fn pins_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
             inner_w,
         ));
     }
-    lines.push(Line::default());
-    lines.push(muted(
-        "↑↓ select · Enter put in the prompt · F6 copy · Backspace remove · Esc close",
-    ));
     PromptBox {
         title: "Pinned".into(),
         color: theme::accent(),
         lines,
         keep_tail: 0,
+        hint: "↑↓ move · enter put in the prompt · f6 copy · backspace remove · esc close".into(),
     }
 }
 
@@ -753,15 +722,7 @@ fn branch_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
         &g.branch_picker_query,
     );
     let sel = g.branch_picker_index.min(shown.len().saturating_sub(1));
-    let mut lines = vec![Line::from(vec![
-        Span::styled("/ ", Style::default().fg(theme::accent())),
-        Span::styled(
-            format!("{}▏", g.branch_picker_query),
-            Style::default()
-                .fg(theme::text())
-                .add_modifier(Modifier::BOLD),
-        ),
-    ])];
+    let mut lines = vec![popup::search(&g.branch_picker_query, "type to filter")];
     lines.push(Line::default());
     if shown.is_empty() {
         lines.push(muted("no matching branch"));
@@ -770,15 +731,12 @@ fn branch_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
         let name = &g.branch_picker_branches[shown[i]];
         lines.push(option_line(i == sel, name, inner_w));
     }
-    lines.push(Line::default());
-    lines.push(muted(
-        "type to filter · ↑↓ select · Enter switch · Esc cancel",
-    ));
     PromptBox {
         title: "Branch".into(),
         color: theme::accent(),
         lines,
         keep_tail: 0,
+        hint: "↑↓ move · enter switch · esc cancel".into(),
     }
 }
 
@@ -793,13 +751,12 @@ fn permission_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
         g.permission_picker_index.min(labels.len() - 1),
         inner_w,
     ));
-    lines.push(Line::default());
-    lines.push(muted("↑↓ select · Enter choose · Esc cancel"));
     PromptBox {
         title: "Permissions".into(),
         color: theme::accent(),
         lines,
         keep_tail: 0,
+        hint: "↑↓ move · enter choose · esc cancel".into(),
     }
 }
 
@@ -828,13 +785,12 @@ fn oauth_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
             Style::default().fg(theme::text()),
         ),
     ]));
-    lines.push(Line::default());
-    lines.push(muted("Ctrl+V paste · Enter sign in · Esc cancel"));
     PromptBox {
         title: "Sign in to Claude".into(),
         color: theme::accent(),
         lines,
         keep_tail: 0,
+        hint: "ctrl+v paste · enter sign in · esc cancel".into(),
     }
 }
 
@@ -857,7 +813,7 @@ fn find_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
         format!("{} of {n}", sel + 1)
     };
     let mut lines = vec![Line::from(vec![
-        Span::styled("/ ", Style::default().fg(theme::accent())),
+        Span::styled("⌕ ", Style::default().fg(theme::accent())),
         Span::styled(
             format!("{query}▏"),
             Style::default()
@@ -915,19 +871,28 @@ fn find_box(g: &TuiSessionState, inner_w: usize) -> PromptBox {
             pos = b;
         }
         spans.push(Span::styled(shown[pos..].to_string(), base));
-        lines.push(Line::from(spans));
+        lines.push(if i == sel {
+            // The match keeps its own colours on the band.
+            let used: usize = spans.iter().map(|s| s.width()).sum();
+            spans.push(Span::raw(" ".repeat(inner_w.saturating_sub(used))));
+            for s in spans.iter_mut().filter(|s| s.style.bg.is_none()) {
+                s.style = s.style.bg(theme::select_band());
+            }
+            Line::from(spans)
+        } else {
+            Line::from(spans)
+        });
     }
-    lines.push(Line::default());
-    lines.push(muted(if n == 0 && !query.trim().is_empty() {
-        "Ctrl+S search past sessions · Esc close"
-    } else {
-        "Enter go to · ↓ / ↑ next / previous · Ctrl+S past sessions · Esc close"
-    }));
     PromptBox {
         title: "Find in conversation".into(),
         color: theme::accent(),
         lines,
         keep_tail: 0,
+        hint: if n == 0 && !query.trim().is_empty() {
+            "ctrl+s search past sessions · esc close".into()
+        } else {
+            "enter go to · ↓ / ↑ next / previous · ctrl+s past sessions · esc close".into()
+        },
     }
 }
 
@@ -956,6 +921,7 @@ mod tests {
                     .map(|s| s.content.as_ref())
                     .collect::<String>()
             })
+            .chain(std::iter::once(pb.hint.clone()))
             .collect::<Vec<_>>()
             .join("\n")
     }

@@ -246,7 +246,13 @@ fn render(f: &mut Frame, selected: usize, states: &[RowState], status: Option<&s
     let popup = centered_rect(84, 10, area);
     f.render_widget(Clear, popup);
 
-    let block = super::render_helpers::popup_block("Sign in to dcode-ai");
+    let block = super::popup::card(
+        "Sign in to dcode-ai",
+        &super::popup::position(selected, OAUTH_CHOICES.len()),
+        "↑↓ or 1-5 choose · enter continue · esc cancel",
+        theme::accent(),
+        popup.width,
+    );
     let inner = block.inner(popup);
     f.render_widget(block, popup);
 
@@ -262,31 +268,25 @@ fn render(f: &mut Frame, selected: usize, states: &[RowState], status: Option<&s
     for (idx, c) in OAUTH_CHOICES.iter().enumerate() {
         let active = idx == selected;
         let state = states.get(idx).cloned().unwrap_or(RowState::Ready);
-        let title = if active {
-            Style::default()
-                .fg(theme::on_accent())
-                .bg(theme::accent())
-                .add_modifier(Modifier::BOLD)
-        } else {
-            Style::default()
-                .fg(theme::text())
-                .add_modifier(Modifier::BOLD)
-        };
+        let title = super::popup::label_style(active).add_modifier(Modifier::BOLD);
         let state_style = match state {
             RowState::SignedIn => Style::default().fg(theme::success()),
             RowState::Ready => Style::default().fg(theme::accent()),
             RowState::Blocked(_) => Style::default().fg(theme::warn()),
         };
-        let prefix = if active { "›" } else { " " };
-        lines.push(Line::from(vec![
-            Span::styled(format!("{prefix} {} {:<16}", idx + 1, c.title), title),
-            Span::raw("  "),
-            Span::styled(
-                format!("{:<12}", state.label(c.login.is_none())),
-                state_style,
-            ),
-            Span::styled(c.subtitle, muted),
-        ]));
+        lines.push(super::popup::row(
+            active,
+            vec![
+                Span::styled(format!("{}. {:<16}", idx + 1, c.title), title),
+                Span::raw("  "),
+                Span::styled(
+                    format!("{:<12}", state.label(c.login.is_none())),
+                    state_style,
+                ),
+                Span::styled(c.subtitle, muted),
+            ],
+            inner.width as usize,
+        ));
     }
 
     lines.push(Line::from(""));
@@ -300,10 +300,6 @@ fn render(f: &mut Frame, selected: usize, states: &[RowState], status: Option<&s
         lines.push(Line::from(Span::styled(text, Style::default().fg(color))));
         lines.push(Line::from(""));
     }
-    lines.push(Line::from(Span::styled(
-        "↑↓ or 1–3 select · Enter continue · Esc cancel",
-        muted,
-    )));
 
     f.render_widget(
         Paragraph::new(lines)

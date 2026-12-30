@@ -20,8 +20,8 @@ No API keys · no Electron · no Node · MIT
 
 <br>
 
-<img src="docs/assets/demo.gif" alt="A real dcode-ai session: asked to fix a failing Python test, it reads the code, runs the test, finds that the date was parsed month-first, edits one line and runs the test again, which now passes" width="860">
-<br><sub>A real session, 17 seconds, rendered with <code>dcode-ai replay --gif</code>.</sub>
+<img src="docs/assets/demo.gif" alt="A real dcode-ai session: told that a 25% coupon takes off too little, it reads two files in one step, finds that the code divides by the percentage, fixes one line, asks before running the tests, and ends with “1 file changed +1 −1 · tests passed”" width="860">
+<br><sub>A real session. Waiting for the model plays at 2.5× speed; make a GIF of yours with <code>dcode-ai replay --gif</code>.</sub>
 
 </div>
 
@@ -285,13 +285,13 @@ Watch your agents work as animated pixel-art people at their desks, typing, read
 <br><sub>Every <code>/</code> command shows its options as you type.</sub>
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/command-palette.png" alt="The Ctrl+P palette searching for 'check': /checkpoint first among commands, then matching project files">
+<img src="docs/assets/command-palette.png" alt="The Ctrl+P palette searching for 'check': /checkpoint first among commands, with its full description, then your checkpoints">
 <br><sub><kbd>Ctrl</kbd>+<kbd>P</kbd> searches and runs commands, prompts, files, text (<code>#</code>), settings (<code>:</code>), sessions, checkpoints and videos (<code>!</code>) — what you use most comes first.</sub>
 </td>
 </tr>
 <tr>
 <td valign="top">
-<img src="docs/assets/sessions.png" alt="A checkpoint taken, a $5 budget set, a fact pinned and the checkpoint list, in the dcode-ai terminal">
+<img src="docs/assets/sessions.png" alt="The line that ends a task (time, files changed, tests passed), then a checkpoint taken, a $5 budget set, a fact pinned and the checkpoint list">
 <br><sub><code>/checkpoint</code>, <code>/budget</code> and <code>/pin</code>: snapshots, a cost limit that asks, facts that survive compaction.</sub>
 </td>
 <td valign="top">
@@ -447,6 +447,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **Comfortable to read:** long tool output shows its start and end, code blocks have labels, copy (`/copy code`) and line numbers, math (`$x^2$`, `\(x^2\)`, `$$\sum$$`, `\[\sum\]`) reads as `x²` and `∑`, prose wraps at a readable width, stray model markup is hidden, and the status line never cuts off the model name.
 - **Small mercies:** after a turn a cheap model guesses your next message, shown dimmed in the empty prompt (`Tab` takes it; `[ui] prompt_suggestions = false` turns it off); `Esc` before the reply starts takes your message (and its images) back into the prompt — it never reaches the conversation; `Tab` after `/models `, `/theme `, `/mcp test|reconnect ` or `/agents ` offers your models, themes, servers and agents (`/agents <name>` shows that agent's file); a compaction that fails or falls back to a plain extract says so.
 - **`/insights`:** what the agent did in this project — calls, failure rate, median and slowest time per tool, the slowest calls, approvals and errors, then cost by model and cache hits; `/insights session` for this conversation only.
+- **Easy to follow:** runs of file reads and searches are one line (`Ctrl+O` opens them), your own messages stand out on a band, and each task ends with what changed: `✓ Done in 32s · 1 file changed +1 −1 · tests passed`. The footer shows how full the context is (`▰▰▰▱▱ 58%`), and the start screen offers to pick up your last session.
 - **A dashboard your way:** resize panels with Alt+←/→ (or drag), hide them with `/dashboard left|right off`, zoom any panel with Alt+Z, side-by-side diffs on wide screens, and `[`/`]` to jump between prompts in the transcript view.
 - **Editing screen recordings:** cuts and zooms come from where the screen changes (`/video autoedit`), `/video check` reports narration that overruns its footage before you render, `/video timeline` draws the edit as a time bar and `/video nudge` moves a line or zoom; narration can be anchored to text on the page. `record_pause` / `record_resume` keep sign-ins and waiting out of the take; WSL screen recording runs at about 15 frames a second; recordings may run 30 minutes.
 - **Video extras:** a brand kit (logo, colours, font, intro/outro), YouTube chapters and a ready description, `/video doc` how-to guides from recordings, `/video render all`, and GPU encoding when available.

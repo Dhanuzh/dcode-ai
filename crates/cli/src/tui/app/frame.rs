@@ -62,7 +62,10 @@ pub(super) fn draw_session_pane(
     let slash_h = if prompt.is_some() {
         0
     } else if slash_panel_visible(&g.input_buffer) && !slash_filtered.is_empty() {
-        slash_panel_height(slash_filtered.len())
+        let i = g.slash_menu_index.min(slash_filtered.len() - 1);
+        let extra =
+            crate::tui::render::modals::slash_extra_rows(slash_filtered, i, area.width as usize);
+        slash_panel_height(slash_filtered.len(), extra)
     } else if !at_matches.is_empty() {
         crate::tui::composer_input::at_panel_height(at_matches.len())
     } else {
@@ -241,12 +244,15 @@ pub(super) fn draw_session_pane(
     }
 
     // ── Slash command panel / @ mention panel ──
+    g.panel_area = None;
     if panel_r.height > 0 {
         if slash_panel_visible(&g.input_buffer) && !slash_filtered.is_empty() {
-            render_slash_panel(frame, panel_r, slash_filtered, g.slash_menu_index);
+            g.panel_area = Some(panel_r);
+            g.panel_rows = render_slash_panel(frame, panel_r, slash_filtered, g.slash_menu_index);
         } else if !at_matches.is_empty() {
             let query = crate::tui::composer_input::at_query(&g.input_buffer, g.cursor_char_idx);
-            render_at_panel(frame, panel_r, at_matches, g.at_menu_index, &query);
+            g.panel_area = Some(panel_r);
+            g.panel_rows = render_at_panel(frame, panel_r, at_matches, g.at_menu_index, &query);
         }
     }
 
@@ -255,13 +261,13 @@ pub(super) fn draw_session_pane(
         // The `Ctrl+F` results, for clicks (when the whole box fits).
         if dashboard
             && g.active_modal() == Some(Modal::Find)
-            && pb.lines.len() < inp_r.height as usize
+            && pb.lines.len() + 2 <= inp_r.height as usize
         {
             use crate::tui::render::prompt_box::{FIND_FIRST_RESULT_LINE, find_window};
             let n = g.transcript_matches().len();
             let (first, count) = find_window(g.transcript_search_index.min(n.saturating_sub(1)), n);
             if count > 0 {
-                // One row for the top rule.
+                // One row for the top edge.
                 let rows = Rect::new(
                     inp_r.x,
                     inp_r.y + 1 + FIND_FIRST_RESULT_LINE,
@@ -319,28 +325,28 @@ pub(super) fn draw_session_pane(
         render_list_picker(
             frame,
             area,
-            "model",
+            "Model",
             &model_labels,
             visual_idx,
-            &g.model_picker_search,
+            Some(&g.model_picker_search),
         );
     } else if modal == Some(Modal::AgentPicker) {
         render_list_picker(
             frame,
             area,
-            "agent",
+            "Agent",
             &agent_picker_labels(),
             g.agent_picker_index,
-            "",
+            None,
         );
     } else if modal == Some(Modal::ProjectPicker) {
         render_list_picker(
             frame,
             area,
-            "project",
+            "Project",
             &project_picker_labels(g),
             g.project_picker_index,
-            "",
+            None,
         );
     } else if modal == Some(Modal::Info) {
         render_info_modal(frame, area, g);

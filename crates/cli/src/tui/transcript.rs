@@ -281,6 +281,7 @@ pub(crate) fn render_blocks_range_with_hits(
     // A long history (resume): render slices on every core — markdown and
     // syntax colours for a thousand messages take a second on one.
     let n = end.saturating_sub(start);
+    let groups = &step_groups(state, start, end);
     let cores = std::thread::available_parallelism()
         .map(|c| c.get())
         .unwrap_or(1);
@@ -294,7 +295,12 @@ pub(crate) fn render_blocks_range_with_hits(
                     scope.spawn(move || {
                         let (mut l, mut h) = (Vec::new(), Vec::new());
                         for idx in from..to {
-                            render_block(&state.blocks[idx], idx, state, w, &mut l, &mut h);
+                            match groups.get(&idx) {
+                                None => {
+                                    render_block(&state.blocks[idx], idx, state, w, &mut l, &mut h)
+                                }
+                                Some(g) => render_group(g, state, w, &mut l, &mut h),
+                            }
                         }
                         (l, h)
                     })
@@ -312,10 +318,213 @@ pub(crate) fn render_blocks_range_with_hits(
     } else {
         for (offset, block) in state.blocks[start..end].iter().enumerate() {
             let idx = start + offset;
-            render_block_cached(block, idx, state, w, &mut lines, &mut hits);
+            match groups.get(&idx) {
+                None => render_block_cached(block, idx, state, w, &mut lines, &mut hits),
+                Some(g) => render_group(g, state, w, &mut lines, &mut hits),
+            }
         }
     }
     collapse_blank_runs(lines, hits)
+}
+
+/// A step that belongs in a group: a finished look at the code, folded.
+fn groupable(state: &TuiSessionState, b: &DisplayBlock) -> bool {
+    matches!(b, DisplayBlock::ToolDone { name, call_id, ok: true, .. }
+        if step_kind(name).is_some() && state.is_tool_block_collapsed_for(call_id, name))
+}
+
+/// Draws nothing, so it doesn't end a run of steps.
+fn draws_nothing(b: &DisplayBlock) -> bool {
+    matches!(b, DisplayBlock::ApprovalResolved { approved: true, .. })
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum StepKind {
+    Read,
+    Search,
+    List,
+    Lookup,
+}
+
+fn step_kind(name: &str) -> Option<StepKind> {
+    Some(match name {
+        "Read" | "read_file" => StepKind::Read,
+        "Grep" | "search" | "search_code" | "Glob" => StepKind::Search,
+        "List" | "list_directory" => StepKind::List,
+        "code_intel" | "code_intel_tool" => StepKind::Lookup,
+        _ => return None,
+    })
+}
+
+/// Runs of two or more reads and searches among blocks `start..end`: the first
+/// one's index has the run's members, the others an empty list (not drawn).
+fn step_groups(
+    state: &TuiSessionState,
+    start: usize,
+    end: usize,
+) -> std::collections::HashMap<usize, Vec<usize>> {
+    let mut out = std::collections::HashMap::new();
+    if state.focus_view {
+        return out;
+    }
+    let mut run: Vec<usize> = Vec::new();
+    let mut close = |run: &mut Vec<usize>| {
+        if run.len() > 1 {
+            for &i in &run[1..] {
+                out.insert(i, Vec::new());
+            }
+            out.insert(run[0], std::mem::take(run));
+        }
+        run.clear();
+    };
+    for i in start..end.min(state.blocks.len()) {
+        let b = &state.blocks[i];
+        if groupable(state, b) {
+            run.push(i);
+        } else if !draws_nothing(b) {
+            close(&mut run);
+        }
+    }
+    close(&mut run);
+    out
+}
+
+/// Where to stop flushing blocks to the scrollback (`flushed..target` are
+/// ready): before a run of steps at the end that may still grow.
+pub(crate) fn hold_open_group(state: &TuiSessionState, flushed: usize, target: usize) -> usize {
+    // Something that ends the run already follows it.
+    if let Some(next) = state.blocks.get(target)
+        && !matches!(next, DisplayBlock::ToolRunning { name, .. } if step_kind(name).is_some())
+    {
+        return target;
+    }
+    let mut at = target;
+    for i in (flushed..target).rev() {
+        let b = &state.blocks[i];
+        if groupable(state, b) {
+            at = i;
+        } else if !draws_nothing(b) {
+            break;
+        }
+    }
+    at
+}
+
+/// `● Read 6 files, searched 3 times` and what they were.
+fn render_group(
+    members: &[usize],
+    state: &TuiSessionState,
+    w: usize,
+    lines: &mut Vec<Line<'static>>,
+    hits: &mut Vec<LineAnswerHit>,
+) {
+    if members.is_empty() {
+        return;
+    }
+    let mut ids = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let mut files = std::collections::HashSet::new();
+    let (mut searches, mut lists, mut lookups) = (0, 0, 0);
+    for &i in members {
+        let DisplayBlock::ToolDone {
+            name,
+            call_id,
+            input,
+            ..
+        } = &state.blocks[i]
+        else {
+            continue;
+        };
+        ids.push(call_id.clone());
+        let path = crate::tui::render::tool_detail::tool_input_path(name, input);
+        let short = |p: &str| {
+            let t = p.trim_end_matches(['/', '\\']);
+            t.rsplit(['/', '\\']).next().unwrap_or(t).to_string()
+        };
+        let what = match step_kind(name) {
+            Some(StepKind::Read) => {
+                let p = path.unwrap_or_else(|| call_id.clone());
+                let what = short(&p);
+                files.insert(p);
+                what
+            }
+            Some(StepKind::List) => {
+                lists += 1;
+                format!("{}/", short(path.as_deref().unwrap_or(".")))
+            }
+            kind => {
+                if kind == Some(StepKind::Lookup) {
+                    lookups += 1;
+                } else {
+                    searches += 1;
+                }
+                let v: serde_json::Value = serde_json::from_str(input).unwrap_or_default();
+                ["pattern", "query", "symbol", "name"]
+                    .iter()
+                    .find_map(|k| v[*k].as_str())
+                    .map(|p| format!("“{}”", truncate_chars(p, 24)))
+                    .unwrap_or_default()
+            }
+        };
+        if !what.is_empty() && !names.contains(&what) {
+            names.push(what);
+        }
+    }
+    let mut parts = Vec::new();
+    if !files.is_empty() {
+        parts.push(format!("read {}", count_noun(files.len(), "file", "files")));
+    }
+    if searches > 0 {
+        parts.push(format!(
+            "searched {}",
+            count_noun(searches, "time", "times")
+        ));
+    }
+    if lists > 0 {
+        parts.push(format!("listed {}", count_noun(lists, "folder", "folders")));
+    }
+    if lookups > 0 {
+        parts.push(format!(
+            "looked up {}",
+            count_noun(lookups, "symbol", "symbols")
+        ));
+    }
+    let mut head = parts.join(", ");
+    if let Some(c) = head.get(..1) {
+        head = format!("{}{}", c.to_uppercase(), &head[1..]);
+    }
+    let open = Some(LineClickHit::OpenGroup(ids));
+    push_transcript_line(lines, hits, Line::default(), None);
+    push_transcript_line(
+        lines,
+        hits,
+        Line::from(vec![
+            bullet(theme::success()),
+            Span::styled(head, Style::default().fg(theme::text()).add_modifier(BOLD)),
+        ]),
+        open.clone(),
+    );
+    // In a narrow pane the names matter more than the hint.
+    let hint = if w < 60 {
+        " (ctrl+o)"
+    } else {
+        " (ctrl+o to expand)"
+    };
+    push_transcript_line(
+        lines,
+        hits,
+        result_line(
+            true,
+            vec![
+                Span::styled(
+                    truncate_chars(&names.join(", "), w.saturating_sub(8 + hint.len())),
+                    Style::default().fg(theme::muted()),
+                ),
+                Span::styled(hint, dim()),
+            ],
+        ),
+        open,
+    );
 }
 
 /// For a width-resize reflow, return the first block index to re-emit so the
@@ -366,9 +575,13 @@ pub(crate) fn transcript_lines_and_hits_from(
     let mut hits: Vec<LineAnswerHit> = Vec::new();
 
     let start = start.min(state.blocks.len());
+    let groups = step_groups(state, start, state.blocks.len());
     for (offset, block) in state.blocks[start..].iter().enumerate() {
         let idx = start + offset;
-        render_block_cached(block, idx, state, w, &mut lines, &mut hits);
+        match groups.get(&idx) {
+            None => render_block_cached(block, idx, state, w, &mut lines, &mut hits),
+            Some(g) => render_group(g, state, w, &mut lines, &mut hits),
+        }
     }
 
     // ── Streaming thinking ── `✻ Thinking…` with the last few lines.
@@ -851,7 +1064,7 @@ pub(crate) fn hidden_in_focus(block: &DisplayBlock) -> bool {
             | DisplayBlock::Thinking(_)
             | DisplayBlock::System(_)
             | DisplayBlock::Notice { .. }
-            | DisplayBlock::TurnSummary(_)
+            | DisplayBlock::TurnSummary { .. }
             | DisplayBlock::AgentsLaunched { .. }
             | DisplayBlock::ApprovalResolved { .. }
     )
@@ -870,9 +1083,10 @@ fn render_block(
     }
     match block {
         DisplayBlock::User(content) => {
-            // `> prompt`, muted, wrapped lines indented under the text.
+            // `> prompt`, bold on a soft band, so your turns stand out.
             push_transcript_line(lines, hits, Line::default(), None);
-            let style = Style::default().fg(theme::muted());
+            let style = Style::default().fg(theme::text()).add_modifier(BOLD);
+            let mark = Style::default().fg(theme::accent()).add_modifier(BOLD);
             let mut first_row = true;
             // `/dive …` as typed, not the page of instructions it stands for.
             let dive = content
@@ -886,7 +1100,11 @@ fn render_block(
                     push_transcript_line(
                         lines,
                         hits,
-                        Line::from(vec![Span::styled(prefix, style), Span::styled(wl, style)]),
+                        crate::tui::popup::banded(
+                            Line::from(vec![Span::styled(prefix, mark), Span::styled(wl, style)]),
+                            theme::prompt_band(),
+                            w,
+                        ),
                         None,
                     );
                 }
@@ -1385,17 +1603,40 @@ fn render_block(
                 );
             }
         }
-        DisplayBlock::TurnSummary(text) => {
+        DisplayBlock::TurnSummary { text, end } => {
+            use crate::tui::turn_recap::TurnEnd;
             push_transcript_line(lines, hits, Line::default(), None);
-            push_transcript_line(
-                lines,
-                hits,
-                Line::from(vec![
-                    Span::styled("✓ ", Style::default().fg(theme::success())),
-                    Span::styled(truncate_chars(text, w.saturating_sub(4)), dim()),
-                ]),
-                None,
-            );
+            let (mark, color) = match end {
+                TurnEnd::Done => ("✓ ", theme::success()),
+                TurnEnd::Stopped => ("■ ", theme::warn()),
+                TurnEnd::Failed => ("✗ ", theme::error()),
+            };
+            let muted = Style::default().fg(theme::muted());
+            for (i, l) in text.lines().enumerate() {
+                let mut spans = vec![if i == 0 {
+                    Span::styled(mark, Style::default().fg(color))
+                } else {
+                    Span::raw("  ")
+                }];
+                // What needs a look stands out from the rest.
+                for (k, part) in truncate_chars(l, w.saturating_sub(4))
+                    .split(" · ")
+                    .enumerate()
+                {
+                    if k > 0 {
+                        spans.push(Span::styled(" · ", dim()));
+                    }
+                    let style = if part == "tests failed" {
+                        Style::default().fg(theme::error())
+                    } else if i == 0 && (k == 0 || part.contains(" changed +")) {
+                        Style::default().fg(theme::text())
+                    } else {
+                        muted
+                    };
+                    spans.push(Span::styled(part.to_string(), style));
+                }
+                push_transcript_line(lines, hits, Line::from(spans), None);
+            }
         }
         DisplayBlock::Question(q) => {
             // Asked and answered, Claude-style: `⏺ question` / `⎿ answer`.
@@ -1686,6 +1927,79 @@ mod tests {
             })
             .collect::<Vec<_>>()
             .join("\n")
+    }
+
+    fn step(name: &str, id: &str, input: &str, ok: bool) -> DisplayBlock {
+        DisplayBlock::ToolDone {
+            name: name.into(),
+            call_id: id.into(),
+            input: input.into(),
+            ok,
+            detail: "a\nb\nc".into(),
+        }
+    }
+
+    #[test]
+    fn reads_in_a_row_become_one_line() {
+        let mut st = state_with_assistant_block("Looking.");
+        st.blocks.extend([
+            step("read_file", "1", r#"{"path":"src/a.rs"}"#, true),
+            DisplayBlock::ApprovalResolved {
+                tool: "read_file".into(),
+                approved: true,
+            },
+            step("read_file", "2", r#"{"path":"src/b.rs"}"#, true),
+            step("read_file", "3", r#"{"path":"src/b.rs"}"#, true),
+            step("search_code", "4", r#"{"pattern":"fn main"}"#, true),
+            step("read_file", "5", r#"{"path":"gone.rs"}"#, false),
+            step("read_file", "6", r#"{"path":"c.rs"}"#, true),
+        ]);
+        let n = st.blocks.len();
+        let text = flat(&render_blocks_range(&st, 0, n, 100));
+        assert!(text.contains("● Read 2 files, searched 1 time"), "{text}");
+        assert!(text.contains("a.rs, b.rs, “fn main”"), "{text}");
+        // A failure is never folded away, and one read alone stays itself.
+        assert!(text.contains("Read(gone.rs)"), "{text}");
+        assert!(text.contains("Error: a"), "{text}");
+        assert!(text.contains("Read(c.rs)"), "{text}");
+        // The live pane shows the same.
+        let (live, hits) = transcript_lines_and_hits_from(&st, 100, 0);
+        assert!(flat(&live).contains("Read 2 files, searched 1 time"));
+        assert!(
+            hits.iter()
+                .flatten()
+                .any(|h| matches!(h, LineClickHit::OpenGroup(ids) if ids.len() == 4))
+        );
+        // Ctrl+O: every step, with its output.
+        st.toggle_all_tool_blocks();
+        let text = flat(&render_blocks_range(&st, 0, n, 100));
+        assert!(!text.contains("Read 2 files"), "{text}");
+        assert!(text.contains("Read(src/a.rs)"), "{text}");
+    }
+
+    #[test]
+    fn a_growing_run_waits_to_go_into_the_scrollback() {
+        let mut st = state_with_assistant_block("Looking.");
+        st.blocks
+            .push(step("read_file", "1", r#"{"path":"a.rs"}"#, true));
+        st.blocks
+            .push(step("read_file", "2", r#"{"path":"b.rs"}"#, true));
+        assert_eq!(hold_open_group(&st, 0, 3), 1);
+        assert_eq!(hold_open_group(&st, 2, 3), 2, "never back past what is out");
+        let running = |name: &str| DisplayBlock::ToolRunning {
+            name: name.into(),
+            call_id: "9".into(),
+            input: "{}".into(),
+            output: String::new(),
+        };
+        st.blocks.push(running("read_file"));
+        assert_eq!(hold_open_group(&st, 0, 3), 1, "the next read may join");
+        st.blocks.pop();
+        st.blocks.push(running("execute_bash"));
+        assert_eq!(hold_open_group(&st, 0, 3), 3, "a command ends the run");
+        st.blocks.pop();
+        st.blocks.push(DisplayBlock::Assistant("Found it.".into()));
+        assert_eq!(hold_open_group(&st, 0, 4), 4);
     }
 
     #[test]

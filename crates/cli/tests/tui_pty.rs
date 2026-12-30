@@ -223,7 +223,7 @@ impl Tui {
 fn typing_pasting_modes_and_dashboard() {
     let (_dir, home, ws) = setup();
     let mut tui = Tui::start(&home, &ws);
-    tui.wait_for("Welcome to dcode-ai");
+    tui.wait_for("explain this project");
     tui.wait_for("? for shortcuts");
 
     // Typing shows up in the prompt.

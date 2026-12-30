@@ -284,11 +284,7 @@ impl Timeline {
                     && let Some(s) = self.steps.get_mut(i)
                 {
                     s.ok = Some(output.success);
-                    let text = if output.success {
-                        output.output.clone()
-                    } else {
-                        output.error.clone().unwrap_or_default()
-                    };
+                    let text = output.text();
                     let excerpt: String = text.chars().take(1_500).collect();
                     s.detail = format!("{}\n\n── result ──\n{excerpt}", s.detail);
                 }

@@ -151,11 +151,7 @@ pub fn event_update(ev: &AgentEvent, tools: &mut HashMap<String, String>) -> Vec
             })]
         }
         AgentEvent::ToolCallCompleted { call_id, output } => {
-            let text = if output.success {
-                output.output.clone()
-            } else {
-                output.error.clone().unwrap_or_else(|| "failed".into())
-            };
+            let text = output.text();
             let shown: String = text.chars().take(4_000).collect();
             let mut out = vec![json!({
                 "sessionUpdate": "tool_call_update",

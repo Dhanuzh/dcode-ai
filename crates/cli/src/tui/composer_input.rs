@@ -25,10 +25,10 @@ pub(crate) fn at_panel_height(n: usize) -> u16 {
     if n == 0 {
         return 0;
     }
-    n.min(AT_PANEL_ROWS) as u16
+    n.min(AT_PANEL_ROWS) as u16 + crate::tui::popup::FRAME_H
 }
 
-/// Rows the `@` file list shows at once (no border, like Claude Code).
+/// Rows the `@` file list shows at once (inside its card).
 pub(crate) const AT_PANEL_ROWS: usize = 8;
 
 /// What was typed after the `@` before the cursor.
@@ -98,7 +98,7 @@ pub(crate) fn composer_chrome_height(
     let slash_filtered = filter_slash_entries(slash_entries, buffer);
     let at_matches = at_completion_matches(workspace_files, buffer, cursor_char_idx);
     let slash_h = if slash_panel_visible(buffer) {
-        slash_panel_height(slash_filtered.len())
+        slash_panel_height(slash_filtered.len(), 0)
     } else {
         0
     };

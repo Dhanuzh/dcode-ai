@@ -488,10 +488,8 @@ pub(super) fn render_footer(frame: &mut ratatui::Frame<'_>, rect: Rect, g: &TuiS
     frame.render_widget(Paragraph::new(Line::from(left)), rect);
 }
 
-/// Context use for the footer, like Claude Code: nothing below half full,
-/// then how far automatic compaction is (`compact_at` = its point as % of
-/// the window); amber in the last 10 points before it. Compaction runs on
-/// its own, so there is no "/compact" nag.
+/// `▰▰▰▱▱ 58%`: how full the context window is, amber from ten points before
+/// the automatic compaction on, when it also says so.
 fn context_note(
     tokens: u64,
     window: u64,
@@ -500,17 +498,26 @@ fn context_note(
     if window == 0 || tokens == 0 {
         return None;
     }
+    const CELLS: u64 = 5;
     let used = tokens.min(window) * 100 / window;
     let compact_at = compact_at.clamp(10, 100);
-    if used < 50 {
-        return None;
-    }
+    // Any use shows: an empty bar would read as nothing sent.
+    let lit = (used * CELLS).div_ceil(100).clamp(1, CELLS) as usize;
+    let bar = format!(
+        "{}{} {used}%",
+        "▰".repeat(lit),
+        "▱".repeat(CELLS as usize - lit)
+    );
     if used >= compact_at {
-        return Some(("compacting soon".into(), Some(theme::warn())));
+        Some((format!("{bar} · compacting soon"), Some(theme::warn())))
+    } else if compact_at - used <= 10 {
+        Some((
+            format!("{bar} · compacts at {compact_at}%"),
+            Some(theme::warn()),
+        ))
+    } else {
+        Some((bar, None))
     }
-    let left = compact_at - used;
-    let text = format!("{left}% until auto-compact");
-    Some((text, (left <= 10).then(theme::warn)))
 }
 
 #[cfg(test)]
@@ -519,14 +526,15 @@ mod tests {
 
     #[test]
     fn context_note_warns_near_the_limit() {
-        assert_eq!(context_note(40, 100, 77), None);
-        let calm = context_note(60, 100, 77).unwrap();
-        assert_eq!(calm.0, "17% until auto-compact");
-        assert!(calm.1.is_none());
+        assert_eq!(context_note(0, 100, 77), None);
+        assert_eq!(context_note(1, 1000, 77).unwrap().0, "▰▱▱▱▱ 0%");
+        let calm = context_note(58, 100, 77).unwrap();
+        assert_eq!(calm, ("▰▰▰▱▱ 58%".to_string(), None));
         let near = context_note(70, 100, 77).unwrap();
         assert!(near.1.is_some(), "amber close to the point");
-        assert_eq!(context_note(80, 100, 77).unwrap().0, "compacting soon");
-        assert!(!context_note(95, 100, 77).unwrap().0.contains("/compact"));
+        assert!(near.0.contains("compacts at 77%"), "{}", near.0);
+        let over = context_note(80, 100, 77).unwrap().0;
+        assert!(over.contains("compacting soon"), "{over}");
     }
 
     #[test]

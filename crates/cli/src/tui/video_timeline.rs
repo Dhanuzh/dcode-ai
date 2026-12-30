@@ -13,7 +13,7 @@ use ratatui::{
 };
 
 use crate::tui::layout::centered_rect;
-use crate::tui::render_helpers::{popup_block, truncate_chars};
+use crate::tui::render_helpers::truncate_chars;
 use crate::tui::theme;
 
 #[derive(Debug, Clone, PartialEq)]
@@ -103,10 +103,7 @@ pub fn render(frame: &mut ratatui::Frame<'_>, area: Rect, ed: &VideoTimelineEdit
             .round()
             .clamp(0.0, (track_w - 1) as f64) as usize
     };
-    let mut lines = vec![Line::from(Span::styled(
-        "↑↓ pick · ←→ move 0.1 s (Shift 1 s) · Enter save · Esc cancel",
-        Style::default().fg(theme::muted()),
-    ))];
+    let mut lines = Vec::new();
     // The picked item's place on the whole recording.
     let mut track: Vec<char> = vec!['─'; track_w];
     for (i, _) in &ed.items {
@@ -132,7 +129,7 @@ pub fn render(frame: &mut ratatui::Frame<'_>, area: Rect, ed: &VideoTimelineEdit
     for (n, (item, was)) in ed.items.iter().enumerate().skip(start).take(rows) {
         let picked = n == ed.index;
         let moved = (item.at - was).abs() > 1e-6;
-        let mark = if picked { "▶ " } else { "  " };
+        let mark = if picked { "❯ " } else { "  " };
         let delta = if moved {
             format!(" ({:+.1} s)", item.at - was)
         } else {
@@ -158,9 +155,13 @@ pub fn render(frame: &mut ratatui::Frame<'_>, area: Rect, ed: &VideoTimelineEdit
         ]));
     }
     frame.render_widget(
-        Paragraph::new(Text::from(lines))
-            .style(Style::default().bg(theme::surface()))
-            .block(popup_block(format!("video timeline · {}", ed.id))),
+        Paragraph::new(Text::from(lines)).block(crate::tui::popup::card(
+            &format!("Video timeline · {}", ed.id),
+            &crate::tui::popup::position(ed.index, ed.items.len()),
+            "↑↓ pick · ←→ move 0.1 s (shift 1 s) · enter save · esc cancel",
+            theme::accent(),
+            popup.width,
+        )),
         popup,
     );
 }

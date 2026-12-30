@@ -570,21 +570,13 @@ pub(crate) fn slash_panel_visible(buffer: &str) -> bool {
     buffer.starts_with('/') && (!buffer.contains(' ') || option_query(buffer).is_some())
 }
 
-pub(crate) fn slash_panel_height(filtered_len: usize) -> u16 {
+/// Rows of the `/` panel, card included. `extra` is what the selected entry's
+/// description takes beyond its first row; a long list scrolls instead.
+pub(crate) fn slash_panel_height(filtered_len: usize, extra: usize) -> u16 {
     if filtered_len == 0 {
         return 0;
     }
-    let rows = filtered_len.min(SLASH_PANEL_MAX_ROWS);
-    let footer = if filtered_len > SLASH_PANEL_MAX_ROWS {
-        1
-    } else {
-        0
-    };
-    // borders (2) + command rows + optional footer
-    (rows as u16)
-        .saturating_add(footer)
-        .saturating_add(2)
-        .min(14)
+    (filtered_len + extra).min(SLASH_PANEL_MAX_ROWS + 1) as u16 + crate::tui::popup::FRAME_H
 }
 
 /// Entry for the slash panel: either a hardcoded command or a discovered skill.

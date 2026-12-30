@@ -546,7 +546,7 @@ fn keymaps_help_lines() -> Vec<String> {
         String::new(),
         "Session".into(),
         "  Ctrl+K       Pin latest message".into(),
-        "  Ctrl+O       Pinned notes list".into(),
+        "  Ctrl+O       Tool output: all open → all folded → as usual".into(),
         "  Ctrl+G       Sub-agents (enter view · r switch · /back returns)".into(),
         "  Ctrl+V       Paste image (Alt+V on Windows/WSL)".into(),
         "  Ctrl+L       Clear screen".into(),
@@ -1909,6 +1909,12 @@ impl Repl {
         let saved = self.runtime.messages().to_vec();
         crate::tui::replay::restore_transcript(&log_path, &saved, &tui_state).await;
         show_restored_goal(&self.runtime.goal_cell(), &tui_state);
+
+        // What the start card offers to continue.
+        let last = last_session(&self.sessions_dir(), self.runtime.session_id()).await;
+        if let Ok(mut g) = tui_state.lock() {
+            g.last_session = last;
+        }
 
         // Populate the git branch name immediately so it appears on first render.
         let workspace = self.runtime.workspace_root();
@@ -3532,6 +3538,8 @@ impl Repl {
                     let before = git_change_snapshot(self.runtime.workspace_root());
                     let turn_started = std::time::Instant::now();
                     let tokens_at_start = self.runtime.tokens_processed();
+                    let blocks_at_start =
+                        tui_state.lock().map(|g| g.blocks.len()).unwrap_or_default();
                     // Keys sent while the turn runs: UI-only ones (viewing a
                     // sub-agent, `/term`, `/browser use …`) act now, the
                     // rest wait for the turn to end, in order.
@@ -3612,10 +3620,20 @@ impl Repl {
                             .runtime
                             .tokens_processed()
                             .saturating_sub(tokens_at_start);
-                        if let Some(line) =
-                            crate::tui::turn_summary(turn_started.elapsed(), shells, tokens)
+                        use crate::tui::turn_recap::{TurnEnd, TurnWork, turn_recap};
+                        let from = blocks_at_start.min(g.blocks.len());
+                        let work = TurnWork::of(&g.blocks[from..]);
+                        let end = if cancelled {
+                            TurnEnd::Stopped
+                        } else if turn_ok {
+                            TurnEnd::Done
+                        } else {
+                            TurnEnd::Failed
+                        };
+                        if let Some(text) =
+                            turn_recap(end, turn_started.elapsed(), shells, tokens, &work)
                         {
-                            g.push_block(DisplayBlock::TurnSummary(line));
+                            g.push_block(DisplayBlock::TurnSummary { text, end });
                             g.touch_transcript();
                         }
                     }

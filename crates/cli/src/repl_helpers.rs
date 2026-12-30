@@ -571,6 +571,39 @@ pub(crate) fn session_first_prompt(
     None
 }
 
+/// The conversation last worked on in this folder, other than `current`: its
+/// title and `3h ago`. Looks only at the newest few files, so a folder with
+/// hundreds of sessions doesn't slow the start.
+pub(crate) async fn last_session(
+    sessions_dir: &std::path::Path,
+    current: &str,
+) -> Option<(String, String)> {
+    const LOOK_AT: usize = 6;
+    let mut files: Vec<(std::time::SystemTime, String)> = std::fs::read_dir(sessions_dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let id = e.file_name().to_str()?.strip_suffix(".json")?.to_string();
+            (id != current).then_some(())?;
+            Some((e.metadata().ok()?.modified().ok()?, id))
+        })
+        .collect();
+    files.sort_by(|a, b| b.cmp(a));
+    let ids = files.into_iter().take(LOOK_AT).map(|(_, id)| id).collect();
+    let store = dcode_ai_runtime::session_store::SessionStore::new(sessions_dir);
+    let (mut found, _) = store.load_snapshots(ids).await;
+    found.retain(|s| s.parent_session_id.is_none() && s.id != current);
+    found.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
+    let now = jiff::Timestamp::now();
+    found.into_iter().find_map(|s| {
+        // One that never got a message has nothing to continue.
+        let title = s
+            .session_name
+            .or_else(|| session_first_prompt(sessions_dir, &s.id))?;
+        Some((title, time_ago(s.updated_at, now)))
+    })
+}
+
 /// `3h ago`, `2d ago`, `just now`.
 pub(crate) fn time_ago(then: jiff::Timestamp, now: jiff::Timestamp) -> String {
     let secs = (now - then).as_secs().max(0);

@@ -234,7 +234,7 @@ pub fn build_cast(events: &[EventEnvelope], opts: &Options) -> String {
                         .find(|l| !l.trim().is_empty())
                         .unwrap_or("done")
                 } else {
-                    output.error.as_deref().unwrap_or("failed")
+                    output.text().lines().next().unwrap_or("failed")
                 };
                 let first: String = hide(first).chars().take(width.saturating_sub(4)).collect();
                 let color = if output.success { "2" } else { "31" };

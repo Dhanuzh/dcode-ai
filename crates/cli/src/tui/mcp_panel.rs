@@ -10,7 +10,7 @@ use dcode_ai_common::event::McpStartupStatus;
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 
 use super::theme;
 
@@ -269,23 +269,31 @@ impl McpPanel {
         statuses: &HashMap<String, McpStartupStatus>,
     ) {
         frame.render_widget(Clear, area);
-        let title = match &self.view {
-            View::Auth(a) => format!(" Authenticate {} ", a.server),
-            View::Menu { row, .. } => format!(" MCP · {} ", self.rows[*row].name),
-            View::List => " MCP servers ".to_string(),
+        let (title, hint) = match &self.view {
+            View::Auth(a) => (
+                format!("Authenticate {}", a.server),
+                if a.done {
+                    "enter or esc back"
+                } else if a.url.is_some() {
+                    "c copy URL · enter submit pasted URL · esc cancel"
+                } else {
+                    "esc cancel"
+                },
+            ),
+            View::Menu { row, .. } => (
+                format!("MCP · {}", self.rows[*row].name),
+                "↑↓ move · enter choose · esc back",
+            ),
+            View::List => (
+                "MCP servers".to_string(),
+                "↑↓ move · enter options · esc close",
+            ),
         };
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme::accent()))
-            .title(Span::styled(
-                title,
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ))
-            .padding(Padding::horizontal(1))
-            .style(Style::default().bg(theme::bg()));
+        let note = match &self.view {
+            View::List => super::popup::position(self.selected, self.rows.len()),
+            _ => String::new(),
+        };
+        let block = super::popup::card(&title, &note, hint, theme::accent(), area.width);
         let inner = block.inner(area);
         frame.render_widget(block, area);
         let lines = self.lines(inner.width as usize, statuses);
@@ -351,10 +359,6 @@ impl McpPanel {
                         },
                     )));
                 }
-                out.push(Line::from(Span::styled(
-                    "↑↓ choose · enter options · esc close",
-                    muted,
-                )));
             }
             View::Menu { row, sel } => {
                 let r = &self.rows[*row];
@@ -382,11 +386,6 @@ impl McpPanel {
                         ),
                     ]));
                 }
-                out.push(Line::default());
-                out.push(Line::from(Span::styled(
-                    "↑↓ choose · enter select · esc back",
-                    muted,
-                )));
             }
             View::Auth(a) => {
                 if let Some(url) = &a.url {
@@ -427,17 +426,6 @@ impl McpPanel {
                         },
                     )));
                 }
-                out.push(Line::default());
-                out.push(Line::from(Span::styled(
-                    if a.done {
-                        "enter / esc back"
-                    } else if a.url.is_some() {
-                        "c copy URL · enter submit pasted URL · esc cancel"
-                    } else {
-                        "esc cancel"
-                    },
-                    muted,
-                )));
             }
         }
         out

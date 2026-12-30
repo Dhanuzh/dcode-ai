@@ -47,6 +47,7 @@ pub mod paste;
 pub mod path_parse;
 pub mod plugin_browser;
 pub mod plugin_summary;
+pub(crate) mod popup;
 pub mod render;
 pub mod render_helpers;
 pub mod replay;
@@ -70,6 +71,7 @@ pub mod tool_summary;
 pub mod transcript;
 pub mod transcript_overlay;
 pub mod tui_viewport;
+pub mod turn_recap;
 pub mod video_timeline;
 pub mod widgets;
 
@@ -78,7 +80,6 @@ mod sidebar_tests;
 
 pub use app::{TuiCmd, run_blocking};
 pub use bridge::spawn_tui_bridge;
-pub use busy_indicator::turn_summary;
 pub use git::{git_create_branch, git_current_branch, git_list_branches, git_switch_branch};
 pub use replay::replay_event_log_into_state;
 pub use state::{DisplayBlock, SessionPickerEntry, TuiSessionState};

@@ -261,6 +261,116 @@ fn every_popup_that_opens_is_drawn() {
     }
 }
 
+/// The inline view at `w` × `h`, as text.
+fn screen(g: &mut TuiSessionState, w: u16, h: u16) -> Vec<String> {
+    use ratatui::{Terminal, backend::TestBackend};
+    let mut term = Terminal::new(TestBackend::new(w, h)).unwrap();
+    let entries = load_slash_entries(std::path::Path::new("."), &[], &[], &[]);
+    let slash = filter_slash_entries(&entries, &g.input_buffer);
+    let mut cache = TranscriptRenderCache::default();
+    term.draw(|f| draw_inline_frame(f, g, &slash, &[], 0, &mut cache))
+        .unwrap();
+    let buf = term.backend().buffer().clone();
+    (0..h)
+        .map(|y| (0..w).map(|x| buf[(x, y)].symbol()).collect())
+        .collect()
+}
+
+#[test]
+fn every_popup_is_the_same_card_at_any_size() {
+    for m in Modal::ALL {
+        if matches!(m, Modal::SubAgents) {
+            continue;
+        }
+        for (w, h) in [(100, 40), (60, 24), (34, 12), (12, 6)] {
+            let mut g = state();
+            if open(&mut g, m).is_err() {
+                break;
+            }
+            let rows = screen(&mut g, w, h);
+            let all = rows.join("\n");
+            if w == 100 {
+                // `--nocapture` shows them all.
+                println!("{m:?}\n{all}");
+                assert!(rows.iter().any(|r| r.contains("╭ ")), "{m:?}\n{all}");
+                let bottom = rows.iter().rev().find(|r| r.contains('╰'));
+                let bottom = bottom.unwrap_or_else(|| panic!("{m:?} has no edge\n{all}"));
+                assert!(
+                    bottom.contains("esc") || bottom.contains("enter"),
+                    "{m:?} says no keys on its edge\n{all}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn the_slash_panel_rows_match_what_a_click_picks() {
+    let mut g = state();
+    g.set_input_text("/che");
+    let rows = screen(&mut g, 80, 40);
+    let top = rows.iter().position(|r| r.contains("╭ Commands")).unwrap();
+    let entries = load_slash_entries(std::path::Path::new("."), &[], &[], &[]);
+    let shown = filter_slash_entries(&entries, "/che");
+    assert!(!g.panel_rows.is_empty());
+    let mut last = usize::MAX;
+    for (k, &i) in g.panel_rows.iter().enumerate() {
+        if i != last {
+            let cmd = shown[i].command_str();
+            assert!(
+                rows[top + 1 + k].contains(cmd.as_str()),
+                "{}",
+                rows.join("\n")
+            );
+        }
+        last = i;
+    }
+    // Click the second command.
+    let row = g.panel_rows.iter().position(|&i| i == 1).unwrap();
+    let click = crossterm::event::MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: 10,
+        row: (top + 1 + row) as u16,
+        modifiers: KeyModifiers::NONE,
+    };
+    assert!(mouse::click_panel_row(click, &mut g, &entries, &[]));
+    assert_eq!(g.input_buffer, shown[1].completion());
+    // The panel is gone: a click there is nobody's.
+    g.set_input_text("");
+    screen(&mut g, 80, 40);
+    assert!(!mouse::click_panel_row(click, &mut g, &entries, &[]));
+}
+
+#[test]
+fn the_start_card_lines_up_at_any_width() {
+    let info = StartInfo {
+        model: "claude-opus-5-5".into(),
+        workspace: "/a/very/long/folder/name/that/does/not/fit/in/the/card/acme-shop".into(),
+        branch: "feature/日本語-branch".into(),
+        last_session: Some((
+            "fix the login bug that shows up only on Mondays, in every browser".into(),
+            "3h ago".into(),
+        )),
+    };
+    for w in [20, 40, 60, 120] {
+        let lines = banner_lines(&info, w);
+        let widths: Vec<usize> = lines
+            .iter()
+            .filter(|l| {
+                l.spans
+                    .first()
+                    .is_some_and(|s| ["╭", "╰", "│ "].contains(&s.content.as_ref()))
+            })
+            .map(|l| l.width())
+            .collect();
+        assert!(widths.len() > 8);
+        assert!(widths.iter().all(|n| *n == widths[0]), "{w}: {widths:?}");
+        for l in &lines {
+            println!("{l}");
+        }
+    }
+}
+
 #[test]
 fn a_key_does_not_close_the_popup_it_belongs_to() {
     // Each popup survives an arrow key (they used to be force-closed by

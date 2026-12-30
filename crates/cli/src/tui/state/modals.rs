@@ -746,7 +746,7 @@ impl TuiSessionState {
                 DisplayBlock::User(t) => ("you", t),
                 DisplayBlock::Assistant(t) => ("reply", t),
                 DisplayBlock::Thinking(t) => ("thinking", t),
-                DisplayBlock::System(t) | DisplayBlock::TurnSummary(t) => ("note", t),
+                DisplayBlock::System(t) | DisplayBlock::TurnSummary { text: t, .. } => ("note", t),
                 DisplayBlock::ErrorLine(t) => ("error", t),
                 DisplayBlock::Notice { text, .. } => ("note", text),
                 DisplayBlock::ToolDone {

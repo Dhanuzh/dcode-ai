@@ -2295,10 +2295,10 @@ Take it into account now and continue with the task."
         let answer = if result.success {
             Ok(result.output.clone())
         } else {
-            Err(result
-                .error
-                .clone()
-                .unwrap_or_else(|| format!("`{}` failed", call.name)))
+            Err(match result.text() {
+                "failed" => format!("`{}` failed", call.name),
+                text => text.to_string(),
+            })
         };
         result.output = cap_tool_output(&result.output);
         self.emit(AgentEvent::ToolCallCompleted {
@@ -2569,15 +2569,7 @@ fn concurrency_safe(tool: &str) -> bool {
 }
 
 fn format_tool_result(result: &dcode_ai_common::tool::ToolResult) -> String {
-    let raw = if result.success {
-        result.output.clone()
-    } else {
-        result
-            .error
-            .clone()
-            .unwrap_or_else(|| "tool failed".to_string())
-    };
-    cap_tool_output(&raw)
+    cap_tool_output(result.text())
 }
 
 /// Drop replayable provider blocks from every message at or after `from`.

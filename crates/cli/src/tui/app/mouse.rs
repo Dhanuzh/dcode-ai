@@ -19,8 +19,6 @@ pub(super) fn handle_mouse_event(
 ) {
     let area = Rect::new(0, 0, sz.width, sz.height);
     let (main_area, _) = layout_with_sidebar(area, g.sidebar_open);
-    let slash_filtered = filter_slash_entries(slash_entries, &g.input_buffer);
-    let at_matches = at_completion_matches(workspace_files, &g.input_buffer, g.cursor_char_idx);
     let sh = composer_chrome_height(
         slash_entries,
         workspace_files,
@@ -32,8 +30,7 @@ pub(super) fn handle_mouse_event(
     } else {
         composer_input_height(g, main_area.width)
     };
-    let (tr, _, slash_r, _) =
-        layout_chunks(main_area, sh, input_h, g.unsent_count(), g.subagents.len());
+    let (tr, _, _, _) = layout_chunks(main_area, sh, input_h, g.unsent_count(), g.subagents.len());
 
     // Mouse scroll works anywhere on the screen, not just inside the transcript.
     if matches!(
@@ -205,47 +202,6 @@ pub(super) fn handle_mouse_event(
         }
     }
 
-    if let Some(sr) = slash_r
-        && rect_contains(sr, m.column, m.row)
-        && mouse_left_activated(m.kind)
-    {
-        let inner_y = m.row.saturating_sub(sr.y).saturating_sub(1);
-        if slash_panel_visible(&g.input_buffer) && !slash_filtered.is_empty() {
-            let n_show = slash_filtered.len().min(SLASH_PANEL_MAX_ROWS);
-            let max_scroll = slash_filtered.len().saturating_sub(n_show);
-            let list_scroll = g
-                .slash_menu_index
-                .saturating_sub(n_show.saturating_sub(1))
-                .min(max_scroll);
-            if (inner_y as usize) < n_show {
-                let idx = list_scroll + inner_y as usize;
-                if idx < slash_filtered.len() {
-                    g.set_input_text(slash_filtered[idx].completion());
-                    g.slash_menu_index = if slash_filtered[idx].completion().ends_with(' ') {
-                        0
-                    } else {
-                        idx
-                    };
-                }
-            }
-        } else if !at_matches.is_empty() {
-            let n_show = at_matches.len().min(SLASH_PANEL_MAX_ROWS);
-            let max_scroll = at_matches.len().saturating_sub(n_show);
-            let pick = g.at_menu_index.min(at_matches.len().saturating_sub(1));
-            let list_scroll = pick
-                .saturating_sub(n_show.saturating_sub(1))
-                .min(max_scroll);
-            if (inner_y as usize) < n_show {
-                let idx = list_scroll + inner_y as usize;
-                if let Some(choice) = at_matches.get(idx) {
-                    let cur = g.cursor_char_idx;
-                    let (buf, cidx) = apply_at_completion(&g.input_buffer, cur, choice);
-                    g.set_input_text_with_cursor(buf, cidx);
-                }
-            }
-        }
-    }
-
     // Check click on branch chip in status bar.
     if let Some(bounds) = g.branch_chip_bounds
         && rect_contains(bounds, m.column, m.row)
@@ -270,6 +226,12 @@ pub(super) fn activate_line_hit(hit: LineClickHit, g: &mut TuiSessionState) {
         },
         LineClickHit::ToggleThinking => {
             g.thinking_expanded = !g.thinking_expanded;
+            g.touch_transcript();
+        }
+        LineClickHit::OpenGroup(ids) => {
+            for id in ids {
+                g.tool_block_collapsed.insert(id, false);
+            }
             g.touch_transcript();
         }
         LineClickHit::ToggleAssistant(block_idx) => {
@@ -599,6 +561,43 @@ pub(super) fn handle_dashboard_mouse(
         }
         _ => {}
     }
+}
+
+/// A click on a row of the `/` or `@` panel completes it. Uses the rows as
+/// last drawn, so it works in both views.
+pub(super) fn click_panel_row(
+    m: crossterm::event::MouseEvent,
+    g: &mut TuiSessionState,
+    slash_entries: &[SlashEntry],
+    workspace_files: &[String],
+) -> bool {
+    if !matches!(m.kind, MouseEventKind::Down(MouseButton::Left)) {
+        return false;
+    }
+    let Some(area) = g.panel_area.filter(|r| rect_contains(*r, m.column, m.row)) else {
+        return false;
+    };
+    let row = m.row.checked_sub(area.y + 1).map(usize::from);
+    let Some(&i) = row.and_then(|r| g.panel_rows.get(r)) else {
+        return true;
+    };
+    if slash_panel_visible(&g.input_buffer) {
+        let picked = filter_slash_entries(slash_entries, &g.input_buffer)
+            .get(i)
+            .map(|e| e.completion());
+        if let Some(text) = picked {
+            g.slash_menu_index = if text.ends_with(' ') { 0 } else { i };
+            g.set_input_text(text);
+        }
+    } else {
+        let cur = g.cursor_char_idx;
+        let choices = at_completion_matches(workspace_files, &g.input_buffer, cur);
+        if let Some(choice) = choices.get(i) {
+            let (buf, at) = apply_at_completion(&g.input_buffer, cur, choice);
+            g.set_input_text_with_cursor(buf, at);
+        }
+    }
+    true
 }
 
 /// A click on a `Ctrl+F` result goes to it (dashboard).

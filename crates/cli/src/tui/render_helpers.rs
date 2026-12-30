@@ -3,30 +3,12 @@
 //! No `TuiSessionState` access — extracted from `tui::app` ahead of lifting the
 //! larger transcript renderer.
 
-use ratatui::style::{Modifier, Style};
-use ratatui::text::Span;
-use ratatui::widgets::{Block, BorderType, Borders, Padding};
-
-use crate::tui::theme;
-
-/// Standard popup/overlay frame: rounded themed border, surface fill, a bold
-/// title, and one column of horizontal padding so content never touches the
-/// border. Unifies the look of the command palette, model/theme pickers,
-/// `/connect`, pins, sessions, branch, and similar modals.
-pub(crate) fn popup_block(title: impl Into<String>) -> Block<'static> {
-    Block::default()
-        .borders(Borders::ALL)
-        .border_type(BorderType::Rounded)
-        .border_style(Style::default().fg(theme::border()))
-        .title(Span::styled(
-            format!(" {} ", title.into().trim()),
-            Style::default()
-                .fg(theme::accent())
-                .add_modifier(Modifier::BOLD),
-        ))
-        .padding(Padding::horizontal(1))
-        .style(Style::default().bg(theme::surface()))
-}
+#[cfg(test)]
+use {
+    crate::tui::theme,
+    ratatui::style::{Modifier, Style},
+    ratatui::text::Span,
+};
 
 /// Map a sub-agent phase string to a 0–100 progress estimate.
 #[allow(dead_code)]

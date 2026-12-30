@@ -140,8 +140,12 @@ pub enum DisplayBlock {
         title: String,
         rows: Vec<Vec<([u8; 3], [u8; 3])>>,
     },
-    /// `✻ Crunched for 1m 9s · 1 shell still running` after a turn.
-    TurnSummary(String),
+    /// `✓ Done in 1m 9s · 2 files changed +8 −1` after a turn, with a second
+    /// line of what to do next.
+    TurnSummary {
+        text: String,
+        end: crate::tui::turn_recap::TurnEnd,
+    },
     /// `⏺ 3 agents launched (↓ to manage)` and a tree of their tasks:
     /// sub-agents started together share one block. `(id, task)`.
     AgentsLaunched {
@@ -789,6 +793,14 @@ pub struct TuiSessionState {
     /// Global "collapse all tool blocks" toggle (z key). When true, `ToolDone`/
     /// `ToolRunning` blocks render header only unless overridden in `tool_block_collapsed`.
     pub all_tools_collapsed: bool,
+    /// `Ctrl+O` once more: every tool's output open, reads included.
+    pub all_tools_open: bool,
+    /// The entry each row of the `/` or `@` panel shows, as last drawn.
+    pub panel_rows: Vec<usize>,
+    pub panel_area: Option<ratatui::layout::Rect>,
+    /// The last conversation in this folder (title, `3h ago`), on the start
+    /// card.
+    pub last_session: Option<(String, String)>,
     /// Status-bar items the user has hidden via `/statusline` (keys: "agent",
     /// "effort", "time", "context", "model"). Populated from config at startup.
     pub statusline_hidden: Vec<String>,

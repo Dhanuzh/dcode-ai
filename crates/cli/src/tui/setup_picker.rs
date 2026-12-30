@@ -7,7 +7,7 @@ use dcode_ai_common::packs::{self, PackKind, SetupState};
 use ratatui::layout::Rect;
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph};
+use ratatui::widgets::{Clear, Paragraph};
 
 use super::render_helpers::truncate_chars;
 use super::theme;
@@ -123,22 +123,18 @@ impl SetupPicker {
         let width = area.width.min(96);
         let rect = super::layout::centered_rect(area, width, height);
         frame.render_widget(Clear, rect);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme::accent()))
-            .title(Span::styled(
-                " Starter packs ",
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ))
-            .title_bottom(Span::styled(
-                " ↑↓←→ move · Space select · Enter install · Esc close ",
-                Style::default().fg(theme::muted()),
-            ))
-            .padding(Padding::horizontal(1))
-            .style(Style::default().bg(theme::bg()));
+        let picked = self
+            .rows
+            .iter()
+            .filter(|r| r.checked && !r.installed)
+            .count();
+        let block = super::popup::card(
+            "Starter packs",
+            &format!("{picked} selected"),
+            "↑↓←→ move · space select · enter install · esc close",
+            theme::accent(),
+            rect.width,
+        );
         let inner = block.inner(rect);
         frame.render_widget(block, rect);
         let lines = self.lines(inner.width as usize, inner.height as usize);

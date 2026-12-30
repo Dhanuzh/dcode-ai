@@ -837,9 +837,11 @@ pub(super) fn handle_key_event(
             KeyCode::Char('F') => {
                 g.toggle_all_tool_blocks();
                 let state_msg = if g.all_tools_collapsed {
-                    "Collapsed all tool blocks (Ctrl+X F to expand)"
+                    "All tool output folded"
+                } else if g.all_tools_open {
+                    "All tool output open"
                 } else {
-                    "Expanded all tool blocks"
+                    "Tool output as usual (reads folded)"
                 };
                 g.push_block(DisplayBlock::System(state_msg.into()));
                 g.touch_transcript();
@@ -1042,6 +1044,16 @@ pub(super) fn handle_key_event(
             // Fold / unfold ALL tool output across the whole
             // transcript (re-flushes flushed history too).
             g.toggle_all_tool_blocks();
+            g.show_toast(
+                if g.all_tools_open {
+                    "all tool output open · ctrl+o folds it"
+                } else if g.all_tools_collapsed {
+                    "all tool output folded · ctrl+o back to usual"
+                } else {
+                    "tool output as usual"
+                },
+                crate::tui::state::ToastKind::Info,
+            );
             g.request_clear = true;
             g.touch_transcript();
         }

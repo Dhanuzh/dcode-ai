@@ -4,10 +4,11 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
-use ratatui::style::{Modifier, Style};
+use ratatui::style::Style;
 use ratatui::text::{Line, Span, Text};
-use ratatui::widgets::{Block, BorderType, Borders, Clear, Padding, Paragraph, Wrap};
+use ratatui::widgets::{Clear, Paragraph, Wrap};
 
+use super::render_helpers::wrap_text;
 use super::theme;
 
 pub struct SudoPrompt {
@@ -89,27 +90,6 @@ impl SudoPrompt {
     }
 
     pub fn render(&self, frame: &mut ratatui::Frame<'_>, area: Rect) {
-        let width = area.width.min(72);
-        let rect = super::layout::centered_rect(area, width, 9.min(area.height));
-        frame.render_widget(Clear, rect);
-        let block = Block::default()
-            .borders(Borders::ALL)
-            .border_type(BorderType::Rounded)
-            .border_style(Style::default().fg(theme::accent()))
-            .title(Span::styled(
-                " sudo password ",
-                Style::default()
-                    .fg(theme::accent())
-                    .add_modifier(Modifier::BOLD),
-            ))
-            .title_bottom(Span::styled(
-                format!(" Enter {} · Esc cancel ", self.action),
-                Style::default().fg(theme::muted()),
-            ))
-            .padding(Padding::horizontal(1))
-            .style(Style::default().bg(theme::bg()));
-        let inner = block.inner(rect);
-        frame.render_widget(block, rect);
         let muted = Style::default().fg(theme::muted());
         let mut lines = vec![
             Line::from(Span::styled(
@@ -136,10 +116,23 @@ impl SudoPrompt {
             "Used once for sudo; never stored, logged or shown to the model.",
             muted,
         )));
-        frame.render_widget(
-            Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false }),
-            inner,
+        let width = super::popup::centered(area, 76, 1).width;
+        let text_w = width.saturating_sub(super::popup::FRAME_W).max(1);
+        let rows: usize = lines
+            .iter()
+            .map(|l| wrap_text(&l.to_string(), text_w as usize).len().max(1))
+            .sum();
+        let body = Paragraph::new(Text::from(lines)).wrap(Wrap { trim: false });
+        let rect = super::popup::centered(area, 76, rows as u16 + super::popup::FRAME_H);
+        let block = super::popup::card(
+            "Sudo password",
+            "",
+            &format!("enter {} · esc cancel", self.action),
+            theme::accent(),
+            rect.width,
         );
+        frame.render_widget(Clear, rect);
+        frame.render_widget(body.block(block), rect);
     }
 }
 

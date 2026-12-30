@@ -64,11 +64,7 @@ async fn handle(registry: &ToolRegistry, msg: &Value) -> Option<Value> {
                         input: params.get("arguments").cloned().unwrap_or(json!({})),
                     };
                     let r = registry.execute(&call).await;
-                    let text = if r.success {
-                        r.output
-                    } else {
-                        r.error.unwrap_or_else(|| "tool failed".into())
-                    };
+                    let text = r.text();
                     Ok(json!({
                         "content": [{ "type": "text", "text": text }],
                         "isError": !r.success,

@@ -36,7 +36,7 @@ Press `?` on an empty prompt (or `F1`) for the full list.
 | `/vim` | Vim keys in the prompt: Esc → NORMAL (`h l w b 0 $ x dd dw cw cc D C u p`), `i a A I o O` → INSERT |
 | `Ctrl+B` | Move the running shell command to the background |
 | `Ctrl+T` | Show or hide thinking |
-| `Ctrl+O` | Fold or unfold tool output |
+| `Ctrl+O` | Tool output: all open → all folded → as usual (runs of reads are one line) |
 | `Ctrl+F` | Find in the conversation: type to search, Enter/↓ next match, ↑ previous, Esc close |
 | `Ctrl+R` | Search prompt history |
 | `Enter` while the agent works | Send now: the agent reads the message at its next step (after the current tool calls) and answers it in the same turn |
@@ -527,12 +527,28 @@ at its own helper, which reaches the session over a private socket. The
 password goes only to sudo; it is never shown, logged, stored or sent to the
 model. If sudo already has a cached login, nothing is asked.
 
+### The end of a task
+
+A task that took five seconds or more, or changed a file, ends with one line:
+
+```
+✓ Done in 3m 44s · 3 files changed +82 −14 · tests passed · 342.7k tokens
+  /diff to review · Esc Esc to undo
+```
+
+- Files and lines come from the agent's own edits. Changes made by a shell
+  command are not counted, so `no files changed` appears only when nothing ran
+  that could have changed one.
+- `tests passed` or `tests failed` is the result of the last test run
+  (`cargo test`, `npm test`, `pytest`, `go test`, …). It is left out when the
+  result can't be told for sure, for example with `cargo test | tail`.
+- `■ Stopped after …` and `✗ Failed after …` mark the turns that didn't finish.
+
 ### Background shells
 
 The agent runs long commands (dev servers, test suites, builds) with
 `run_background` and keeps working. While they run the footer shows
-`· 1 shell`, and a turn ends with `✻ Crunched for 1m 9s · 1 shell still
-running`. When a command finishes you see
+`· 1 shell`, and a turn ends with `✓ Done in 1m 9s · 1 shell still running`. When a command finishes you see
 `● Background command "cargo test" completed (exit code 0)` and the agent is
 told automatically — exit code and last output lines — so it can react
 without polling. A shell command already running in the foreground can be
@@ -931,8 +947,9 @@ spaces and `-_.`, 24 characters at most); they are not a login.
 
 One window for everything: the model's (200k, or 1M for `…[1m]` models),
 compared with the prompt size the provider reported for the last request
-plus what was added since. The footer shows `N% until auto-compact` from
-half full and `/context` shows where it happens.
+plus what was added since. The footer shows how full it is
+(`▰▰▰▱▱ 58%`). From ten points before the automatic compaction it turns amber
+and says when it happens; `/context` shows the details.
 
 - **Auto-compact point**: the window minus room for the reply (up to 32k)
   and for the summary request (7.5%, at least 13k), kept between 60% and

@@ -115,7 +115,17 @@ pub(super) fn next_call_seq() -> u64 {
 }
 
 pub(super) fn parse_tool_call(raw: &str) -> Result<(String, Value), String> {
-    let body = raw.trim();
+    let mut body = raw.trim();
+    // Stray markup (`<br>`) around the JSON.
+    while let Some((_, rest)) = stray_tag(body) {
+        body = rest.trim_start();
+    }
+    while let Some(open) = body.rfind('<')
+        && !body.starts_with("```")
+        && matches!(stray_tag(&body[open..]), Some((_, "")))
+    {
+        body = body[..open].trim_end();
+    }
     // Tolerate a fenced block inside the tags.
     let body = body
         .strip_prefix("```json")
@@ -172,6 +182,21 @@ pub(super) fn parse_invoke(raw: &str) -> Result<(String, Value), String> {
     Ok((name, Value::Object(input)))
 }
 
+/// An HTML tag with no meaning in a call, which models sometimes write between
+/// `<tool_call>` and its JSON: the tag and what follows it.
+fn stray_tag(s: &str) -> Option<(&str, &str)> {
+    const NAMES: [&str; 8] = ["br", "p", "div", "span", "code", "pre", "json", "b"];
+    let end = s.strip_prefix('<')?.find('>')? + 1;
+    let name = s[1..end].trim_matches(|c: char| c == '/' || c.is_whitespace());
+    NAMES
+        .iter()
+        .any(|n| name.eq_ignore_ascii_case(n))
+        .then(|| s.split_at(end + 1))
+}
+
+/// Longest stray tag, as written (`</ span >` and the like).
+const STRAY_MAX: usize = 10;
+
 #[derive(Debug, PartialEq)]
 pub(super) enum Segment {
     Text(String),
@@ -200,6 +225,10 @@ pub(super) struct ToolCallSplitter {
     /// Last character of text already emitted, so a backtick that arrived
     /// in an earlier chunk still quotes a marker at the start of this one.
     last_char: Option<char>,
+    /// The `<invoke>` that follows was wrapped in `<tool_call>`.
+    wrapped: bool,
+    /// That call ended: its `</tool_call>` is markup, not text.
+    drop_close: bool,
 }
 
 /// Flip `fence` for every ``` in `s` and remember its last character.
@@ -240,6 +269,8 @@ impl ToolCallSplitter {
                     } else {
                         Segment::ToolCall(raw)
                     });
+                    self.drop_close = self.invoke && self.wrapped;
+                    self.wrapped = false;
                     self.in_call = false;
                     self.invoke = false;
                     work = work[pos + len..].to_string();
@@ -254,6 +285,17 @@ impl ToolCallSplitter {
                 self.call.push_str(&work[..split]);
                 self.carry = work[split..].to_string();
                 break;
+            }
+            if self.drop_close {
+                let rest = work.trim_start();
+                if let Some(after) = rest.strip_prefix(TOOL_CLOSE) {
+                    work = after.to_string();
+                } else if TOOL_CLOSE.starts_with(rest) {
+                    // Not all of it has arrived.
+                    self.carry = work;
+                    break;
+                }
+                self.drop_close = false;
             }
             match next_marker(&work, self.fence_open, self.last_char) {
                 Marker::Result(pos) => {
@@ -273,6 +315,12 @@ impl ToolCallSplitter {
                         out.push(Segment::Text(std::mem::take(&mut text)));
                     }
                     self.in_call = true;
+                    work = work[body..].to_string();
+                }
+                Marker::Wrapper { start, body } => {
+                    text.push_str(&work[..start]);
+                    track_fences(&mut self.fence_open, &mut self.last_char, &work[..start]);
+                    self.wrapped = true;
                     work = work[body..].to_string();
                 }
                 Marker::Invoke(start) => {
@@ -347,12 +395,16 @@ pub(super) enum Marker {
     Undecided(usize),
     /// A native `<invoke name="…">` call at this offset.
     Invoke(usize),
+    /// A `<tool_call>` that only wraps the native call at `body`.
+    Wrapper { start: usize, body: usize },
 }
 
 /// Find the first marker that is protocol, not prose. A marker written in
-/// backticks (`` `<tool_call>` ``) is a mention, and so is a `<tool_call>`
-/// not followed by its JSON body (`{` or a fenced block) — the model
-/// talking *about* the protocol must not open a call.
+/// backticks (`` `<tool_call>` ``) is a mention, and so is a `<tool_call>` in
+/// running text not followed by its JSON body (`{` or a fenced block) — the
+/// model talking *about* the protocol must not open a call. Alone on its line
+/// it is a call whatever follows: one that can't be read goes back to the
+/// model instead of ending the turn as text.
 pub(super) fn next_marker(work: &str, fence_open: bool, before: Option<char>) -> Marker {
     let mut from = 0;
     loop {
@@ -406,28 +458,50 @@ pub(super) fn next_marker(work: &str, fence_open: bool, before: Option<char>) ->
             return Marker::Result(pos);
         }
         let after = &work[pos + len..];
-        let rest = after.trim_start();
+        let mut rest = after.trim_start();
+        while let Some((_, r)) = stray_tag(rest) {
+            rest = r.trim_start();
+        }
+        let body = work.len() - rest.len();
+        if INVOKE_OPENS.iter().any(|m| rest.starts_with(m)) {
+            return Marker::Wrapper { start: pos, body };
+        }
+        // Could still become one of the above.
+        let forming = INVOKE_OPENS.iter().any(|m| m.starts_with(rest))
+            || (rest.starts_with('<') && rest.len() < STRAY_MAX && !rest.contains('>'));
+        if forming {
+            return Marker::Undecided(pos);
+        }
         if rest.is_empty() || (rest.starts_with('`') && rest.len() < 3) {
             return Marker::Undecided(pos);
         }
         if rest.starts_with("```") {
-            return Marker::Call {
-                start: pos,
-                body: pos + len,
-            };
+            return Marker::Call { start: pos, body };
         }
         // A JSON body: `{` then a key or `}` — not `{json}` in prose.
         if let Some(obj) = rest.strip_prefix('{') {
             match obj.trim_start().chars().next() {
                 None => return Marker::Undecided(pos),
                 Some('"') | Some('}') => {
-                    return Marker::Call {
-                        start: pos,
-                        body: pos + len,
-                    };
+                    return Marker::Call { start: pos, body };
                 }
                 Some(_) => {}
             }
+        }
+        let line_start = match work[..pos]
+            .trim_end_matches([' ', '\t'])
+            .chars()
+            .next_back()
+        {
+            Some(c) => c == '\n',
+            None => pos > 0 || before.is_none_or(|c| c == '\n'),
+        };
+        if line_start
+            && after
+                .trim_start_matches([' ', '\t', '\r'])
+                .starts_with('\n')
+        {
+            return Marker::Call { start: pos, body };
         }
         from = pos + len;
     }

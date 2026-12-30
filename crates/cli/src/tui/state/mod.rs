@@ -257,6 +257,10 @@ impl TuiSessionState {
             composer_history_search_items: Vec::new(),
             tool_block_collapsed: HashMap::new(),
             all_tools_collapsed: false,
+            all_tools_open: false,
+            panel_rows: Vec::new(),
+            panel_area: None,
+            last_session: None,
             statusline_hidden: Vec::new(),
             current_plan: None,
             key_bindings: Vec::new(),
@@ -423,8 +427,8 @@ impl TuiSessionState {
         if let Some(v) = self.tool_block_collapsed.get(call_id) {
             return *v;
         }
-        if self.all_tools_collapsed {
-            return true;
+        if self.all_tools_collapsed || self.all_tools_open {
+            return self.all_tools_collapsed;
         }
         // Collapse only the *bulky reading* tools (file contents, matches,
         // listings). Edits/diffs, the plan, git status/diff, and command output
@@ -761,10 +765,15 @@ impl TuiSessionState {
         }
     }
 
-    /// Toggle the global all-tools-collapsed flag and clear per-block overrides
-    /// so the global state takes effect uniformly.
+    /// Step every tool's output through as usual (reads folded) → all open →
+    /// all folded, dropping per-block choices so it applies uniformly.
     pub fn toggle_all_tool_blocks(&mut self) {
-        self.all_tools_collapsed = !self.all_tools_collapsed;
+        (self.all_tools_open, self.all_tools_collapsed) =
+            match (self.all_tools_open, self.all_tools_collapsed) {
+                (false, false) => (true, false),
+                (true, _) => (false, true),
+                (false, true) => (false, false),
+            };
         self.tool_block_collapsed.clear();
         self.transcript_rev = self.transcript_rev.wrapping_add(1);
     }
@@ -1604,11 +1613,7 @@ impl TuiSessionState {
                     .take()
                     .filter(|req| req.call_id != *call_id);
                 self.set_busy_state(BusyState::Thinking);
-                let detail = if ok {
-                    output.output.clone()
-                } else {
-                    output.error.clone().unwrap_or_else(|| "failed".into())
-                };
+                let detail = output.text().to_string();
                 if let Some(idx) = self.blocks.iter().rposition(
                     |b| {
                         matches!(b, DisplayBlock::ToolRunning { call_id: id, .. } if id == call_id)
@@ -1645,14 +1650,7 @@ impl TuiSessionState {
                 }
                 self.set_process(
                     if ok { "tool completed" } else { "tool failed" },
-                    truncate(
-                        if ok {
-                            &output.output
-                        } else {
-                            output.error.as_deref().unwrap_or("failed")
-                        },
-                        96,
-                    ),
+                    truncate(output.text(), 96),
                 );
                 transcript_dirty = true;
             }

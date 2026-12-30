@@ -548,7 +548,7 @@ pub(crate) fn filter_palette_rows(query: &str, src: &PaletteSources) -> Vec<Pale
             })
             .collect();
         result.push(PaletteRow::Section(
-            "type to search · > commands  @ files  # text  : settings  ! sessions, checkpoints, videos  ? this conversation",
+            "> commands  @ files  # text  : settings  ! sessions, checkpoints, videos  ? this conversation",
         ));
         section("Recent", rows, &mut result);
         result.extend(PALETTE_CATALOG.iter().cloned());
