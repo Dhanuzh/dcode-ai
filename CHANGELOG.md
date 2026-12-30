@@ -1,5 +1,29 @@
 # Changelog
 
+## 1.3.20 — 2026-12-30
+
+### Added
+- **A line that says what a task did:** `✓ Done in 3m 44s · 3 files changed +82 −14 · tests passed`, and below it how to review the changes and how to undo them.
+  - It says "no files changed" only when nothing ran that could have changed one, and "tests passed" only when the test command's own result says so.
+  - Stopped and failed tasks are marked as such.
+- **Runs of small steps are one line:** `Read 6 files, searched 3 times`, with their names below. `Ctrl+O` opens them all; in the full-screen view you can also click one.
+- **A new start screen:** the git branch, the last conversation in this folder with how to continue it, and three things to try.
+- **The footer shows how full the context is:** `▰▰▰▱▱ 58%`. It turns amber shortly before the conversation is compacted.
+
+### Changed
+- **All popups have one design:** a rounded card with its title and position (`3 of 41`) at the top, the keys that work on the bottom edge, and the selected row on a band. That covers permission prompts, questions, menus, pickers, sign-in and settings.
+- **Long descriptions in lists** end in `…`, and the selected row shows its text in full.
+- **Your own messages stand out** on a soft band. Themes that use only the terminal's 16 colours keep them bold, without a band.
+- `Ctrl+O` now goes through three steps: all tool output open, all folded, as usual.
+- New README demo and screenshots.
+
+### Fixed
+- **The agent sometimes stopped in the middle of a task and printed `<tool_call>` and JSON as text.** This happened with the Claude Code backend and with local models, when the model put stray markup such as `<br>` before the call. The call now runs. One that really can't be read goes back to the model to try again, instead of ending the task.
+- A stray `<tool_call>` line no longer shows above some steps.
+- **When a build or a test run failed, the agent was told only "failed".** It now gets the output, so it can see which test broke. The same goes for failed `git status` and `git diff`.
+- `Ctrl+O` didn't open file reads, although the hint next to them said so.
+- Clicking a command or a file in the `/` and `@` lists works in the full-screen view.
+
 ## 1.3.19 — 2026-12-24
 
 ### Added
