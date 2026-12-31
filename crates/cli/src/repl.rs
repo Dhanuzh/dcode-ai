@@ -1364,9 +1364,10 @@ impl Repl {
             | "/hooks" | "/init" | "/ide" => {
                 return self.cmd_ext(input, command, rest, parts, out).await;
             }
-            "/office" | "/timeline" | "/diagram" | "/talk" | "/standup" | "/slack" | "/teams"
-            | "/detach" | "/files" | "/sounds" | "/speak" | "/watch" | "/handoff" | "/invite"
-            | "/chat" | "/todo" | "/people" | "/kick" | "/call" | "/mute" | "/hangup" => {
+            "/office" | "/timeline" | "/auto" | "/diagram" | "/talk" | "/standup" | "/slack"
+            | "/teams" | "/detach" | "/files" | "/sounds" | "/speak" | "/watch" | "/handoff"
+            | "/invite" | "/chat" | "/todo" | "/people" | "/kick" | "/call" | "/mute"
+            | "/hangup" => {
                 return self.cmd_team(input, command, rest, parts, out).await;
             }
             "/loop" => self.cmd_loop(rest, &out),
@@ -1939,6 +1940,8 @@ impl Repl {
                 g.set_permission_mode(&format!("{:?}", self.runtime.permission_mode()));
             }
         } else if self.should_offer_startup_approve_all_popup()
+            // A mode set in the config is an answer already.
+            && self.runtime.permission_mode() == PermissionMode::Default
             && let Ok(mut g) = tui_state.lock()
             && g.active_question.is_none()
             && !g.blocks.iter().any(|b| matches!(b, DisplayBlock::User(_)))
@@ -2125,15 +2128,8 @@ impl Repl {
             let st = tui_state.clone();
             tokio::spawn(async move {
                 match dcode_ai_cli::voice::stt::warm_up_if_downloaded(&model).await {
-                    Ok(true) => {
-                        if let Ok(mut g) = st.lock() {
-                            g.push_block(DisplayBlock::System(format!(
-                                "[talk] speech model warm and ready ({model})"
-                            )));
-                            g.touch_transcript();
-                        }
-                    }
-                    Ok(false) => {}
+                    // Nothing to say: talking just starts faster.
+                    Ok(_) => {}
                     Err(e) => {
                         if let Ok(mut g) = st.lock() {
                             g.push_block(DisplayBlock::System(format!(
@@ -2147,6 +2143,7 @@ impl Repl {
         }
         let mut pending_cmds: VecDeque<TuiCmd> = VecDeque::new();
         let mut idle_compacted = false;
+        let mut said_cold = false;
         if let Some(p) = self.startup_prompt.take() {
             pending_cmds.push_back(TuiCmd::Submit(p));
         }
@@ -2221,7 +2218,17 @@ impl Repl {
             if pending_cmds.is_empty() {
                 let notes = match tui_state.lock() {
                     Ok(mut g) if g.active_approval.is_none() && g.active_question.is_none() => {
-                        let notes = std::mem::take(&mut g.pending_job_notifications);
+                        let mut notes = std::mem::take(&mut g.pending_job_notifications);
+                        // An agent whose report was read already needs none.
+                        if !notes.is_empty()
+                            && let Ok(agents) = self.runtime.background_agents().lock()
+                        {
+                            notes.retain(|n| {
+                                !agents.iter().any(|(id, r)| {
+                                    r.reported && n.contains(&format!("<agent-id>{id}</agent-id>"))
+                                })
+                            });
+                        }
                         if !notes.is_empty() {
                             // The `●` notice line already shows it; do not
                             // echo the raw notification as a user message.
@@ -2295,6 +2302,28 @@ impl Repl {
                     && let Some(k) = self.runtime.keep_warm().await
                 {
                     tracing::info!("kept the prompt cache warm ({} tokens read)", k.cache_read);
+                }
+            }
+            // The prompt cache of a long conversation has expired: said once,
+            // before the next message pays for it.
+            if pending_cmds.is_empty() {
+                match self.runtime.cold_cache() {
+                    None => said_cold = false,
+                    Some((tokens, cost)) if !said_cold => {
+                        if let Ok(mut g) = tui_state.lock()
+                            && !g.busy
+                        {
+                            said_cold = true;
+                            let cost =
+                                cost.map_or_else(String::new, |c| format!(" (about ${c:.2})"));
+                            g.push_block(DisplayBlock::System(format!(
+                                "The prompt cache expired while idle: your next message sends ~{}k tokens at full price{cost} · for a new topic, /clear starts fresh",
+                                tokens / 1000
+                            )));
+                            g.touch_transcript();
+                        }
+                    }
+                    _ => {}
                 }
             }
             // Idle compaction: a long conversation sitting idle is compacted

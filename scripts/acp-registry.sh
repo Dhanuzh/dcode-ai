@@ -39,7 +39,7 @@ mkdir -p "$out/dcode-ai"
   "version": "$version",
   "description": "Open-source Rust coding agent: run agents in parallel and keep the best diff, rewind any change, sandboxed shell. Sign in with Claude, GitHub Copilot, ChatGPT, OpenRouter, or use a local model.",
   "repository": "$repo",
-  "website": "https://dcodes.site",
+  "website": "https://dcode-ai.pages.dev",
   "authors": ["Dhanuzh"],
   "license": "MIT",
   "license_url": "$repo/blob/main/LICENSE",

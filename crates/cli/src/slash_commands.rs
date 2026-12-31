@@ -16,6 +16,7 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/btw",
     "/office",
     "/timeline",
+    "/auto",
     "/diagram",
     "/talk",
     "/standup",
@@ -202,6 +203,7 @@ pub fn slash_command_description(command: &str) -> &'static str {
             "turn your day into board cards and Jira comments: /standup voice (talk) · /standup <notes>"
         }
         "/diagram" => "view the Mermaid diagrams from replies drawn full screen (also Ctrl+])",
+        "/auto" => "what ran without asking you, with undo for file changes",
         "/timeline" => {
             "scrub through the session step by step (Enter on your message: rewind there)"
         }

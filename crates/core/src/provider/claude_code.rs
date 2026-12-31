@@ -1077,6 +1077,29 @@ a.rs</parameter>\n</invoke>\n</tool_call>\nDone.";
     }
 
     #[tokio::test]
+    async fn several_agents_may_get_the_same_task() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(64);
+        let raw = "{\"name\":\"spawn_subagent\",\"input\":{\"task\":\"fix it\"}}";
+        let mut calls = 0;
+        let flow = emit_segments(
+            &tx,
+            (0..5).map(|_| Segment::ToolCall(raw.into())).collect(),
+            &mut calls,
+            &mut SeenCalls::default(),
+        )
+        .await;
+        assert!(matches!(flow, Flow::Continue));
+        // The fifth is one too many.
+        assert_eq!(calls, 4);
+        drop(tx);
+        let mut ids = std::collections::HashSet::new();
+        while let Some(StreamChunk::ToolUse(c)) = rx.recv().await {
+            ids.insert(c.id);
+        }
+        assert_eq!(ids.len(), 4);
+    }
+
+    #[tokio::test]
     async fn repeated_calls_run_once_and_a_loop_ends_the_reply() {
         let (tx, mut rx) = tokio::sync::mpsc::channel(64);
         let call = || Segment::Invoke("<invoke name=\"git_status\">".into());

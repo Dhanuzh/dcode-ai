@@ -4,6 +4,7 @@ pub mod activity;
 pub mod agents_panel;
 pub mod answer_parse;
 pub mod app;
+pub mod attempts;
 pub mod board_overlay;
 pub mod branch_picker;
 pub mod bridge;

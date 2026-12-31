@@ -22,7 +22,7 @@ use dcode_ai_core::provider::factory::build_provider;
 use dcode_ai_core::tools::AskQuestionTool;
 use dcode_ai_core::tools::InvokeSkillTool;
 use dcode_ai_core::tools::ToolRegistry;
-use dcode_ai_core::tools::mcp::{McpConnectionManager, load_mcp_tools_tolerant};
+use dcode_ai_core::tools::mcp::{LateServers, McpConnectionManager, load_mcp_tools_tolerant};
 use dcode_ai_core::tools::spawn_subagent::{SpawnRequest, SpawnSubagentTool};
 use jiff::Timestamp;
 use serde_json::{Value, json};
@@ -87,8 +87,7 @@ pub struct Supervisor {
     mcp_manager: Arc<McpConnectionManager>,
     /// MCP servers still connecting after startup; their tools are added at
     /// the start of the next turn once ready.
-    pending_mcp: Option<McpLoad>,
-    /// Until when the first turn waits for `pending_mcp` (startup doesn't:
+    /// Until when the first turn waits for `agent.late_mcp` (startup doesn't:
     /// the screen comes up at once, servers keep connecting meanwhile).
     mcp_wait_until: Option<tokio::time::Instant>,
     /// The session's `/goal`, shared with the `update_goal` tool.
@@ -119,11 +118,6 @@ pub struct Supervisor {
     /// The provider can't keep the cache warm (not the Anthropic API).
     keep_warm_unsupported: bool,
 }
-
-type McpLoad = tokio::task::JoinHandle<(
-    Vec<Box<dyn dcode_ai_core::tools::ToolExecutor>>,
-    Vec<(String, String)>,
-)>;
 
 /// How long after session start the first turn waits for MCP servers
 /// before going on without the slow ones (they keep connecting in the
@@ -173,17 +167,13 @@ fn mcp_failure_note(errors: &[(String, String)]) -> Option<String> {
 }
 
 /// Register loaded MCP tools, deferring them behind `tool_search` when there
-/// are many. Returns a note for the model when servers failed.
+/// are many.
 fn register_mcp_tools(
     tools: &mut ToolRegistry,
     loaded: Vec<Box<dyn dcode_ai_core::tools::ToolExecutor>>,
-    errors: Vec<(String, String)>,
     threshold: usize,
-) -> Option<String> {
+) {
     tracing::info!("loaded {} MCP tool(s)", loaded.len());
-    for (server, error) in &errors {
-        tracing::warn!("MCP server `{server}` failed: {error}");
-    }
     for tool in loaded {
         tools.register(tool);
     }
@@ -192,7 +182,6 @@ fn register_mcp_tools(
         let n = tools.defer_behind_search(|name| name.starts_with("mcp__"));
         tracing::info!("deferred {n} MCP tool(s) behind tool_search");
     }
-    mcp_failure_note(&errors)
 }
 
 /// Configuration for creating a new supervised session.
@@ -314,19 +303,15 @@ impl Supervisor {
             }
         });
 
-        let mut pending_mcp: Option<McpLoad> = None;
+        let mut late_mcp = None;
         let mut mcp_wait_until = None;
         if !config.mcp.servers.is_empty() && (!cfg.safe_mode || config.mcp.expose_in_safe_mode) {
-            let mcp_servers = config.mcp.servers.clone();
-            let manager = Arc::clone(&mcp_manager);
             // Connect in the background: the screen comes up at once. The
             // first turn waits what's left of MCP_STARTUP_WAIT so fast
             // servers are in its tool list; slow ones are added later
             // (each server still has its own startup timeout and reports a
             // failure to the UI).
-            pending_mcp = Some(tokio::spawn(async move {
-                load_mcp_tools_tolerant(&manager, &mcp_servers).await
-            }));
+            late_mcp = Some(LateServers::start(&mcp_manager, &config.mcp.servers));
             mcp_wait_until = Some(tokio::time::Instant::now() + MCP_STARTUP_WAIT);
         }
 
@@ -585,6 +570,7 @@ impl Supervisor {
             config.session.checkpoint_interval,
             hook_runner.clone(),
         );
+        agent.late_mcp = late_mcp;
         agent.cost_budget = cost_budget.clone();
         agent.cost_budget.set(config.session.max_cost_usd);
         agent.messages_mirror = Some(messages_mirror.clone());
@@ -681,7 +667,6 @@ impl Supervisor {
             preview_handle,
             background_jobs,
             mcp_manager,
-            pending_mcp,
             mcp_wait_until,
             goal,
             background_default,
@@ -975,54 +960,62 @@ impl Supervisor {
     async fn adopt_ready_mcp(&mut self) {
         // The first turn: give servers still connecting the rest of the
         // startup allowance, so their tools are in its tool list.
-        if let Some(until) = self.mcp_wait_until.take()
+        let first = self.mcp_wait_until.take();
+        if let Some(until) = first
             && !self.agent.tools.list_sent()
-            && let Some(handle) = self.pending_mcp.as_mut()
-            && !handle.is_finished()
+            && let Some(late) = self.agent.late_mcp.as_mut()
         {
-            let _ = tokio::time::timeout_at(until, async {
-                while !handle.is_finished() {
-                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-                }
-            })
-            .await;
+            late.wait(None, until).await;
         }
-        if !self.pending_mcp.as_ref().is_some_and(|h| h.is_finished()) {
-            return;
-        }
-        if let Some(handle) = self.pending_mcp.take() {
-            match handle.await {
-                Ok((loaded, errors)) if self.agent.tools.list_sent() => {
-                    // The model has seen the tool list: adding tools to it
-                    // would make the next request a full prompt-cache miss.
-                    // They go behind `tool_search` instead, announced once.
-                    for (server, error) in &errors {
-                        tracing::warn!("MCP server `{server}` failed: {error}");
-                    }
-                    if let Some(note) = mcp_failure_note(&errors) {
-                        self.add_turn_note(note);
-                    }
-                    for tool in loaded {
-                        self.agent.tools.register(tool);
-                    }
-                    let names = self.agent.tools.defer_late(|n| n.starts_with("mcp__"));
-                    if !names.is_empty() {
-                        tracing::info!("{} late MCP tool(s) behind tool_search", names.len());
-                        self.add_turn_note(late_tools_note(&names));
-                    }
-                }
-                Ok((loaded, errors)) => {
-                    if let Some(note) = register_mcp_tools(
-                        &mut self.agent.tools,
-                        loaded,
-                        errors,
-                        self.config.mcp.tool_search_threshold,
-                    ) {
-                        self.add_turn_note(note);
-                    }
-                }
-                Err(e) => tracing::warn!("MCP load task failed: {e}"),
+        let errors = if self.agent.tools.list_sent() {
+            // The model has seen the tool list: adding tools to it would
+            // make the next request a full prompt-cache miss. They go
+            // behind `tool_search` instead, announced once.
+            let (new, errors) = self.agent.adopt_late_mcp();
+            let mut names = std::mem::take(&mut self.agent.arrived_mid_turn);
+            names.extend(new);
+            if !names.is_empty() {
+                tracing::info!("{} late MCP tool(s) behind tool_search", names.len());
+                self.add_turn_note(late_tools_note(&names));
             }
+            errors
+        } else {
+            let ready = self
+                .agent
+                .late_mcp
+                .as_mut()
+                .map(|l| l.take_ready())
+                .unwrap_or_default();
+            let (mut loaded, mut errors) = (Vec::new(), Vec::new());
+            for (server, result) in ready {
+                match result {
+                    Ok(tools) => loaded.extend(tools),
+                    Err(e) => errors.push((server, e)),
+                }
+            }
+            register_mcp_tools(
+                &mut self.agent.tools,
+                loaded,
+                self.config.mcp.tool_search_threshold,
+            );
+            errors
+        };
+        for (server, error) in &errors {
+            tracing::warn!("MCP server `{server}` failed: {error}");
+        }
+        if let Some(note) = mcp_failure_note(&errors) {
+            self.add_turn_note(note);
+        }
+        let waiting = self.agent.late_mcp.as_ref().map(|l| l.waiting());
+        match waiting {
+            Some(w) if !w.is_empty() && first.is_some() => self.add_turn_note(format!(
+                "(Note from dcode-ai: these MCP servers are still connecting: {}. A call of \
+                 `mcp__<server>__<tool>`, or a tool_search that names the server, waits for \
+                 it, so don't take their tools for missing.)",
+                w.join(", ")
+            )),
+            Some(w) if w.is_empty() => self.agent.late_mcp = None,
+            _ => {}
         }
         self.refresh_stale_mcp().await;
     }
@@ -1746,6 +1739,24 @@ impl Supervisor {
             && self.agent.idle_for().is_some_and(keep_warm_window_open)
             // Not worth it for a short conversation.
             && (self.agent.context_used() as usize) >= 8_000
+    }
+
+    /// The prompt cache of a long conversation has expired: how many tokens
+    /// the next message sends at full price, and about what that costs when
+    /// the model has a price.
+    pub fn cold_cache(&self) -> Option<(u64, Option<f64>)> {
+        const LIFE: std::time::Duration = std::time::Duration::from_secs(300);
+        let tokens = self.agent.context_used();
+        // `last_cache_hit`: only where the provider reports a cache at all.
+        if tokens < 50_000
+            || self.last_cache_hit.is_none_or(|h| h == 0)
+            || self.agent.idle_for().is_none_or(|d| d < LIFE)
+        {
+            return None;
+        }
+        let mut cost = dcode_ai_core::cost::CostTracker::for_model(self.agent.current_model());
+        cost.add(tokens, 0);
+        Some((tokens, Some(cost.estimated_cost_usd()).filter(|c| *c > 0.0)))
     }
 
     /// Refresh the prompt cache now. `None` when it didn't happen.
@@ -2632,6 +2643,9 @@ impl Supervisor {
             .cloned()
             .collect();
         for name in &removed {
+            if let Some(late) = self.agent.late_mcp.as_mut() {
+                late.forget(name);
+            }
             let prefix = dcode_ai_core::tools::mcp::mcp_tool_prefix(name);
             self.agent
                 .tools
@@ -2714,6 +2728,9 @@ impl Supervisor {
 
     /// Drop MCP server `name` from this session: its connection and tools.
     pub async fn disconnect_mcp_server(&mut self, name: &str) {
+        if let Some(late) = self.agent.late_mcp.as_mut() {
+            late.forget(name);
+        }
         let prefix = dcode_ai_core::tools::mcp::mcp_tool_prefix(name);
         self.agent
             .tools
@@ -2746,7 +2763,6 @@ impl Supervisor {
         register_mcp_tools(
             &mut self.agent.tools,
             tools,
-            Vec::new(),
             self.config.mcp.tool_search_threshold,
         );
         Ok(count)
@@ -3302,6 +3318,11 @@ impl IpcApprovalHandler {
 
 #[async_trait::async_trait]
 impl ApprovalHandler for IpcApprovalHandler {
+    // The terminal, `/watch` and the /dive panel all list a batch in full.
+    fn shows_description(&self) -> bool {
+        true
+    }
+
     async fn resolve(
         &self,
         call: &dcode_ai_common::tool::ToolCall,

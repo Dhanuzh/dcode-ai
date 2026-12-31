@@ -235,7 +235,18 @@ fn question_box(g: &TuiSessionState, q: &InteractiveQuestionPayload, inner_w: us
         })
         .collect();
     lines.push(Line::default());
+    // `/bestof`: the attempts side by side, the other answers below.
+    let columns = crate::tui::attempts::columns(&g.attempts, q, selected, inner_w);
+    let in_columns = columns.is_some();
+    if let Some(c) = columns {
+        lines.extend(c);
+        lines.push(Line::default());
+    }
     for (i, o) in q.options.iter().enumerate() {
+        let attempt = g.attempts.iter().find(|a| a.option == i);
+        if in_columns && attempt.is_some() {
+            continue;
+        }
         let mut label = format!("{}. ", i + 1);
         if q.multi_select {
             let on = g.question_checked.get(i).copied().unwrap_or(false);
@@ -246,6 +257,12 @@ fn question_box(g: &TuiSessionState, q: &InteractiveQuestionPayload, inner_w: us
             label.push_str(" (Recommended)");
         }
         lines.push(option_line(i == selected, &label, inner_w));
+        if let Some(a) = attempt {
+            lines.push(muted(format!(
+                "     {}",
+                crate::tui::attempts::stat_line(a)
+            )));
+        }
         if let Some(d) = o.description.as_deref() {
             let indent = if q.multi_select { 9 } else { 5 };
             for dl in wrap_text(d, inner_w.saturating_sub(indent + 1))
@@ -431,7 +448,11 @@ fn call_rows(req: &ApprovalRequest, inner_w: usize) -> Vec<Line<'static>> {
     let own_words = !req.description.trim().is_empty()
         && !req.description.trim_end().ends_with("requires approval");
 
-    if known && let Some((_, tool)) = dcode_ai_core::mcp_label::parts(&req.tool) {
+    let batch = dcode_ai_core::approval::batch_size(&req.description);
+    if batch.is_none()
+        && known
+        && let Some((_, tool)) = dcode_ai_core::mcp_label::parts(&req.tool)
+    {
         const MOST: usize = 10;
         let fields = dcode_ai_core::mcp_label::fields(&req.tool, &input);
         let key_w = fields
@@ -473,7 +494,12 @@ fn call_rows(req: &ApprovalRequest, inner_w: usize) -> Vec<Line<'static>> {
         return out;
     }
 
-    let text = if let Some(cmd) = input["command"].as_str() {
+    let text = if batch.is_some() {
+        // Under its heading: the calls, one by one.
+        req.description
+            .split_once('\n')
+            .map_or_else(String::new, |(_, list)| list.to_string())
+    } else if let Some(cmd) = input["command"].as_str() {
         cmd.to_string()
     } else if own_words {
         req.description.clone()
@@ -492,15 +518,16 @@ fn call_rows(req: &ApprovalRequest, inner_w: usize) -> Vec<Line<'static>> {
         .filter(|l| !l.trim().is_empty())
         .collect();
     // The start and the end: a command's last step matters as much.
-    const HEAD: usize = 8;
+    // A list of calls shows whole: each is something to agree to.
+    let head: usize = if batch.is_some() { 60 } else { 8 };
     const TAIL: usize = 4;
     let mut out = Vec::new();
     let line = |r: &String| Line::from(Span::styled(format!("  {r}"), text_style));
-    if rows.len() > HEAD + TAIL + 1 {
-        out.extend(rows[..HEAD].iter().map(line));
+    if rows.len() > head + TAIL + 1 {
+        out.extend(rows[..head].iter().map(line));
         out.push(muted(format!(
             "  … {} more lines …",
-            rows.len() - HEAD - TAIL
+            rows.len() - head - TAIL
         )));
         out.extend(rows[rows.len() - TAIL..].iter().map(line));
     } else {
@@ -527,10 +554,16 @@ fn approval_box(g: &TuiSessionState, req: &ApprovalRequest, inner_w: usize) -> P
         ("shell", _) => "Bash command".to_string(),
         (_, "write_file") if creating => "Create file".to_string(),
         ("edit", _) => "Edit file".to_string(),
-        _ => tool_ui::call_label(
-            &req.tool,
-            &serde_json::from_str(&req.input).unwrap_or_default(),
-        ),
+        _ => {
+            let label = tool_ui::call_label(
+                &req.tool,
+                &serde_json::from_str(&req.input).unwrap_or_default(),
+            );
+            match dcode_ai_core::approval::batch_size(&req.description) {
+                Some(n) => format!("{label} ×{n}"),
+                None => label,
+            }
+        }
     };
 
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -1123,6 +1156,24 @@ mod tests {
         );
         assert!(t.contains("click button \"Delete\""), "{t}");
         assert!(t.contains("on https://example.com"), "{t}");
+    }
+
+    #[test]
+    fn a_batch_prompt_lists_every_call() {
+        let list: String = (1..=20).map(|n| format!("\n{n}. projectId {n}")).collect();
+        let mut g = state();
+        g.active_approval = Some(ApprovalRequest {
+            call_id: "c1".into(),
+            tool: "mcp__tracker__change".into(),
+            description: format!("All 20 calls:{list}"),
+            input: r#"{"name":"update","inputs":{"projectId":1}}"#.into(),
+        });
+        let pb = active_prompt_box(&g, 80).expect("prompt");
+        assert_eq!(pb.title, "Tracker · update ×20");
+        let t = text(&pb);
+        for n in 1..=20 {
+            assert!(t.contains(&format!("{n}. projectId {n}")), "{t}");
+        }
     }
 
     #[test]

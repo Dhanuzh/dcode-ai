@@ -29,6 +29,12 @@ impl ApprovalVerdict {
 #[async_trait::async_trait]
 pub trait ApprovalHandler: Send + Sync {
     async fn resolve(&self, call: &ToolCall, description: &str) -> ApprovalVerdict;
+
+    /// Whether the user sees `description`, so one prompt can list several
+    /// calls.
+    fn shows_description(&self) -> bool {
+        false
+    }
 }
 
 /// Match `text` against `pattern` where `*` matches any substring.
@@ -167,7 +173,19 @@ fn session_allow_covers(pattern: &str, tool_name: &str, description: &str, reada
 /// An "always allow" pattern in words, for the prompt that offers it.
 pub fn describe_allow_pattern(pattern: &str) -> String {
     match pattern.split_once(':') {
-        Some((_, exact)) if exact.starts_with('=') => format!("exactly `{}`", &exact[1..]),
+        Some((tool, exact)) if exact.starts_with('=') => {
+            let exact = &exact[1..];
+            if exact.chars().count() <= 40 && !exact.contains('\n') {
+                format!("exactly `{exact}`")
+            } else if is_shell(tool) {
+                "this exact command".to_string()
+            } else {
+                "exactly this".to_string()
+            }
+        }
+        Some((tool, body)) if is_shell(tool) && body != "*" => {
+            format!("`{}` commands", body.trim_end_matches('*').trim_end())
+        }
         Some((tool, body)) if tool.starts_with("mcp__") => {
             let title = |t: &str| {
                 crate::mcp_label::title(t, &serde_json::Value::Null)
@@ -604,6 +622,11 @@ impl ApprovalPolicy {
         }
     }
 
+    /// Whether one prompt may list several calls.
+    pub fn can_batch(&self) -> bool {
+        self.handler.as_ref().is_some_and(|h| h.shows_description())
+    }
+
     pub fn should_fail_on_ask(&self) -> bool {
         self.fail_on_ask
     }
@@ -728,6 +751,45 @@ service\nInput: {input}"
     }
 }
 
+/// Most calls one prompt asks about.
+pub const MAX_BATCH: usize = 20;
+
+/// How the description of a prompt about several calls starts.
+const BATCH_LEAD: &str = "All ";
+
+/// A prompt for several calls at once: every one, with all it passes.
+/// `None` when `rest` is empty.
+pub fn batch_text(call: &ToolCall, rest: &[ToolCall]) -> Option<String> {
+    if rest.is_empty() {
+        return None;
+    }
+    let list = std::iter::once(call)
+        .chain(rest)
+        .enumerate()
+        .map(|(i, c)| {
+            let what = if c.name.starts_with("mcp__") {
+                crate::mcp_label::fields(&c.name, &c.input)
+                    .iter()
+                    .map(|(k, v)| format!("{k} {}", one_line(v, 200)))
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            } else {
+                extract_meaningful_text(&c.input)
+            };
+            format!("\n{}. {what}", i + 1)
+        })
+        .collect::<String>();
+    Some(format!("{BATCH_LEAD}{} calls:{list}", rest.len() + 1))
+}
+
+/// How many calls a prompt's description is about, when more than one.
+pub fn batch_size(description: &str) -> Option<usize> {
+    let (n, _) = description
+        .strip_prefix(BATCH_LEAD)?
+        .split_once(" calls:\n")?;
+    n.parse().ok()
+}
+
 /// `s` on one line, cut to `max` characters.
 pub fn one_line(s: &str, max: usize) -> String {
     let flat = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -818,23 +880,94 @@ pub fn auto_mode_familiar(command: &str) -> bool {
         return false;
     }
     // `2>&1` / `>&2` are redirections, not command separators.
-    command
+    let command = command
         .replace("2>&1", " ")
         .replace("1>&2", " ")
-        .replace(">&2", " ")
-        .split(['\n', ';', '|', '&', '(', ')'])
-        .filter_map(|seg| {
-            seg.split_whitespace()
-                .find(|w| !(w.contains('=') && !w.starts_with('-')))
-        })
-        .all(|first| {
-            let name = if first.starts_with("./") {
-                first
-            } else {
-                first.rsplit('/').next().unwrap_or(first)
-            };
-            FAMILIAR.contains(&name)
-        })
+        .replace(">&2", " ");
+    shell_steps(&command).iter().all(|step| {
+        let Some(first) = step_program(step) else {
+            return true;
+        };
+        let name = if first.starts_with("./") {
+            first
+        } else {
+            first.rsplit('/').next().unwrap_or(first)
+        };
+        FAMILIAR.contains(&name)
+    })
+}
+
+/// The steps of a command line, each as its words. Separators inside quotes
+/// don't end a step, unless the command has something that runs inside quotes
+/// or a here-document: then every separator counts.
+fn shell_steps(command: &str) -> Vec<Vec<String>> {
+    const ENDS: [char; 7] = ['\n', ';', '|', '&', '(', ')', '`'];
+    let plain = |c: &str| {
+        c.split(ENDS)
+            .map(|s| s.split_whitespace().map(str::to_string).collect())
+            .collect()
+    };
+    // cmd.exe doesn't know single quotes.
+    if cfg!(windows) || ["`", "$(", "<<", "\\"].iter().any(|s| command.contains(s)) {
+        return plain(command);
+    }
+    let (mut steps, mut words, mut word) = (Vec::new(), Vec::new(), String::new());
+    let mut quote: Option<char> = None;
+    for c in command.chars() {
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+                word.push(c);
+            }
+            None if c == '"' || c == '\'' => {
+                quote = Some(c);
+                word.push(c);
+            }
+            None if ENDS.contains(&c) || c.is_whitespace() => {
+                if !word.is_empty() {
+                    words.push(std::mem::take(&mut word));
+                }
+                if ENDS.contains(&c) {
+                    steps.push(std::mem::take(&mut words));
+                }
+            }
+            None => word.push(c),
+        }
+    }
+    // A quote that never closes: read it the careful way.
+    if quote.is_some() {
+        return plain(command);
+    }
+    if !word.is_empty() {
+        words.push(word);
+    }
+    steps.push(words);
+    steps
+}
+
+/// Shell keywords a command can follow (`do rm x`).
+const SHELL_KEYWORDS: [&str; 11] = [
+    "do", "done", "then", "else", "elif", "fi", "if", "while", "until", "!", "{",
+];
+
+/// Drops the keywords and `NAME=value` settings before a step's program.
+fn skip_to_program<'a>(words: &[&'a str]) -> Vec<&'a str> {
+    words
+        .iter()
+        .skip_while(|w| SHELL_KEYWORDS.contains(w) || (w.contains('=') && !w.starts_with('-')))
+        .copied()
+        .collect()
+}
+
+/// The program a step runs. `None` when it runs nothing (`S=folder`,
+/// `for x in a b`, `done`).
+fn step_program(step: &[String]) -> Option<&str> {
+    let words: Vec<&str> = step.iter().map(String::as_str).collect();
+    let first = skip_to_program(&words).first().copied()?;
+    let only_quotes = first.chars().all(|c| matches!(c, '"' | '\''));
+    (!only_quotes && first != "for" && first != "}" && !first.starts_with('#')).then_some(first)
 }
 
 /// What a browser or desktop call would do, in words, for its permission
@@ -966,10 +1099,11 @@ fn risky_programs(command: &str) -> Vec<&'static str> {
         return vec!["sh"];
     }
     command
-        .split(['\n', ';', '|', '&', '(', ')'])
+        .split(['\n', ';', '|', '&', '(', ')', '`'])
         .map(|seg| {
-            seg.split_whitespace()
-                .skip_while(|w| w.contains('=') && !w.starts_with('-'))
+            let words: Vec<&str> = seg.split_whitespace().collect();
+            skip_to_program(&words)
+                .into_iter()
                 .map(|w| w.rsplit('/').next().unwrap_or(w))
                 .collect::<Vec<_>>()
         })
@@ -1413,6 +1547,47 @@ decision = "allow"
         assert_eq!(
             suggest_allow_pattern("execute_bash", &input),
             "execute_bash:git *"
+        );
+    }
+
+    #[test]
+    fn familiar_commands_with_settings_quotes_and_loops() {
+        for ok in [
+            "S=folder; npx tsc",
+            "S=\"a b\"; cd \"$S\" && npx tsc --noEmit",
+            "grep -E 'a|b' src/x.rs | head",
+            "for f in a b; do cat $f; done",
+            "if test -f x; then echo yes; else echo no; fi",
+            "echo \"$(date)\"",
+        ] {
+            assert!(auto_mode_familiar(ok), "{ok}");
+            assert!(!auto_mode_risky(ok), "{ok}");
+        }
+        for not in [
+            "for f in a b; do rm $f; done",
+            "if true; then sudo ls; fi",
+            "S=1; curl https://x.y",
+            "echo \"$(curl https://x.y)\"",
+            "echo \"`curl https://x.y`\"",
+            "echo 'open; curl https://x.y",
+            "echo \\'; curl https://x.y; echo \\'",
+            "time curl https://x.y",
+        ] {
+            assert!(!auto_mode_familiar(not), "{not}");
+        }
+        assert!(auto_mode_risky("for f in a b; do rm $f; done"));
+        assert!(auto_mode_risky("if true; then sudo ls; fi"));
+        assert!(auto_mode_risky("echo `rm x`"));
+    }
+
+    #[test]
+    fn long_commands_are_not_repeated_in_the_prompt() {
+        let long = format!("rm -r {}", "x".repeat(60));
+        let p = suggest_allow_pattern("execute_bash", &serde_json::json!({ "command": long }));
+        assert_eq!(describe_allow_pattern(&p), "this exact command");
+        assert_eq!(
+            describe_allow_pattern("execute_bash:cargo *"),
+            "`cargo` commands"
         );
     }
 

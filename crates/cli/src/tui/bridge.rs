@@ -128,8 +128,26 @@ pub fn spawn_tui_bridge(
                 let _ = file.write_all(b"\n").await;
             }
 
+            let mut measure = Vec::new();
             if let Ok(mut g) = state.lock() {
                 g.apply_event(&event);
+                if matches!(event, AgentEvent::QuestionRequested { .. }) {
+                    let root = g.workspace_root.clone();
+                    measure.extend(g.attempts.iter().map(|a| (root.clone(), a.branch.clone())));
+                }
+            }
+            // What each `/bestof` attempt changed: git, off the event loop.
+            for (root, branch) in measure {
+                let state = state.clone();
+                tokio::task::spawn_blocking(move || {
+                    let files = crate::tui::attempts::changed_files(&root, &branch);
+                    if let Ok(mut g) = state.lock() {
+                        if let Some(a) = g.attempts.iter_mut().find(|a| a.branch == branch) {
+                            a.files = files;
+                        }
+                        g.touch_transcript();
+                    }
+                });
             }
         }
     })

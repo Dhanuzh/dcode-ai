@@ -347,7 +347,7 @@ Watch your agents work as animated pixel-art people at their desks, typing, read
 
 **Terminal pane:** `/term` (or `Alt+T`) opens your shell — press it again to hide the pane while the shell keeps running, and again to bring it back — (PowerShell on Windows; `DCODE_AI_SHELL` picks another) in a pane beside the conversation, in the workspace folder, so you can run commands without leaving dcode-ai. From the inline view it switches to the dashboard first. While the pane has focus every key goes to the shell, including Ctrl+C, Tab and arrows, so vim, htop and the like work. `Alt+Z` gives it the whole screen, `Shift+PgUp` or the mouse wheel scrolls its history, `Alt+O` returns to the conversation and `Alt+W` ends the shell (from the conversation too, or while hidden); a hidden shell that exits tells you. Both keys can be remapped (`/keymap terminal <key>`, `/keymap close_pane <key>`). `Ctrl+\` back to inline keeps the shell running.
 
-Click, scroll, drag to select and copy, and resize the side panels. `/timeline` scrubs through the session step by step.
+Click, scroll, drag to select and copy, and resize the side panels. `/timeline` scrubs through the session step by step; `/auto` lists what ran without asking you.
 
 ### 📋 A task board with a head agent (`/board`)
 

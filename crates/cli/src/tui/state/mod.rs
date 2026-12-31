@@ -120,6 +120,8 @@ impl TuiSessionState {
             file_map: Default::default(),
             timeline: Default::default(),
             timeline_open: false,
+            timeline_auto: false,
+            attempts: Vec::new(),
             diagram_open: false,
             office: Default::default(),
             shell_stopped_at: None,
@@ -1775,6 +1777,15 @@ impl TuiSessionState {
             }
             AgentEvent::QuestionRequested { question } => {
                 self.active_question = Some(question.clone());
+                self.attempts = crate::tui::attempts::of_question(self, question);
+                // This question decides about those branches; don't ask
+                // again for each of them.
+                let attempts = &self.attempts;
+                self.choice_prompts.retain(|p| {
+                    !matches!(&p.action, crate::tui::choice::ChoiceAction::SubagentChanges {
+                        child_session_id, ..
+                    } if attempts.iter().any(|a| a.branch.ends_with(child_session_id.as_str())))
+                });
                 // Bring the prompt into view when follow-tail is on (default).
                 self.transcript_follow_tail = true;
                 self.open_question_modal();
@@ -1797,6 +1808,7 @@ impl TuiSessionState {
                     self.set_process("input received", truncate(&answer, 96));
                 }
                 self.close_question_modal();
+                self.attempts.clear();
                 transcript_dirty = true;
             }
             AgentEvent::CostUpdated {
@@ -2143,7 +2155,16 @@ impl TuiSessionState {
                     }
                     dcode_ai_common::event::McpStartupStatus::Ready => "ready".to_string(),
                     dcode_ai_common::event::McpStartupStatus::Failed { message } => {
-                        format!("failed: {message}")
+                        // One line here; `/mcp` shows what the server said.
+                        let why = message
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .trim_start_matches(&format!("MCP server `{server}` "));
+                        format!(
+                            "didn't start: {} · /mcp shows why and tries again",
+                            truncate(why, 90)
+                        )
                     }
                 };
                 // Quiet mode hides routine startup chatter but always surfaces

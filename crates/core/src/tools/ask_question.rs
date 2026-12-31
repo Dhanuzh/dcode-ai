@@ -25,7 +25,13 @@ fn selection_summary(sel: &QuestionSelection, payload: &InteractiveQuestionPaylo
             .unwrap_or_else(|| id.to_string())
     };
     match sel {
-        QuestionSelection::Suggested => format!("User chose {}", label(&payload.suggested_answer)),
+        // Also what a run without a user answers: not worded as a choice.
+        QuestionSelection::Suggested => {
+            format!(
+                "Suggested answer taken: {}",
+                label(&payload.suggested_answer)
+            )
+        }
         QuestionSelection::Option { option_id } => format!("User chose {}", label(option_id)),
         QuestionSelection::Options { option_ids } if option_ids.is_empty() => {
             "User chose none of the options".to_string()

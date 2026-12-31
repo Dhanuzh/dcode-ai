@@ -1191,10 +1191,11 @@ impl Repl {
                     out.println("[diagram] the diagram viewer needs the full-screen terminal UI");
                 }
             }
-            "/timeline" => {
+            "/timeline" | "/auto" => {
                 if let ReplOutput::Tui(st) = &out
                     && let Ok(mut g) = st.lock()
                 {
+                    g.timeline_auto = command == "/auto";
                     g.timeline_open = true;
                 } else {
                     out.println("[timeline] the timeline needs the full-screen terminal UI");

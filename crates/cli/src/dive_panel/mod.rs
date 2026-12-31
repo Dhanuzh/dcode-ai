@@ -561,6 +561,14 @@ fn always_text(pattern: &str) -> String {
 /// would run, type or change.
 fn ask_text(tool: &str, input: &Value, description: &str) -> (String, String) {
     let (what, detail) = match tool {
+        // Several calls, one prompt: the description lists them all.
+        _ if let Some(n) = dcode_ai_core::approval::batch_size(description) => (
+            format!("{} ({n} calls)?", crate::tool_ui::call_label(tool, input)),
+            description
+                .split_once('\n')
+                .map_or(description, |(_, list)| list)
+                .to_string(),
+        ),
         "execute_bash" => (
             "Run this command?".to_string(),
             input["command"].as_str().unwrap_or(description).to_string(),

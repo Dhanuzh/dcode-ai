@@ -108,6 +108,16 @@ pub(crate) fn scrubber(steps: &[Step], selected: usize, width: usize) -> Line<'s
     Line::from(spans)
 }
 
+/// The message a step belongs to, counted from the newest one.
+fn message_of(steps: &[Step], at: usize) -> Option<usize> {
+    steps
+        .get(..=at)?
+        .iter()
+        .rev()
+        .find(|s| s.kind == StepKind::User)
+        .and_then(|s| s.user_index)
+}
+
 /// Run the timeline until closed.
 pub(crate) fn run_timeline_overlay(state: &Arc<Mutex<TuiSessionState>>) -> anyhow::Result<()> {
     use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen};
@@ -126,6 +136,7 @@ pub(crate) fn run_timeline_overlay(state: &Arc<Mutex<TuiSessionState>>) -> anyho
         .lock()
         .map(|g| g.timeline.steps.len().saturating_sub(1))
         .unwrap_or(0);
+    let auto = state.lock().is_ok_and(|g| g.timeline_auto);
     let mut detail_scroll: u16 = 0;
 
     let res: anyhow::Result<()> = (|| {
@@ -148,7 +159,12 @@ pub(crate) fn run_timeline_overlay(state: &Arc<Mutex<TuiSessionState>>) -> anyho
                 if !g.timeline_open {
                     return Ok(());
                 }
-                let steps = &g.timeline.steps;
+                let alone = if auto {
+                    g.timeline.ran_alone()
+                } else {
+                    Vec::new()
+                };
+                let steps = if auto { &alone } else { &g.timeline.steps };
                 selected = selected.min(steps.len().saturating_sub(1));
                 let rows = step_rows(steps, selected, list_w.saturating_sub(4) as usize);
                 // Keep the selection in view.
@@ -173,6 +189,10 @@ pub(crate) fn run_timeline_overlay(state: &Arc<Mutex<TuiSessionState>>) -> anyho
                                 .strftime("%H:%M:%S")
                         ),
                         s.detail.clone(),
+                    ),
+                    None if auto => (
+                        "ran without asking".into(),
+                        "Nothing yet: no file, command or connected tool was used without asking you.".into(),
                     ),
                     None => ("timeline".into(), "Nothing has happened yet.".into()),
                 };
@@ -200,7 +220,11 @@ pub(crate) fn run_timeline_overlay(state: &Arc<Mutex<TuiSessionState>>) -> anyho
                 };
                 frame.render_widget(
                     Paragraph::new(Text::from(list))
-                        .block(pane(format!("{} / {count} steps", selected + 1))),
+                        .block(pane(if auto {
+                            "ran without asking".to_string()
+                        } else {
+                            format!("{} / {count} steps", selected + 1)
+                        })),
                     cols[0],
                 );
                 frame.render_widget(
@@ -212,7 +236,9 @@ pub(crate) fn run_timeline_overlay(state: &Arc<Mutex<TuiSessionState>>) -> anyho
                 );
                 frame.render_widget(
                     Paragraph::new(Line::from(Span::styled(
-                        " ←/→ or ↑/↓ scrub · PgUp/PgDn jump · Home/End · J/K scroll detail · Enter on your message: rewind there · q close",
+                        if auto {
+                            " ↑/↓ move · J/K scroll detail · Enter: undo file changes from that message on (you choose next; changes in other services stay) · q close"
+                        } else { " ←/→ or ↑/↓ scrub · PgUp/PgDn jump · Home/End · J/K scroll detail · Enter on your message: rewind there · q close" },
                         Style::default().fg(theme::muted()),
                     )))
                     .style(Style::default().bg(theme::surface())),
@@ -225,7 +251,17 @@ pub(crate) fn run_timeline_overlay(state: &Arc<Mutex<TuiSessionState>>) -> anyho
             }
             let ev = read()?;
             let mut g = state.lock().map_err(|e| anyhow::anyhow!("lock: {e}"))?;
-            let last = g.timeline.steps.len().saturating_sub(1);
+            let alone = if auto {
+                g.timeline.ran_alone()
+            } else {
+                Vec::new()
+            };
+            let last = if auto {
+                alone.len()
+            } else {
+                g.timeline.steps.len()
+            }
+            .saturating_sub(1);
             let mut moved = true;
             match ev {
                 Event::Mouse(m) => match m.kind {
@@ -261,12 +297,15 @@ pub(crate) fn run_timeline_overlay(state: &Arc<Mutex<TuiSessionState>>) -> anyho
                         moved = false;
                     }
                     KeyCode::Enter => {
-                        let user_index = g
-                            .timeline
-                            .steps
-                            .get(selected)
-                            .filter(|s| s.kind == StepKind::User)
-                            .and_then(|s| s.user_index);
+                        let user_index = if auto {
+                            message_of(&alone, selected)
+                        } else {
+                            g.timeline
+                                .steps
+                                .get(selected)
+                                .filter(|s| s.kind == StepKind::User)
+                                .and_then(|s| s.user_index)
+                        };
                         if let Some(idx) = user_index
                             && g.open_backtrack()
                         {
@@ -307,6 +346,8 @@ mod tests {
             at: jiff::Timestamp::now(),
             user_index: None,
             ok: Some(true),
+            acts: false,
+            asked: false,
         }
     }
 

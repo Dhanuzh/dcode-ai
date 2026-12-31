@@ -26,6 +26,9 @@ pub struct AgentRecord {
     pub explore: bool,
     /// Messages for it while it runs (`send_message`); read at its next step.
     pub steer: Option<crate::agent::SteerInbox>,
+    /// The parent has read its final report (`agent_output`), so it needs no
+    /// notification.
+    pub reported: bool,
 }
 
 impl AgentRecord {
@@ -40,6 +43,7 @@ impl AgentRecord {
             agent: None,
             explore: false,
             steer: None,
+            reported: false,
         }
     }
 }
@@ -485,6 +489,12 @@ need the result now; otherwise a <task-notification> arrives when it ends."
                     )),
                 };
             };
+            if settled
+                && let Ok(mut map) = self.registry.lock()
+                && let Some(r) = map.get_mut(&id)
+            {
+                r.reported = true;
+            }
             if settled || Instant::now() >= deadline {
                 return ToolResult {
                     call_id: call.id.clone(),

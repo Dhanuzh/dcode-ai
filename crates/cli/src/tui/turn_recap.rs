@@ -33,7 +33,7 @@ pub struct TurnWork {
 }
 
 /// Tools that only look.
-fn only_reads(name: &str) -> bool {
+pub(crate) fn only_reads(name: &str) -> bool {
     matches!(
         name,
         "read_file"

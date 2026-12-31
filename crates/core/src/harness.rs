@@ -266,7 +266,7 @@ fn permission_mode_section(mode: PermissionMode) -> Option<String> {
                 .into(),
         ),
         PermissionMode::Auto => Some(
-            "Permission Mode: auto\n- Reads, file edits and ordinary shell commands run without approval prompts.\n- Deleting files, pushing, publishing, deploying and root commands still ask the user; prefer reversible steps."
+            "Permission Mode: auto\n- Reads, file edits and ordinary shell commands run without approval prompts.\n- Deletions, unfamiliar commands, clicks that send or delete, and connected tools that change data are first compared with what the user asked for: they run when they are plainly part of it, otherwise the user gets a Yes/No prompt.\n- Pushing, publishing, deploying, history rewrites, root and cloud commands always prompt.\n- So don't ask for permission in text or with `ask_question` for a step the user asked for: make the call, and the prompt appears if it is needed. A prompt is not guaranteed, so never make a call the user said they don't want."
                 .into(),
         ),
         PermissionMode::Default => None,

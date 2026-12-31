@@ -28,6 +28,8 @@ pub(super) const CALL_WRAPPERS: [&str; 4] = [
 ];
 /// The same call this many times in one reply means the model is looping.
 pub(super) const MAX_REPEATED_CALLS: usize = 3;
+/// Agents one reply may start with the same task (`/bestof` takes up to 4).
+const MAX_SAME_AGENTS: usize = 4;
 
 pub(super) enum Flow {
     Continue,
@@ -40,7 +42,7 @@ pub(super) enum Flow {
 /// Calls already sent in this reply, to drop repeats and spot a loop.
 #[derive(Default)]
 pub(super) struct SeenCalls {
-    calls: std::collections::HashSet<String>,
+    calls: std::collections::HashMap<String, usize>,
     repeats: usize,
 }
 
@@ -69,7 +71,16 @@ pub(super) async fn emit_segments(
             (_, Some(Ok((name, input)))) => {
                 // A call repeated word for word in the same reply is a loop:
                 // run it once, and end the reply if it keeps coming.
-                if !seen.calls.insert(format!("{name} {input}")) {
+                // Agents are the exception: `/bestof` gives several the same
+                // task on purpose.
+                let most = if name == "spawn_subagent" {
+                    MAX_SAME_AGENTS
+                } else {
+                    1
+                };
+                let times = seen.calls.entry(format!("{name} {input}")).or_default();
+                *times += 1;
+                if *times > most {
                     seen.repeats += 1;
                     if seen.repeats >= MAX_REPEATED_CALLS {
                         return Flow::Cut;

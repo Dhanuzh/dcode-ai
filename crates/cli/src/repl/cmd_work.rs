@@ -142,7 +142,7 @@ pub(crate) fn bestof_prompt(n: usize, models: &[String]) -> String {
 2. In ONE turn start {n} background sub-agents (`spawn_subagent` with run_in_background true and use_worktree true), each given the same complete task: the goal, what done means, and to run the project's checks before reporting. Tell each to commit its work on its branch and to report its branch, what it changed and how it checked it. Do not split the task between them; each does all of it.{models}
 3. Wait for all {n} (`agent_output` with wait). For each finished attempt look at its diff against the starting commit (`git diff <commit>...<branch> --stat`, then the full diff) and whether its checks passed.
 4. Compare them in a short table: approach, files and lines changed, checks, risks. Recommend one and say why in two or three sentences.
-5. Ask which to keep with `ask_question` (one option per attempt, plus \"none\"). Merge the chosen branch into the starting branch (`git merge --no-ff <branch>`). Leave the other branches alone and list them so the user can delete them.
+5. Ask which to keep with `ask_question`: one option per attempt, plus \"none\". An attempt's option has its exact branch name as `id`, a label such as \"Attempt 1: retry loop\" and a description that starts with the check result (\"12 tests passed; …\"). The user then sees the attempts side by side, with the files each one changed. Merge the chosen branch into the starting branch (`git merge --no-ff <branch>`). Leave the other branches alone and list them so the user can delete them.
 If an attempt fails, compare the rest. Finish with what was merged.
 
 The task:

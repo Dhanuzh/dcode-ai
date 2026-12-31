@@ -5,6 +5,9 @@ use std::time::Duration;
 
 use super::ToolExecutor;
 
+/// How a page that doesn't answer programs is reported.
+pub const REFUSED: &str = "the site refused an automated read";
+
 pub struct FetchUrlTool {
     client: reqwest::Client,
     config: WebConfig,
@@ -70,7 +73,10 @@ impl ToolExecutor for FetchUrlTool {
                 call_id: call.id.clone(),
                 success: false,
                 output: String::new(),
-                error: Some(format!("unexpected status: {status}")),
+                error: Some(match status.as_u16() {
+                    401 | 403 | 406 | 429 | 503 => format!("{REFUSED} ({status})"),
+                    _ => format!("unexpected status: {status}"),
+                }),
             };
         }
 

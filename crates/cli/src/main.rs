@@ -1072,7 +1072,9 @@ async fn try_main() -> anyhow::Result<()> {
     if cli.startup_approve_all {
         config.permissions.startup_approve_all = true;
     }
-    if cli.no_startup_approve_all {
+    // The mode was chosen on the command line: no question about it, and no
+    // earlier answer for this folder in its place.
+    if cli.no_startup_approve_all || cli.permission_mode.is_some() {
         config.permissions.startup_approve_all = false;
     }
 

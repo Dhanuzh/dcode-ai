@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.3.22 — 2026-12-31
+
+### Added
+- **`/bestof` shows the attempts side by side:** files and lines changed, time, tokens, check results and the biggest files of each attempt in its own column. One key picks the winner. The numbers come from git, not from the model. On a narrow terminal they are a list.
+- **`/auto` lists what ran without asking you:** edits, commands and connected tools, each under the message it was for. Enter opens rewind there, to undo the file changes. Changes in other services are not undone.
+
+### Changed
+- **One prompt for several changes at once.** When the agent changes several things in a connected tool together (three Jira projects, say), one prompt lists all of them, with one answer for all.
+- **Auto mode counts your answers.** If dcode-ai asks "Delete project 9?" and you pick an answer, its safety check knows it. What you refused stays refused until you ask for it.
+- **Auto mode skips needless checks:** `S=folder; npx tsc`, quoted text such as `grep 'a|b'`, and simple `for` and `if` lines made of ordinary commands. A `rm` or `sudo` inside such a line still counts as risky.
+- **The agent knows what auto mode asks about,** so it asks less in the chat and refuses less.
+- **Slow tool servers don't hold up the others.** Each server's tools arrive as soon as it is ready. A call to a server that is still connecting, or a search for its tools, waits for it instead of failing with `Unknown tool`.
+- **A tool server that fails is one line** in the chat. `/mcp` shows what it said and connects it again.
+- **A tool that keeps failing no longer ends the task at once.** The agent is told to try another way first.
+- **A web page that refuses automated reads** is offered to the browser tool, under the browser's own permission rules.
+- **Notice when the prompt cache has expired** on a long conversation: how many tokens the next message sends at full price, and about what that costs.
+- **Quieter start:** no permission question when `--permission-mode` or your config already chose a mode, and no message about the speech model.
+- "Don't ask again for this exact command" replaces a copy of a long command.
+
+### Fixed
+- **`/bestof` on Claude started only one agent at a time.** Repeated identical calls in one reply were dropped, and the attempts all get the same task.
+- After you pick a `/bestof` winner, you are no longer asked about each attempt's changes again.
+- When the agent has already read a sub-agent's report, that agent's "finished" notice no longer starts an extra turn.
+- Browser screenshots that time out: the tab is brought to the front and tried once more. If there is still no picture, the agent gets the page as text.
+- `--permission-mode` was overruled by the mode remembered for the folder.
+
 ## 1.3.21 — 2026-12-31
 
 ### Changed

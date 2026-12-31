@@ -2124,19 +2124,7 @@ pub async fn load_mcp_tools_tolerant(
     manager: &Arc<McpConnectionManager>,
     servers: &[McpServerConfig],
 ) -> (Vec<Box<dyn ToolExecutor>>, Vec<(String, String)>) {
-    // A `dsurf-mcp` server is the user's choice and stays; but dcode-ai's
-    // own `browser` tool also drives dsurf (raw CDP, screenshots, recording),
-    // so say once that both exist — each one rings dsurf's doorbell.
-    if crate::browser::backend() != crate::browser::Backend::Chrome
-        && let Some(s) = servers.iter().find(|s| s.enabled && is_dsurf_mcp(s))
-    {
-        manager.notice(format!(
-            "MCP server `{}` (dsurf-mcp) and the built-in browser tool both drive dsurf; \
-             dsurf asks once for each. The browser tool can do more (any page action, \
-             screenshots, recording) — remove `{}` to keep one.",
-            s.name, s.name
-        ));
-    }
+    note_two_browsers(manager, servers);
     // In parallel: one slow server must not hold up the rest.
     let loads = servers
         .iter()
@@ -2156,6 +2144,106 @@ pub async fn load_mcp_tools_tolerant(
         }
     }
     (tools, errors)
+}
+
+/// A `dsurf-mcp` server is the user's choice and stays; but dcode-ai's own
+/// `browser` tool also drives dsurf (raw CDP, screenshots, recording), so say
+/// once that both exist — each one rings dsurf's doorbell.
+fn note_two_browsers(manager: &Arc<McpConnectionManager>, servers: &[McpServerConfig]) {
+    if crate::browser::backend() != crate::browser::Backend::Chrome
+        && let Some(s) = servers.iter().find(|s| s.enabled && is_dsurf_mcp(s))
+    {
+        manager.notice(format!(
+            "MCP server `{}` (dsurf-mcp) and the built-in browser tool both drive dsurf; \
+             dsurf asks once for each. The browser tool can do more (any page action, \
+             screenshots, recording) — remove `{}` to keep one.",
+            s.name, s.name
+        ));
+    }
+}
+
+type LoadedTools = Result<Vec<Box<dyn ToolExecutor>>, String>;
+
+/// MCP servers connecting in the background, each handed over as soon as it
+/// is ready: one slow server doesn't hold back the others.
+pub struct LateServers {
+    rx: tokio::sync::mpsc::UnboundedReceiver<(String, LoadedTools)>,
+    waiting: std::collections::BTreeSet<String>,
+    ready: Vec<(String, LoadedTools)>,
+}
+
+impl LateServers {
+    pub fn start(manager: &Arc<McpConnectionManager>, servers: &[McpServerConfig]) -> Self {
+        note_two_browsers(manager, servers);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut waiting = std::collections::BTreeSet::new();
+        for server in servers.iter().filter(|s| s.enabled) {
+            waiting.insert(server.name.clone());
+            let (manager, server, tx) = (Arc::clone(manager), server.clone(), tx.clone());
+            tokio::spawn(async move {
+                let loaded = load_mcp_tools(&manager, std::slice::from_ref(&server)).await;
+                let _ = tx.send((server.name, loaded));
+            });
+        }
+        Self {
+            rx,
+            waiting,
+            ready: Vec::new(),
+        }
+    }
+
+    /// Servers that have not answered yet.
+    pub fn waiting(&self) -> Vec<String> {
+        self.waiting.iter().cloned().collect()
+    }
+
+    /// The server still connecting that `tool` belongs to.
+    pub fn server_of(&self, tool: &str) -> Option<String> {
+        self.waiting
+            .iter()
+            .find(|s| tool.starts_with(&mcp_tool_prefix(s)))
+            .cloned()
+    }
+
+    /// A server still connecting whose name stands in `text`.
+    pub fn named_in(&self, text: &str) -> Option<String> {
+        let text = text.to_lowercase();
+        self.waiting
+            .iter()
+            .find(|s| text.contains(&s.to_lowercase()))
+            .cloned()
+    }
+
+    fn arrived(&mut self, (name, loaded): (String, LoadedTools)) {
+        // One that was removed meanwhile is no longer waited for.
+        if self.waiting.remove(&name) {
+            self.ready.push((name, loaded));
+        }
+    }
+
+    /// Wait until `server` (every one when `None`) has answered, or `until`.
+    pub async fn wait(&mut self, server: Option<&str>, until: tokio::time::Instant) {
+        while server.map_or(!self.waiting.is_empty(), |s| self.waiting.contains(s)) {
+            match tokio::time::timeout_at(until, self.rx.recv()).await {
+                Ok(Some(r)) => self.arrived(r),
+                _ => break,
+            }
+        }
+    }
+
+    /// The servers that answered since the last call.
+    pub fn take_ready(&mut self) -> Vec<(String, LoadedTools)> {
+        while let Ok(r) = self.rx.try_recv() {
+            self.arrived(r);
+        }
+        std::mem::take(&mut self.ready)
+    }
+
+    /// `name` was removed or is connected another way.
+    pub fn forget(&mut self, name: &str) {
+        self.waiting.remove(name);
+        self.ready.retain(|(n, _)| n != name);
+    }
 }
 
 pub async fn load_mcp_tools(

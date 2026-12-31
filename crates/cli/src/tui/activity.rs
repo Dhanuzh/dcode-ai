@@ -189,6 +189,25 @@ pub struct Step {
     /// rewind needs).
     pub user_index: Option<usize>,
     pub ok: Option<bool>,
+    /// A tool call that may change something.
+    pub acts: bool,
+    /// The user was asked about it first.
+    pub asked: bool,
+}
+
+/// Whether a call can change something, as far as its name and input tell.
+fn acts(tool: &str, input: &Value) -> bool {
+    use dcode_ai_core::command_safety::{CommandSafety, classify_command};
+    match tool {
+        "execute_bash" => input["command"]
+            .as_str()
+            .is_none_or(|c| classify_command(c) != CommandSafety::SafeReadOnly),
+        // Its calls are steps of their own.
+        "run_script" => false,
+        "repo_map" | "query_symbols" | "agent_output" | "context_archive" | "board_view"
+        | "wait_for_port" => false,
+        t => !crate::tui::turn_recap::only_reads(t),
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -248,6 +267,8 @@ impl Timeline {
             at: now,
             user_index: None,
             ok: None,
+            acts: false,
+            asked: false,
         };
         match ev {
             AgentEvent::MessageReceived { role, content } if role == "user" => {
@@ -275,9 +296,29 @@ impl Timeline {
                     .or_else(|| input["query"].as_str().map(|q| first_line(q, 60)))
                     .unwrap_or_default();
                 let detail = serde_json::to_string_pretty(input).unwrap_or_default();
-                self.push(step(StepKind::Tool, format!("{tool} {target}"), detail));
+                let label = if tool.starts_with("mcp__") {
+                    format!(
+                        "{} {}",
+                        crate::tool_ui::call_label(tool, input),
+                        crate::tool_ui::preview_from_value(tool, input)
+                    )
+                } else {
+                    format!("{tool} {target}")
+                };
+                let mut s = step(StepKind::Tool, label, detail);
+                s.acts = acts(tool, input);
+                self.push(s);
                 self.open_calls
                     .insert(call_id.clone(), self.steps.len().saturating_sub(1));
+            }
+            AgentEvent::ApprovalRequested { call_id, .. } => {
+                if let Some(s) = self
+                    .open_calls
+                    .get(call_id)
+                    .and_then(|i| self.steps.get_mut(*i))
+                {
+                    s.asked = true;
+                }
             }
             AgentEvent::ToolCallCompleted { call_id, output } => {
                 if let Some(i) = self.open_calls.remove(call_id)
@@ -308,6 +349,22 @@ impl Timeline {
             }
             _ => {}
         }
+    }
+
+    /// `/auto`: what ran without asking, each run of steps under the message
+    /// it was for.
+    pub fn ran_alone(&self) -> Vec<Step> {
+        let mut out: Vec<Step> = Vec::new();
+        let mut message: Option<&Step> = None;
+        for s in &self.steps {
+            if s.kind == StepKind::User {
+                message = Some(s);
+            } else if s.acts && !s.asked && s.ok == Some(true) {
+                out.extend(message.take().cloned());
+                out.push(s.clone());
+            }
+        }
+        out
     }
 
     fn push(&mut self, s: Step) {
@@ -436,5 +493,62 @@ mod tests {
             "one of your messages after it"
         );
         assert_eq!(t.steps[2].user_index, Some(0));
+    }
+
+    #[test]
+    fn auto_lists_what_ran_without_asking() {
+        let mut t = Timeline::default();
+        let at = jiff::Timestamp::now();
+        let say = |c: &str| AgentEvent::MessageReceived {
+            role: "user".into(),
+            content: c.into(),
+        };
+        let start = |id: &str, tool: &str, input: Value| AgentEvent::ToolCallStarted {
+            call_id: id.into(),
+            tool: tool.into(),
+            input,
+        };
+        let done = |id: &str| AgentEvent::ToolCallCompleted {
+            call_id: id.into(),
+            output: dcode_ai_common::tool::ToolResult {
+                call_id: id.into(),
+                success: true,
+                output: "ok".into(),
+                error: None,
+            },
+        };
+        let calls = [
+            ("1", "read_file", serde_json::json!({"path": "a"})),
+            ("2", "edit_file", serde_json::json!({"path": "a"})),
+            ("3", "execute_bash", serde_json::json!({"command": "ls"})),
+            (
+                "4",
+                "execute_bash",
+                serde_json::json!({"command": "git push"}),
+            ),
+            (
+                "5",
+                "mcp__tracker__run",
+                serde_json::json!({"projectId": 1}),
+            ),
+        ];
+        t.apply(&say("just looking"), at);
+        t.apply(&say("do it"), at);
+        for (id, tool, input) in calls {
+            t.apply(&start(id, tool, input), at);
+            if id == "4" {
+                t.apply(
+                    &AgentEvent::ApprovalRequested {
+                        call_id: id.into(),
+                        tool: tool.into(),
+                        description: String::new(),
+                    },
+                    at,
+                );
+            }
+            t.apply(&done(id), at);
+        }
+        let labels: Vec<String> = t.ran_alone().into_iter().map(|s| s.label).collect();
+        assert_eq!(labels, ["do it", "edit_file a", "Tracker · run project 1"]);
     }
 }

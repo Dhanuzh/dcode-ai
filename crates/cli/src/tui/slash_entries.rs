@@ -902,6 +902,7 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
                 "/clear",
                 "/fork",
                 "/rewind",
+                "/auto",
                 "/undo",
                 "/redo",
                 "/rename",

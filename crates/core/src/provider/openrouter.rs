@@ -24,7 +24,7 @@ pub const AUTH_URL: &str = "https://openrouter.ai/auth";
 /// Path of the local callback (`http://127.0.0.1:<port>/callback`).
 pub const CALLBACK_PATH: &str = "/callback";
 /// Shown on openrouter.ai for requests that carry it.
-pub const APP_URL: &str = "https://dcodes.site";
+pub const APP_URL: &str = "https://dcode-ai.pages.dev";
 pub const APP_TITLE: &str = "dcode-ai";
 /// Where users see and revoke their keys.
 pub const KEYS_URL: &str = "https://openrouter.ai/settings/keys";

@@ -469,15 +469,20 @@ const FOCUS_JS: &str = r#"(() => {
 async fn settle(page: &Page, max: Duration) {
     let start = std::time::Instant::now();
     let shot = || async {
-        page.call(
+        page.call_for(
             "Page.captureScreenshot",
             json!({"format": "jpeg", "quality": 30}),
+            5,
         )
         .await
         .ok()
         .and_then(|v| v["data"].as_str().map(str::to_string))
     };
     let mut last = shot().await;
+    // No pictures to compare: a moment to load is all there is.
+    if last.is_none() {
+        return;
+    }
     while start.elapsed() < max {
         tokio::time::sleep(Duration::from_millis(250)).await;
         let now = shot().await;
@@ -817,6 +822,11 @@ impl Page {
 
     /// Send a CDP command and wait for its result.
     pub async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
+        self.call_for(method, params, 30).await
+    }
+
+    /// [`Self::call`], waiting at most `secs` seconds.
+    async fn call_for(&self, method: &str, params: Value, secs: u64) -> Result<Value, String> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let (tx, rx) = oneshot::channel();
         self.pending
@@ -827,11 +837,33 @@ impl Page {
         self.out
             .send(msg)
             .map_err(|_| "the browser connection closed".to_string())?;
-        match tokio::time::timeout(Duration::from_secs(30), rx).await {
+        match tokio::time::timeout(Duration::from_secs(secs), rx).await {
             Ok(Ok(r)) => r,
             Ok(Err(_)) => Err("the browser connection closed".into()),
-            Err(_) => Err(format!("the browser did not answer {method} in 30s")),
+            Err(_) => {
+                if let Ok(mut p) = self.pending.lock() {
+                    p.remove(&id);
+                }
+                Err(format!("the browser did not answer {method} in {secs}s"))
+            }
         }
+    }
+
+    /// A picture of the page. A tab in the background may never paint one:
+    /// brought to the front and tried once more.
+    async fn screenshot(&self, params: Value) -> Result<Vec<u8>, String> {
+        const METHOD: &str = "Page.captureScreenshot";
+        let shot = match self.call_for(METHOD, params.clone(), 10).await {
+            Ok(shot) => shot,
+            Err(_) => {
+                let _ = self.call_for("Page.bringToFront", json!({}), 5).await;
+                self.call_for(METHOD, params, 10).await?
+            }
+        };
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD
+            .decode(shot["data"].as_str().ok_or("no screenshot data")?)
+            .map_err(|e| e.to_string())
     }
 
     /// Evaluate JavaScript in the page and return its value.
@@ -2202,16 +2234,8 @@ async fn settled_shot(page: &Page) -> Result<Vec<u8>, String> {
     // A page in a background tab may not paint (headless Chrome): in front.
     let _ = page.call("Page.bringToFront", json!({})).await;
     settle(page, Duration::from_secs(4)).await;
-    let shot = page
-        .call(
-            "Page.captureScreenshot",
-            json!({"format": "jpeg", "quality": 85}),
-        )
-        .await?;
-    use base64::Engine;
-    base64::engine::general_purpose::STANDARD
-        .decode(shot["data"].as_str().ok_or("no screenshot")?)
-        .map_err(|e| e.to_string())
+    page.screenshot(json!({"format": "jpeg", "quality": 85}))
+        .await
 }
 
 /// How much of a picture changed (0–1), on small grey thumbnails.
@@ -2586,14 +2610,10 @@ async fn run_page_action(
         "look" => look(page, workspace_root, input["force"].as_bool() == Some(true)).await,
         "point" => point(page, input).await,
         "screenshot" => {
-            let shot = page
-                .call("Page.captureScreenshot", json!({"format": "png"}))
-                .await?;
-            let data = shot["data"].as_str().ok_or("no screenshot data")?;
-            use base64::Engine;
-            let bytes = base64::engine::general_purpose::STANDARD
-                .decode(data)
-                .map_err(|e| e.to_string())?;
+            let bytes = match page.screenshot(json!({"format": "png"})).await {
+                Ok(b) => b,
+                Err(e) => return no_picture(page, &e).await,
+            };
             let dir = workspace_root.join(".dcode-ai").join("screenshots");
             std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             let name = format!(
@@ -2710,6 +2730,16 @@ fn same_screen(a: &[u8], b: &[u8]) -> bool {
     changed * 400 < a.len() // under 0.25% of cells
 }
 
+/// When the browser gives no picture: the page as text, said plainly.
+async fn no_picture(page: &Page, why: &str) -> Result<String, String> {
+    let text = snapshot(page)
+        .await
+        .map_err(|e| format!("no picture ({why}), and no text either: {e}"))?;
+    Ok(format!(
+        "No picture was taken ({why}, tried twice). The page as text instead:\n\n{text}"
+    ))
+}
+
 /// `look`: a screenshot with each element's number drawn on it, plus the
 /// elements in view. When nothing changed since the last look it says so
 /// and sends no picture (unless `force`).
@@ -2721,21 +2751,17 @@ async fn look(page: &Page, workspace_root: &Path, force: bool) -> Result<String,
     }
     let marked = page.eval(MARK_JS).await;
     let shot = page
-        .call(
-            "Page.captureScreenshot",
-            json!({"format": "jpeg", "quality": 75}),
-        )
+        .screenshot(json!({"format": "jpeg", "quality": 75}))
         .await;
     let _ = page.eval(UNMARK_JS).await;
-    let shot = shot?;
+    let bytes = match shot {
+        Ok(b) => b,
+        Err(e) => return no_picture(page, &e).await,
+    };
     let in_view: Vec<u64> = marked
         .ok()
         .and_then(|m| serde_json::from_str(m.as_str().unwrap_or("[]")).ok())
         .unwrap_or_default();
-    use base64::Engine;
-    let bytes = base64::engine::general_purpose::STANDARD
-        .decode(shot["data"].as_str().ok_or("no screenshot data")?)
-        .map_err(|e| e.to_string())?;
     let header = format!(
         "Page: {}\nURL: {}",
         v["title"].as_str().unwrap_or(""),

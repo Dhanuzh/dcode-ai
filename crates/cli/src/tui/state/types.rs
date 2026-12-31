@@ -525,6 +525,10 @@ pub struct TuiSessionState {
     pub timeline: crate::tui::activity::Timeline,
     /// `/timeline` is open.
     pub timeline_open: bool,
+    /// It shows only what ran without asking (`/auto`).
+    pub timeline_auto: bool,
+    /// The `/bestof` attempts the question on screen is about.
+    pub attempts: Vec<crate::tui::attempts::Attempt>,
     /// `/diagram` / Ctrl+]: the Mermaid diagram viewer.
     pub diagram_open: bool,
     /// The Agent Office (`/office`, dashboard `Alt+5`).

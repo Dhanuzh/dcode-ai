@@ -135,7 +135,10 @@ fn guest_command(text: &str, g: &mut TuiSessionState, send: &GuestSender) -> Gue
             None => g.push_block(DisplayBlock::System("[call] you're not in a call".into())),
         },
         "/office" => g.office_open = true,
-        "/timeline" => g.timeline_open = true,
+        "/timeline" | "/auto" => {
+            g.timeline_auto = word == "/auto";
+            g.timeline_open = true;
+        }
         "/help" => g.push_block(DisplayBlock::System(
             "[join] you're a guest on this session: type to send a message to the agent · /chat <text> to the people · /todo <text> adds to the shared to-do list · /todo done <n> · /people · /call · /mute · /hangup · /office · /timeline · /stop (if the host allows it) · /quit to leave".into(),
         )),

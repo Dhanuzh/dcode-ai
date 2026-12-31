@@ -246,6 +246,14 @@ pub struct AgentLoop {
     /// apart from the history, where tool output and summaries are mixed in.
     user_requests: std::collections::VecDeque<String>,
     user_requests_seen: u64,
+    /// MCP servers still connecting.
+    pub late_mcp: Option<crate::tools::mcp::LateServers>,
+    /// Tools of servers that arrived in the middle of a turn, for the note
+    /// with the next message.
+    pub arrived_mid_turn: Vec<String>,
+    /// Answers the user gave for several calls in one prompt: by call id,
+    /// the input they saw and whether they agreed.
+    batch_answers: std::collections::HashMap<String, (serde_json::Value, bool)>,
     /// This is a sub-agent: its task was written by an agent, so it is no
     /// proof of what the user wants.
     pub is_subagent: bool,
@@ -305,6 +313,9 @@ impl AgentLoop {
             auto_verdicts: std::collections::HashMap::new(),
             user_requests: Default::default(),
             user_requests_seen: 0,
+            late_mcp: None,
+            arrived_mid_turn: Vec::new(),
+            batch_answers: Default::default(),
             is_subagent: false,
             fallback_models: Vec::new(),
             routing: None,
@@ -414,11 +425,177 @@ impl AgentLoop {
     /// [`user_request_text`]).
     fn note_user_request(&mut self, text: &str) {
         if let Some(t) = user_request_text(text) {
-            self.user_requests_seen += 1;
-            self.user_requests.push_back(t);
-            while self.user_requests.len() > 8 {
-                self.user_requests.pop_front();
+            self.push_user_request(t);
+        }
+    }
+
+    fn push_user_request(&mut self, text: String) {
+        self.user_requests_seen += 1;
+        self.user_requests.push_back(text);
+        while self.user_requests.len() > 12 {
+            self.user_requests.pop_front();
+        }
+    }
+
+    /// An answer the user picked or typed counts as their word too.
+    fn note_user_answer(&mut self, call: &ToolCall, result: &ToolResult) {
+        if call.name != "ask_question"
+            || !result.success
+            || self.is_subagent
+            || !["User chose ", "User answered: "]
+                .iter()
+                .any(|p| result.output.starts_with(p))
+        {
+            return;
+        }
+        let cut = |s: &str| crate::approval::one_line(s, 600);
+        self.push_user_request(format!(
+            "(Answering the agent's question \"{}\") {}",
+            cut(call.input["prompt"].as_str().unwrap_or("")),
+            cut(&result.output)
+        ));
+    }
+
+    /// What the user refused must not pass the check a moment later.
+    fn note_user_refusal(&mut self, call: &ToolCall) {
+        if self.approval.should_fail_on_ask() || self.is_subagent {
+            return;
+        }
+        let what =
+            crate::mcp_label::title(&call.name, &call.input).unwrap_or_else(|| call.name.clone());
+        self.push_user_request(format!(
+            "(Asked about this action, the user did not approve it; don't allow it unless they ask for it after this) {what}: {}",
+            crate::approval::one_line(&call.input.to_string(), 600)
+        ));
+    }
+
+    /// Add the tools of servers that finished connecting. The model has seen
+    /// its tool list by now, so they go behind `tool_search`. Returns their
+    /// names, and the servers that failed.
+    pub fn adopt_late_mcp(&mut self) -> (Vec<String>, Vec<(String, String)>) {
+        let ready = match self.late_mcp.as_mut() {
+            Some(late) => late.take_ready(),
+            None => return Default::default(),
+        };
+        let mut errors = Vec::new();
+        let mut any = false;
+        for (server, loaded) in ready {
+            match loaded {
+                Ok(tools) => {
+                    any |= !tools.is_empty();
+                    tools.into_iter().for_each(|t| self.tools.register(t));
+                }
+                Err(e) => errors.push((server, e)),
             }
+        }
+        let names = if any {
+            self.tools.defer_late(|n| n.starts_with("mcp__"))
+        } else {
+            Vec::new()
+        };
+        (names, errors)
+    }
+
+    /// A call of an MCP server that is still connecting waits for it, and so
+    /// does a search for its tools.
+    async fn wait_for_server(&mut self, call: &ToolCall) -> Result<(), String> {
+        let tool = call.name.as_str();
+        let search = tool == "tool_search";
+        const WAIT: Duration = Duration::from_secs(25);
+        if !search && (!tool.starts_with("mcp__") || self.tools.has(tool)) {
+            return Ok(());
+        }
+        let Some(mut late) = self.late_mcp.take() else {
+            return Ok(());
+        };
+        let server = if search {
+            late.named_in(&call.input.to_string())
+        } else {
+            late.server_of(tool)
+        };
+        if let Some(s) = &server {
+            tokio::select! {
+                _ = late.wait(Some(s), tokio::time::Instant::now() + WAIT) => {}
+                _ = self.cancelled() => {}
+            }
+        }
+        let still = server
+            .as_ref()
+            .filter(|s| late.waiting().contains(s))
+            .cloned();
+        self.late_mcp = Some(late);
+        if let Some(s) = still {
+            return Err(format!(
+                "MCP server `{s}` is still connecting; do something else first and try again later"
+            ));
+        }
+        let (names, errors) = self.adopt_late_mcp();
+        self.arrived_mid_turn.extend(names);
+        match errors.iter().find(|(s, _)| Some(s) == server.as_ref()) {
+            Some((s, e)) => Err(format!(
+                "MCP server `{s}` didn't connect: {}",
+                e.lines().next().unwrap_or("")
+            )),
+            None => Ok(()),
+        }
+    }
+
+    /// The later calls in `rest` one prompt can ask about together with
+    /// `call`: the same operation of the same connected tool, or deletions.
+    fn batch_with(&self, call: &ToolCall, rest: &[ToolCall]) -> Vec<ToolCall> {
+        use crate::mcp_label::operation;
+        if !self.approval.can_batch()
+            || !(call.name == "delete_path" || call.name.starts_with("mcp__"))
+        {
+            return Vec::new();
+        }
+        rest.iter()
+            .filter(|c| {
+                c.name == call.name
+                    && operation(&c.name, &c.input) == operation(&call.name, &call.input)
+                    && self.approval.check(&c.name, &c.input.to_string()) == PermissionTier::Ask
+            })
+            .take(crate::approval::MAX_BATCH - 1)
+            .cloned()
+            .collect()
+    }
+
+    /// The user's answer to a prompt that listed `batch` too.
+    fn note_batch_answer(&mut self, batch: Vec<ToolCall>, verdict: &ApprovalVerdict) {
+        // An edited answer is about the first call only.
+        if matches!(verdict, ApprovalVerdict::ApprovedModified(_)) {
+            return;
+        }
+        let ok = verdict.is_approved();
+        for c in batch {
+            self.batch_answers.insert(c.id, (c.input, ok));
+        }
+    }
+
+    /// The answer already given for this very call, if any.
+    fn batch_answer(&mut self, call: &ToolCall) -> Option<bool> {
+        self.batch_answers
+            .remove(&call.id)
+            .filter(|(input, _)| *input == call.input)
+            .map(|(_, ok)| ok)
+    }
+
+    /// A page the site doesn't give to programs: the browser can open it,
+    /// under its own permission rules.
+    fn offer_browser(&self, call: &ToolCall, result: &mut ToolResult) {
+        if call.name != "fetch_url" || !self.tools.has("browser") {
+            return;
+        }
+        if let Some(e) = result
+            .error
+            .as_mut()
+            .filter(|e| e.starts_with(crate::tools::fetch_url::REFUSED))
+        {
+            self.tools.activate("browser");
+            e.push_str(
+                ". Open it in the browser instead: the `browser` tool is loaded now \
+                 ({\"action\": \"open\", \"url\": …}); don't fetch it again",
+            );
         }
     }
 
@@ -550,6 +727,8 @@ impl AgentLoop {
         // Consecutive failures of the same tool — stops infinite retry loops.
         let mut consecutive_tool_failures: u32 = 0;
         let mut last_failed_tool: String = String::new();
+        // Told once this turn to stop repeating a failing call.
+        let mut told_to_change = false;
         const MAX_CONSECUTIVE_TOOL_FAILURES: u32 = 3;
         // Loop guard: the same tool call repeated back to back.
         let mut last_call = String::new();
@@ -1023,10 +1202,11 @@ impl AgentLoop {
             }
 
             let mut tickets: Vec<Ticket> = Vec::with_capacity(tool_calls.len());
+            self.batch_answers.clear();
             // Calls the user approved only in part (some hunks).
             let mut partial_edits: std::collections::HashSet<String> = Default::default();
 
-            for original in &tool_calls {
+            for (at, original) in tool_calls.iter().enumerate() {
                 // PreToolUse hooks run first (Claude Code's order): they can
                 // block the call, rewrite its input, or answer its
                 // permission question.
@@ -1051,8 +1231,42 @@ impl AgentLoop {
                     }
                     None => original,
                 };
+                if let Err(why) = self.wait_for_server(call).await {
+                    tickets.push(Ticket::Resolved(ToolResult {
+                        call_id: call.id.clone(),
+                        success: false,
+                        output: String::new(),
+                        error: Some(why),
+                    }));
+                    continue;
+                }
                 let mut tier = self.approval.check(&call.name, &call.input.to_string());
                 tier = apply_hook_permission(tier, pre.permission);
+                // Nothing to approve: `execute` says the tool doesn't exist.
+                if tier == PermissionTier::Ask
+                    && call.name.starts_with("mcp__")
+                    && !self.tools.has(&call.name)
+                {
+                    tier = PermissionTier::Allowed;
+                }
+                if tier == PermissionTier::Ask {
+                    match self.batch_answer(call) {
+                        Some(true) => tier = PermissionTier::Allowed,
+                        Some(false) => {
+                            tickets.push(Ticket::Resolved(ToolResult {
+                                call_id: call.id.clone(),
+                                success: false,
+                                output: String::new(),
+                                error: Some(format!(
+                                    "tool `{}` requires approval; request was denied",
+                                    call.name
+                                )),
+                            }));
+                            continue;
+                        }
+                        None => {}
+                    }
+                }
                 if tier == PermissionTier::Ask
                     && let Some(review) = self
                         .approval
@@ -1096,7 +1310,9 @@ impl AgentLoop {
                     }
 
                     PermissionTier::Ask => {
-                        let description = crate::approval::action_text(&call.name, &call.input)
+                        let batch = self.batch_with(call, &tool_calls[at + 1..]);
+                        let description = crate::approval::batch_text(call, &batch)
+                            .or_else(|| crate::approval::action_text(&call.name, &call.input))
                             .unwrap_or_else(|| format!("Tool `{}` requires approval", call.name));
                         self.emit(AgentEvent::ApprovalRequested {
                             call_id: call.id.clone(),
@@ -1111,6 +1327,7 @@ impl AgentLoop {
                         // get dropped, and hang the turn. The hook can't influence
                         // the verdict, so we run it after registration instead.
                         let verdict = self.approval.resolve(call, &description).await;
+                        self.note_batch_answer(batch, &verdict);
                         self.notification_hook(&description).await;
                         if let Some(hooks) = &self.hooks {
                             hooks
@@ -1133,6 +1350,7 @@ impl AgentLoop {
                         })
                         .await;
                         if !approved {
+                            self.note_user_refusal(call);
                             self.permission_denied_hook(call).await;
                         }
                         if let ApprovalVerdict::AllowPattern(pattern) = &verdict {
@@ -1327,6 +1545,10 @@ impl AgentLoop {
                         format!("{}\n\n{note}", result.output)
                     };
                 }
+                if let Some(call) = tool_calls.iter().find(|c| c.id == result.call_id) {
+                    self.offer_browser(call, &mut result);
+                    self.note_user_answer(call, &result);
+                }
                 // Single choke point: everything downstream (model history,
                 // UI events, hooks, session logs) sees redacted output only.
                 dcode_ai_common::redact::redact_tool_result(&mut result);
@@ -1378,6 +1600,14 @@ impl AgentLoop {
                 last_failed_tool.clear();
             }
 
+            // Told once to try another way; the turn ends only if that fails too.
+            let change_course =
+                consecutive_tool_failures >= MAX_CONSECUTIVE_TOOL_FAILURES && !told_to_change;
+            if change_course {
+                told_to_change = true;
+                consecutive_tool_failures = 0;
+            }
+
             let sees_images = self.provider.capabilities().supports_native_images;
             let mut screenshots: Vec<String> = Vec::new();
             for mut result in final_results {
@@ -1417,6 +1647,14 @@ impl AgentLoop {
                     )
                 {
                     content.push_str(&extra);
+                }
+                if change_course {
+                    content.push_str(&format!(
+                        "\n\n(Note from dcode-ai: `{last_failed_tool}` failed \
+                         {MAX_CONSECUTIVE_TOOL_FAILURES} times in a row. Don't repeat it: \
+                         reach the goal another way, with other input or another tool, or \
+                         tell the user what is in the way.)"
+                    ));
                 }
                 self.messages
                     .push(Message::tool(result.call_id.clone(), content));
@@ -2052,16 +2290,24 @@ Take it into account now and continue with the task."
                     // Permission checks one by one (they may ask the user).
                     let mut ready: Vec<Result<ToolCall, String>> = Vec::with_capacity(calls.len());
                     let mut ids = Vec::with_capacity(calls.len());
-                    for (name, args) in calls {
-                        n += 1;
+                    let calls: Vec<ToolCall> = calls
+                        .into_iter()
+                        .map(|(name, input)| {
+                            n += 1;
+                            ToolCall {
+                                id: format!("{}.{n}", call.id),
+                                name,
+                                input,
+                            }
+                        })
+                        .collect();
+                    self.batch_answers.clear();
+                    for (at, inner) in calls.iter().enumerate() {
                         self.script_stats.1 += 1;
-                        let inner = ToolCall {
-                            id: format!("{}.{n}", call.id),
-                            name,
-                            input: args,
-                        };
                         ids.push(inner.id.clone());
-                        let (prepared, w) = self.script_prepare(inner, workspace_root).await;
+                        let (prepared, w) = self
+                            .script_prepare(inner.clone(), &calls[at + 1..], workspace_root)
+                            .await;
                         waited += w;
                         ready.push(prepared);
                         if self.is_cancelled() {
@@ -2113,6 +2359,7 @@ Take it into account now and continue with the task."
     async fn script_prepare(
         &mut self,
         call: ToolCall,
+        rest: &[ToolCall],
         workspace_root: &Path,
     ) -> (Result<ToolCall, String>, Duration) {
         let mut waited = Duration::ZERO;
@@ -2136,8 +2383,36 @@ Take it into account now and continue with the task."
         if let Some(input) = pre.updated_input {
             call.input = input;
         }
+        let asked = Instant::now();
+        let connected = self.wait_for_server(&call).await;
+        waited += asked.elapsed();
+        if let Err(why) = connected {
+            return (Err(why), waited);
+        }
         let mut tier = self.approval.check(&call.name, &call.input.to_string());
         tier = apply_hook_permission(tier, pre.permission);
+        // Nothing to approve: `execute` says the tool doesn't exist.
+        if tier == PermissionTier::Ask
+            && call.name.starts_with("mcp__")
+            && !self.tools.has(&call.name)
+        {
+            tier = PermissionTier::Allowed;
+        }
+        if tier == PermissionTier::Ask {
+            match self.batch_answer(&call) {
+                Some(true) => tier = PermissionTier::Allowed,
+                Some(false) => {
+                    return (
+                        Err(format!(
+                            "`{}` needs approval; the request was denied",
+                            call.name
+                        )),
+                        waited,
+                    );
+                }
+                None => {}
+            }
+        }
         if tier == PermissionTier::Ask
             && let Some(review) = self
                 .approval
@@ -2153,7 +2428,7 @@ Take it into account now and continue with the task."
                 })
                 .await;
             }
-            waited = asked.elapsed();
+            waited += asked.elapsed();
         }
         if tier == PermissionTier::Ask {
             match self.permission_request_hooks(&call).await {
@@ -2176,7 +2451,9 @@ Take it into account now and continue with the task."
                 );
             }
             PermissionTier::Ask => {
-                let description = crate::approval::action_text(&call.name, &call.input)
+                let batch = self.batch_with(&call, rest);
+                let description = crate::approval::batch_text(&call, &batch)
+                    .or_else(|| crate::approval::action_text(&call.name, &call.input))
                     .unwrap_or_else(|| {
                         format!("Tool `{}` (from a script) requires approval", call.name)
                     });
@@ -2189,6 +2466,7 @@ Take it into account now and continue with the task."
                 let asked = Instant::now();
                 let verdict = self.approval.resolve(&call, &description).await;
                 waited += asked.elapsed();
+                self.note_batch_answer(batch, &verdict);
                 self.notification_hook(&description).await;
                 if let Some(hooks) = &self.hooks {
                     hooks
@@ -2207,6 +2485,7 @@ Take it into account now and continue with the task."
                 })
                 .await;
                 if !approved {
+                    self.note_user_refusal(&call);
                     self.permission_denied_hook(&call).await;
                 }
                 match verdict {
@@ -2330,6 +2609,8 @@ Take it into account now and continue with the task."
             output: String::new(),
             error: Some("cancelled".into()),
         });
+        self.offer_browser(call, &mut result);
+        self.note_user_answer(call, &result);
         dcode_ai_common::redact::redact_tool_result(&mut result);
         self.undo
             .note_results(std::slice::from_ref(call), std::slice::from_ref(&result));

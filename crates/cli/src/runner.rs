@@ -634,6 +634,10 @@ impl SessionRuntime {
     }
 
     /// Whether a keep-warm refresh is due now.
+    pub fn cold_cache(&self) -> Option<(u64, Option<f64>)> {
+        self.supervisor.cold_cache()
+    }
+
     pub fn keep_warm_due(&self, user_present: bool) -> bool {
         self.supervisor.keep_warm_due(user_present)
     }

@@ -72,6 +72,11 @@ impl ToolRegistry {
             .count()
     }
 
+    /// Whether a tool of this name is registered (deferred ones too).
+    pub fn has(&self, name: &str) -> bool {
+        self.tools.iter().any(|t| t.definition().name == name)
+    }
+
     /// Names of registered tools (deferred ones too) that satisfy `pred`.
     pub fn names_matching(&self, pred: impl Fn(&str) -> bool) -> Vec<String> {
         self.tools

@@ -61,7 +61,7 @@ Over SSH, or with `DCODE_AI_NO_BROWSER=1`, the page shows a code to paste
 instead. Usage is billed to your OpenRouter credits; models ending in `:free`
 cost nothing. `dcode-ai logout openrouter` removes the key from this machine;
 revoke it at https://openrouter.ai/settings/keys. Requests carry
-`HTTP-Referer: https://dcodes.site` and `X-Title: dcode-ai`.
+`HTTP-Referer: https://dcode-ai.pages.dev` and `X-Title: dcode-ai`.
 
 **`default = "codex"`** uses OpenAI models on your own ChatGPT plan through
 OpenAI's **Sign in with ChatGPT** for open-source apps (a preview from OpenAI).
