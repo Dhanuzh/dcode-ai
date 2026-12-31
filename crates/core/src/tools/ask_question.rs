@@ -48,6 +48,7 @@ fn selection_summary(sel: &QuestionSelection, payload: &InteractiveQuestionPaylo
 pub struct AskQuestionTool {
     event_tx: mpsc::Sender<AgentEvent>,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<QuestionSelection>>>>,
+    unattended: bool,
 }
 
 impl AskQuestionTool {
@@ -55,7 +56,17 @@ impl AskQuestionTool {
         event_tx: mpsc::Sender<AgentEvent>,
         pending: Arc<Mutex<HashMap<String, oneshot::Sender<QuestionSelection>>>>,
     ) -> Self {
-        Self { event_tx, pending }
+        Self {
+            event_tx,
+            pending,
+            unattended: false,
+        }
+    }
+
+    /// Nobody is there: take the suggested answer at once.
+    pub fn unattended(mut self, yes: bool) -> Self {
+        self.unattended = yes;
+        self
     }
 }
 
@@ -224,6 +235,19 @@ impl ToolExecutor for AskQuestionTool {
             multi_select: call.input["multi_select"].as_bool().unwrap_or(false),
         };
 
+        if self.unattended {
+            return ToolResult {
+                call_id: call.id.clone(),
+                success: true,
+                output: format!(
+                    "Nobody is there to answer. {}. This is your own suggestion, not the user's \
+decision: name it in your final answer.",
+                    selection_summary(&QuestionSelection::Suggested, &payload)
+                ),
+                error: None,
+            };
+        }
+
         let (tx, rx) = oneshot::channel();
         {
             let mut m = self.pending.lock().unwrap();
@@ -294,5 +318,31 @@ impl ToolExecutor for AskQuestionTool {
             output: summary,
             error: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn nobody_there_takes_the_suggestion_at_once() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let tool = AskQuestionTool::new(tx, Default::default()).unattended(true);
+        let call = ToolCall {
+            id: "c".into(),
+            name: "ask_question".into(),
+            input: serde_json::json!({
+                "prompt": "Which?",
+                "options": [{"id": "a", "label": "Keep it"}, {"id": "b", "label": "Drop it"}],
+                "suggested_answer": "a",
+            }),
+        };
+        let r = tokio::time::timeout(std::time::Duration::from_secs(5), tool.execute(&call))
+            .await
+            .expect("no waiting");
+        assert!(r.success);
+        assert!(r.output.contains("Keep it") && r.output.starts_with("Nobody is there"));
+        assert!(rx.try_recv().is_err(), "nothing to show or answer");
     }
 }

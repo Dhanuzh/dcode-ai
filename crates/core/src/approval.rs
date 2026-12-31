@@ -224,6 +224,8 @@ pub struct ApprovalPolicy {
     config: PermissionConfig,
     handler: Option<Arc<dyn ApprovalHandler>>,
     fail_on_ask: bool,
+    unattended: bool,
+    refused: std::sync::Mutex<Vec<String>>,
     pub session_allow: Vec<String>,
     mode_cell: ModeCell,
 }
@@ -235,6 +237,8 @@ impl ApprovalPolicy {
             config,
             handler: None,
             fail_on_ask: false,
+            unattended: false,
+            refused: Default::default(),
             session_allow: Vec::new(),
             mode_cell,
         }
@@ -253,6 +257,47 @@ impl ApprovalPolicy {
     /// so) instead of ending the run.
     pub fn set_fail_on_ask(&mut self, fail: bool) {
         self.fail_on_ask = fail;
+    }
+
+    /// Nobody is there (`--unattended`): a call that needs approval is
+    /// refused and noted, and the run goes on.
+    pub fn set_unattended(&mut self) {
+        self.unattended = true;
+        self.fail_on_ask = false;
+    }
+
+    pub fn is_unattended(&self) -> bool {
+        self.unattended
+    }
+
+    /// What was refused because nobody was there to approve it.
+    pub fn refused(&self) -> Vec<String> {
+        self.refused.lock().map(|r| r.clone()).unwrap_or_default()
+    }
+
+    /// Notes the refusal of `call` for the end of an unattended run; the
+    /// error the agent reads.
+    pub fn refuse_unattended(&self, call: &ToolCall) -> String {
+        let what = crate::mcp_label::title(&call.name, &call.input).unwrap_or_else(|| {
+            let text = extract_meaningful_text(&call.input);
+            if text.is_empty() {
+                call.name.clone()
+            } else {
+                format!("{}: {text}", call.name)
+            }
+        });
+        let what = one_line(&dcode_ai_common::redact::redact_secrets(&what), 200);
+        if let Ok(mut r) = self.refused.lock()
+            && !r.contains(&what)
+        {
+            r.push(what);
+        }
+        format!(
+            "`{}` needs the user's approval and nobody is there to give it, so it was not done. \
+Don't try to reach the same result another way. Go on with what you can do without it, and say \
+in your final answer what is left for the user.",
+            call.name
+        )
     }
 
     /// Add a pattern to the session-scoped allow list. Skips duplicates.

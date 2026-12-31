@@ -191,9 +191,11 @@ pub async fn serve(cfg: SlackConfig, workspace: PathBuf, report: Report) -> Resu
         )
         .await?;
         let url = open["url"].as_str().ok_or("no socket url")?.to_string();
-        let (ws, _) = tokio_tungstenite::connect_async(url.as_str())
-            .await
-            .map_err(|e| format!("slack socket: {e}"))?;
+        let tls = dcode_ai_core::http::websocket_tls().map(tokio_tungstenite::Connector::Rustls);
+        let (ws, _) =
+            tokio_tungstenite::connect_async_tls_with_config(url.as_str(), None, false, tls)
+                .await
+                .map_err(|e| format!("slack socket: {e}"))?;
         let (mut sink, mut stream) = ws.split();
         report("connected — mention the app in a channel it's in".into());
         while let Some(msg) = stream.next().await {

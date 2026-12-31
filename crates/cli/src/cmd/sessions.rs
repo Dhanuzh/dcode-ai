@@ -7,6 +7,7 @@ pub(super) async fn spawn_run(
     safe: bool,
     permission_mode: CliPermissionMode,
     json: bool,
+    unattended: bool,
 ) -> anyhow::Result<()> {
     let session_id = format!("session-{}", jiff::Timestamp::now().as_millisecond());
     let sessions_dir = workspace_root.join(".dcode-ai/sessions");
@@ -27,7 +28,8 @@ pub(super) async fn spawn_run(
         .arg(&session_id)
         .arg("--permission-mode")
         .arg(permission_mode.as_arg())
-        .args(if safe { vec!["--safe"] } else { vec![] });
+        .args(if safe { vec!["--safe"] } else { vec![] })
+        .args(unattended.then_some("--unattended"));
 
     if let Some(model) = model {
         command.arg("--model").arg(model);

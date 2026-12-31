@@ -2008,6 +2008,7 @@ dependencies = [
  "tracing",
  "url",
  "urlencoding",
+ "webpki-roots 1.0.10",
  "windows 0.62.2",
  "x11rb",
  "zip",

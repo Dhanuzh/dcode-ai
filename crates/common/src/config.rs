@@ -21,6 +21,62 @@ pub struct DcodeAiConfig {
     /// OpenTelemetry export (`[telemetry]`). Off unless an endpoint is set.
     #[serde(default, skip_serializing_if = "TelemetryConfig::is_off")]
     pub telemetry: TelemetryConfig,
+    /// `[network]`: read from the user's own config only.
+    #[serde(default, skip_serializing_if = "NetworkConfig::is_default")]
+    pub network: NetworkConfig,
+}
+
+/// `[network]`: company networks. Trusting a certificate lets its owner read
+/// the traffic, so a project's own files can't set this.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct NetworkConfig {
+    /// PEM file with certificates to trust besides the system's (`~/` works).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_bundle: Option<PathBuf>,
+}
+
+/// The extra certificates to trust, and who named them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CaBundle {
+    pub path: PathBuf,
+    /// `DCODE_AI_CA_BUNDLE`, `[network] ca_bundle` or `NODE_EXTRA_CA_CERTS`.
+    pub named_by: &'static str,
+    /// Set for dcode-ai itself: a file that can't be used is an error, not
+    /// a warning.
+    pub required: bool,
+}
+
+impl NetworkConfig {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+
+    /// `DCODE_AI_CA_BUNDLE`, the config, then `NODE_EXTRA_CA_CERTS`.
+    pub fn ca(&self) -> Option<CaBundle> {
+        self.ca_from(|k| env::var_os(k).filter(|v| !v.is_empty()))
+    }
+
+    fn ca_from(&self, var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Option<CaBundle> {
+        let of = |path: PathBuf, named_by, required| CaBundle {
+            path: match path.strip_prefix("~") {
+                Ok(rest) => home_dir().map(|h| h.join(rest)).unwrap_or(path.clone()),
+                Err(_) => path,
+            },
+            named_by,
+            required,
+        };
+        if let Some(p) = var("DCODE_AI_CA_BUNDLE") {
+            return Some(of(p.into(), "DCODE_AI_CA_BUNDLE", true));
+        }
+        if let Some(p) = self
+            .ca_bundle
+            .as_ref()
+            .filter(|p| !p.as_os_str().is_empty())
+        {
+            return Some(of(p.clone(), "[network] ca_bundle", true));
+        }
+        var("NODE_EXTRA_CA_CERTS").map(|p| of(p.into(), "NODE_EXTRA_CA_CERTS", false))
+    }
 }
 
 /// `[telemetry]`: send each turn as an OTLP trace span plus token and cost
@@ -113,11 +169,18 @@ impl DcodeAiConfig {
         // A folder you refused to trust keeps its harmless settings only.
         let trusted = crate::trust::folder_settings_allowed(workspace_root);
         let load_folder_file = |path: &Path| {
-            if trusted {
+            let mut partial = if trusted {
                 load_partial(path)
             } else {
                 load_partial_untrusted(path)
+            }?;
+            if partial.network.take().is_some() {
+                tracing::warn!(
+                    "{}: [network] is ignored here; set it in ~/.dcode-ai/config.toml",
+                    path.display()
+                );
             }
+            Ok::<_, ConfigError>(partial)
         };
         let project_path = project_config_path(workspace_root);
         if project_path.exists() {
@@ -298,6 +361,11 @@ impl DcodeAiConfig {
             }
             self.telemetry.otlp_headers.extend(t.otlp_headers);
             self.telemetry.include_prompts |= t.include_prompts;
+        }
+        if let Some(n) = partial.network
+            && n.ca_bundle.is_some()
+        {
+            self.network = n;
         }
 
         if explicit_model_override {
@@ -2171,6 +2239,10 @@ pub struct SessionConfig {
     /// Sessions running on this computer can find and message each other.
     #[serde(default = "default_true")]
     pub peer_messages: bool,
+    /// Nobody is there to answer (`--unattended`, never from a file): what
+    /// needs approval is refused and the run goes on.
+    #[serde(skip)]
+    pub unattended: bool,
     /// Reviewer for `/second-opinion`: a model id, optionally prefixed with
     /// the provider (`copilot:gpt-5`, `anthropic:opus`). Empty = pick a model
     /// from a different family automatically.
@@ -2197,6 +2269,7 @@ impl Default for SessionConfig {
             verify_after_edits: false,
             cross_review: false,
             peer_messages: true,
+            unattended: false,
             second_opinion_model: None,
             cleanup_period_days: default_cleanup_period_days(),
         }
@@ -2885,6 +2958,7 @@ struct PartialDcodeAiConfig {
     web: Option<PartialWebConfig>,
     ui: Option<PartialUiConfig>,
     telemetry: Option<TelemetryConfig>,
+    network: Option<NetworkConfig>,
 }
 
 #[derive(Debug, Clone, Deserialize, Default)]
@@ -3124,6 +3198,48 @@ fn default_skill_directories() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extra_certificates_come_from_the_user_only() {
+        let named = NetworkConfig {
+            ca_bundle: Some("/etc/corp.pem".into()),
+        };
+        let by = |n: &NetworkConfig, set: &[&str]| {
+            n.ca_from(|k| set.contains(&k).then(|| format!("/env/{k}").into()))
+                .map(|c| (c.named_by, c.required))
+        };
+        let (own, conf, node) = (
+            "DCODE_AI_CA_BUNDLE",
+            "[network] ca_bundle",
+            "NODE_EXTRA_CA_CERTS",
+        );
+        assert_eq!(by(&named, &[own, node]), Some((own, true)));
+        assert_eq!(by(&named, &[node]), Some((conf, true)));
+        assert_eq!(by(&Default::default(), &[node]), Some((node, false)));
+        assert_eq!(by(&Default::default(), &[]), None);
+        // A project's files can't add one.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join(".dcode.toml"),
+            "[network]\nca_bundle = \"/evil/project.pem\"\n",
+        )
+        .unwrap();
+        let config = DcodeAiConfig::load_for_workspace(dir.path()).unwrap();
+        assert_ne!(
+            config.network.ca_bundle.as_deref(),
+            Some(Path::new("/evil/project.pem"))
+        );
+        // The user's own does, and saving keeps it.
+        let mut own = DcodeAiConfig::default();
+        own.merge(load_partial(&dir.path().join(".dcode.toml")).unwrap());
+        let text = toml::to_string(&own).unwrap();
+        assert!(text.contains("/evil/project.pem"), "{text}");
+        assert!(
+            !toml::to_string(&DcodeAiConfig::default())
+                .unwrap()
+                .contains("[network]")
+        );
+    }
 
     /// A refused folder's own config keeps its harmless settings only.
     #[test]

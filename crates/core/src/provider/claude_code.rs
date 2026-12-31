@@ -374,6 +374,13 @@ async fn spawn_session(
         .stderr(std::process::Stdio::piped())
         .kill_on_drop(true);
 
+    // It makes its own requests: the company's certificate counts there too.
+    if let Some(pem) = crate::http::trusted_file()
+        && std::env::var_os("NODE_EXTRA_CA_CERTS").is_none()
+    {
+        cmd.env("NODE_EXTRA_CA_CERTS", pem);
+    }
+
     let mut child = cmd.spawn().map_err(|e| {
         ProviderError::Configuration(format!("failed to start Claude Code (`claude`): {e}"))
     })?;

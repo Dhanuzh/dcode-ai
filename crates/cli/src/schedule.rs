@@ -383,7 +383,7 @@ pub fn launch(
             "--session-id",
             &session_id,
         ])
-        .args(["--permission-mode", mode])
+        .args(["--permission-mode", mode, "--unattended"])
         .stdin(std::process::Stdio::null())
         .stdout(log)
         .stderr(err)

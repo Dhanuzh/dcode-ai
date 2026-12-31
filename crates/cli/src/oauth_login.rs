@@ -808,7 +808,8 @@ where
         .header("Accept", "application/json")
         .json(&serde_json::json!({"client_id": client_id, "scope": "read:user"}))
         .send()
-        .await?;
+        .await
+        .map_err(|e| anyhow::Error::msg(dcode_ai_core::http::explain(&e)))?;
     if !start.status().is_success() {
         bail!("Copilot device-code failed: {}", start.status());
     }

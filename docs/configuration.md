@@ -186,6 +186,25 @@ folder name, model, ids, tokens and cost leave the machine; the first 200
 characters of the prompt (secrets masked) only with `include_prompts`. A
 collector that is down never slows a turn. Off without an endpoint.
 
+## `[network]` — company networks
+
+```toml
+[network]
+ca_bundle = "~/corp.pem"   # trust these certificates besides the system's (PEM, full path or ~/)
+```
+
+For companies that check HTTPS traffic with their own certificate: without it
+requests fail with `invalid peer certificate`. Ask IT for the certificate as a
+PEM file. If it is already installed in your system, you don't need this.
+
+`DCODE_AI_CA_BUNDLE` wins over the config; `NODE_EXTRA_CA_CERTS` is used when
+neither is set. Your `claude` program gets the same file. Peer-to-peer invites,
+git and the commands the agent runs use their own settings.
+
+Whoever owns the certificate can read the traffic, so only
+`~/.dcode-ai/config.toml` and your environment count. A project's config files
+and `.env` can't set it.
+
 ## `[session]` — persistence & loop limits
 
 ```toml

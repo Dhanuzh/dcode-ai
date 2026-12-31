@@ -240,7 +240,12 @@ async fn token_request(
         .body(form_body(form))
         .send()
         .await
-        .map_err(|e| net(format!("ChatGPT token request failed: {e}")))?;
+        .map_err(|e| {
+            net(format!(
+                "ChatGPT token request failed: {}",
+                crate::http::explain(&e)
+            ))
+        })?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     let value: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -367,7 +372,7 @@ async fn get_json(http: &reqwest::Client, url: &str) -> Result<Value, String> {
         .timeout(HTTP_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("GET {url}: {e}"))?;
+        .map_err(|e| format!("GET {url}: {}", crate::http::explain(&e)))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("GET {url}: {status}"));
@@ -399,7 +404,7 @@ pub async fn revoke(
         ]))
         .send()
         .await
-        .map_err(|e| format!("revocation failed: {e}"))?;
+        .map_err(|e| format!("revocation failed: {}", crate::http::explain(&e)))?;
     if resp.status().is_success() {
         Ok(())
     } else {

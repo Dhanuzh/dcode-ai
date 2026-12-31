@@ -439,7 +439,8 @@ async fn fetch(client: &reqwest::Client, url: &str) -> anyhow::Result<Vec<u8>> {
     }
     Err(anyhow::anyhow!(
         "download failed: {}",
-        last.map(|e| e.to_string()).unwrap_or_default()
+        last.map(|e| dcode_ai_core::http::explain(&e))
+            .unwrap_or_default()
     ))
 }
 

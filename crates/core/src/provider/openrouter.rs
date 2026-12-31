@@ -96,7 +96,7 @@ pub async fn exchange_code(
         .json(&exchange_body(code, pkce))
         .send()
         .await
-        .map_err(|e| format!("couldn't reach OpenRouter: {e}"))?;
+        .map_err(|e| format!("couldn't reach OpenRouter: {}", crate::http::explain(&e)))?;
     let status = resp.status();
     let text = resp.text().await.unwrap_or_default();
     if !status.is_success() {

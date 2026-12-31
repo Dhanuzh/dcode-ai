@@ -1260,6 +1260,71 @@ async fn mixed_batches_run_in_order_and_finish() {
     assert!(root.join("a.txt").exists());
 }
 
+/// `--unattended`: what needs approval isn't done, the agent is told that
+/// nobody is there, and the run goes on. Without it the run ends there.
+#[tokio::test]
+async fn an_unattended_run_refuses_and_goes_on() {
+    for unattended in [true, false] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = dcode_ai_common::config::canonicalize_simplified(temp.path()).unwrap();
+        let provider = Box::new(ChunkProvider {
+            chunks: Mutex::new(VecDeque::from([
+                vec![
+                    StreamChunk::ToolUse(ToolCall {
+                        id: "w".into(),
+                        name: "write_file".into(),
+                        input: serde_json::json!({"path": "a.txt", "content": "hi"}),
+                    }),
+                    StreamChunk::Done,
+                ],
+                vec![
+                    StreamChunk::TextDelta("rest done".into()),
+                    StreamChunk::Done,
+                ],
+            ])),
+        });
+        let mut tools = ToolRegistry::new();
+        tools.register(Box::new(crate::tools::write_file::WriteFileTool::new(
+            root.clone(),
+        )));
+        let (event_tx, _rx) = tokio::sync::mpsc::channel(256);
+        let mut policy = ApprovalPolicy::new(PermissionConfig::default())
+            .fail_on_ask()
+            .with_handler(Arc::new(DenyAll));
+        if unattended {
+            policy.set_unattended();
+        }
+        let mut agent = AgentLoop::new(
+            provider,
+            tools,
+            policy,
+            "test-model".into(),
+            event_tx,
+            3,
+            3,
+            0,
+            None,
+        );
+        let out = agent.run_turn("go", &root, &[]).await;
+        assert!(!root.join("a.txt").exists());
+        if !unattended {
+            assert!(out.unwrap_err().to_string().contains("headless mode"));
+            assert!(agent.approval.refused().is_empty());
+            continue;
+        }
+        assert_eq!(out.unwrap(), "rest done");
+        assert_eq!(agent.approval.refused(), ["write_file: a.txt"]);
+        let told = agent
+            .messages
+            .iter()
+            .find(|m| m.tool_call_id.as_deref() == Some("w"))
+            .expect("result");
+        assert!(format!("{:?}", told.content).contains("nobody is there"));
+        // Not the user's word: auto mode's check must not read it as one.
+        assert_eq!(agent.user_requests.len(), 1, "{:?}", agent.user_requests);
+    }
+}
+
 #[tokio::test]
 async fn max_tokens_during_tool_call_fails_loudly() {
     let (result, _events) = run_empty_completion_case(vec![

@@ -331,12 +331,15 @@ async fn fetch_json<T: DeserializeOwned>(http: &reqwest::Client, url: &str) -> R
         .timeout(FETCH_TIMEOUT)
         .send()
         .await
-        .map_err(|e| format!("GET {url}: {e}"))?;
+        .map_err(|e| format!("GET {url}: {}", crate::http::explain(&e)))?;
     let status = resp.status();
     if !status.is_success() {
         return Err(format!("GET {url}: HTTP {status}"));
     }
-    let text = resp.text().await.map_err(|e| format!("GET {url}: {e}"))?;
+    let text = resp
+        .text()
+        .await
+        .map_err(|e| format!("GET {url}: {}", crate::http::explain(&e)))?;
     serde_json::from_str(&text).map_err(|e| format!("GET {url}: invalid metadata JSON: {e}"))
 }
 
@@ -410,7 +413,7 @@ pub async fn register_client(
         }))
         .send()
         .await
-        .map_err(|e| format!("client registration failed: {e}"))?;
+        .map_err(|e| format!("client registration failed: {}", crate::http::explain(&e)))?;
     let status = resp.status();
     let body: serde_json::Value = resp
         .json()
@@ -527,7 +530,7 @@ async fn token_request(
         .body(body)
         .send()
         .await
-        .map_err(|e| format!("token request failed: {e}"))?;
+        .map_err(|e| format!("token request failed: {}", crate::http::explain(&e)))?;
     let status = resp.status();
     let value: serde_json::Value = resp
         .json()

@@ -160,15 +160,9 @@ impl ProviderError {
     /// included so the real cause (e.g. "connection reset by peer") is visible
     /// instead of just reqwest's opaque "error sending request for url".
     pub fn from_reqwest_send(err: reqwest::Error) -> Self {
-        use std::error::Error;
-        let mut msg = err.to_string();
-        let mut src = err.source();
-        while let Some(s) = src {
-            msg.push_str(": ");
-            msg.push_str(&s.to_string());
-            src = s.source();
-        }
-        if err.is_builder() {
+        let msg = crate::http::explain(&err);
+        // Trying again doesn't make a certificate valid.
+        if err.is_builder() || crate::http::is_certificate_error(&msg) {
             ProviderError::RequestFailed(msg)
         } else {
             ProviderError::Transient(msg)

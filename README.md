@@ -460,7 +460,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **herdr and terminal tabs:** inside [herdr](https://herdr.dev) dcode-ai reports working / idle / needs-you and its session (so herdr's restore reopens it); every terminal's tab title follows its state.
 - **Reviews:** `/verify` (a read-only reviewer over your diff), `/second-opinion` (a model from another family), `/security-review`, `/pr-comments`.
 - **Headless and CI:**
-  - `--json`, `--stream ndjson`, `--json-schema` (checked structured answers), `--input-format stream-json`, `-p --bestof 3`, `-p --dive`, `-p -c`, Unix-socket IPC, stable exit codes;
+  - `--json`, `--stream ndjson`, `--json-schema` (checked structured answers), `--input-format stream-json`, `-p --bestof 3`, `-p --dive`, `-p -c`, `--unattended` (refuse what needs approval, do the rest, list what's left), Unix-socket IPC, stable exit codes;
   - `dcode-ai ci` writes a GitHub step summary and is also a GitHub Action;
   - `dcode-ai --ask "…"` starts a session with a first message.
 - **Editors:** `dcode-ai acp` speaks the Agent Client Protocol (Zed and others): sign-in from the editor (`dcode-ai login`), the agent's questions become editor prompts, and editors can ask for live token/cost totals.
@@ -524,6 +524,9 @@ model = "claude-sonnet-5-5"    # or "auto": cheap model for quick ones, strong f
 
 # [provider.openrouter]        # hundreds of models, one sign-in (`dcode-ai login openrouter`)
 # model = "openrouter/auto"    # or e.g. "anthropic/claude-sonnet-5", "deepseek/deepseek-chat:free"
+
+# [network]
+# ca_bundle = "~/corp.pem"    # company proxy: trust this certificate too
 
 [session]
 # max_cost_usd = 5.0           # a cost budget per session: asks before going over (/budget changes it)

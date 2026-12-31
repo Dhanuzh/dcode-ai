@@ -340,6 +340,10 @@ pub(super) async fn show_doctor(
                 base_url: config.provider.base_url_for(provider).to_string(),
             })
             .collect(),
+        ca_bundle: dcode_ai_core::http::trusted_file().map(|p| {
+            let by = config.network.ca().map_or("", |c| c.named_by);
+            format!("{} ({by})", p.display())
+        }),
         provider_health: health,
         mcp_server_count: config
             .mcp
@@ -362,6 +366,9 @@ pub(super) async fn show_doctor(
             println!("Binary path: {}", path.display());
         }
         println!("Platform: {}", output.platform);
+        if let Some(ca) = &output.ca_bundle {
+            println!("Extra certificates: {ca}");
+        }
         println!(
             "Runtime socket dir: {}",
             output.runtime_socket_dir.display()

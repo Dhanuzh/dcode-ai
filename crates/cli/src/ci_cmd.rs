@@ -39,6 +39,10 @@ pub struct CiArgs {
     /// Live progress on stdout before the JSON result: off (default), human, ndjson
     #[arg(long, value_enum, default_value_t = StreamMode::Off)]
     pub stream: StreamMode,
+    /// Refuse what needs approval and go on, instead of failing the run; the
+    /// result lists it as `refused`
+    #[arg(long)]
+    pub unattended: bool,
     /// Run the security review of this branch's changes against BASE
     /// (e.g. origin/main) instead of a task; findings are verified or
     /// marked unverified
@@ -65,6 +69,9 @@ pub struct CiResult {
     pub estimated_cost_usd: f64,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub findings: Vec<crate::security_findings::Finding>,
+    /// `--unattended`: what was not done because it needs approval.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub refused: Vec<String>,
 }
 
 impl CiResult {
@@ -98,6 +105,12 @@ impl CiResult {
             md.push_str("\n**Changed files**\n\n");
             for f in &self.changed_files {
                 md.push_str(&format!("- `{f}`\n"));
+            }
+        }
+        if !self.refused.is_empty() {
+            md.push_str("\n**Not done, needs approval**\n\n");
+            for r in &self.refused {
+                md.push_str(&format!("- `{r}`\n"));
             }
         }
         if let Some(e) = &self.error {
@@ -173,6 +186,7 @@ pub async fn run(
     }
     config.permissions.mode = ci_permission_mode(args.allow_writes, args.allow_shell);
     config.permissions.startup_approve_all = false;
+    config.session.unattended |= args.unattended;
     if let Some(max) = args.max_cost {
         config.session.max_cost_usd = max.max(0.0);
     }
@@ -255,6 +269,7 @@ pub async fn run(
     let snap = runtime.snapshot();
     let result = CiResult {
         findings,
+        refused: runtime.refused(),
         status,
         session_id: snap.id.clone(),
         model: snap.model.clone(),
@@ -304,6 +319,7 @@ mod tests {
             output_tokens: 5,
             estimated_cost_usd: 0.0123,
             findings: Vec::new(),
+            refused: Vec::new(),
         }
     }
 

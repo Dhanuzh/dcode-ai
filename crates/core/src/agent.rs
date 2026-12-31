@@ -458,7 +458,7 @@ impl AgentLoop {
 
     /// What the user refused must not pass the check a moment later.
     fn note_user_refusal(&mut self, call: &ToolCall) {
-        if self.approval.should_fail_on_ask() || self.is_subagent {
+        if self.approval.should_fail_on_ask() || self.approval.is_unattended() || self.is_subagent {
             return;
         }
         let what =
@@ -774,7 +774,7 @@ impl AgentLoop {
             }
             if let Some(msg) = cost_budget_exceeded(spent, limit) {
                 // Ask before going over (a run with nobody to ask stops).
-                let go_on = if self.approval.should_fail_on_ask() {
+                let go_on = if self.approval.should_fail_on_ask() || self.approval.is_unattended() {
                     false
                 } else {
                     let raised = (limit * 1.5).max(spent * 1.2);
@@ -1404,10 +1404,14 @@ impl AgentLoop {
                                 call_id: call.id.clone(),
                                 success: false,
                                 output: String::new(),
-                                error: Some(format!(
-                                    "tool `{}` requires approval; request was denied",
-                                    call.name
-                                )),
+                                error: Some(if self.approval.is_unattended() {
+                                    self.approval.refuse_unattended(call)
+                                } else {
+                                    format!(
+                                        "tool `{}` requires approval; request was denied",
+                                        call.name
+                                    )
+                                }),
                             }));
                         }
                     }
@@ -2518,6 +2522,8 @@ Take it into account now and continue with the task."
                             "`{}` needs approval and this run is headless; use a mode such as `dont-ask` or `bypass-permissions`",
                             call.name
                         )
+                    } else if self.approval.is_unattended() {
+                        self.approval.refuse_unattended(&call)
                     } else {
                         format!("`{}` needs approval; the request was denied", call.name)
                     };

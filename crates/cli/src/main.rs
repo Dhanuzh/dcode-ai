@@ -144,6 +144,12 @@ struct Cli {
     #[arg(long, value_enum)]
     permission_mode: Option<CliPermissionMode>,
 
+    /// Print mode: nobody is there to answer. What needs approval is refused
+    /// and listed at the end instead of ending the run; questions take the
+    /// suggested answer. Never allows more than without it.
+    #[arg(long)]
+    unattended: bool,
+
     /// Max turns per run (overrides config)
     #[arg(long)]
     max_turns: Option<u32>,
@@ -227,6 +233,9 @@ enum Command {
         safe: bool,
         #[arg(long, value_enum)]
         permission_mode: Option<CliPermissionMode>,
+        /// Refuse what needs approval and go on (see `dcode-ai --help`)
+        #[arg(long)]
+        unattended: bool,
         #[arg(long, hide = true)]
         session_id: Option<String>,
     },
@@ -258,6 +267,9 @@ enum Command {
         json: bool,
         #[arg(long, value_enum)]
         permission_mode: Option<CliPermissionMode>,
+        /// Refuse what needs approval and go on (see `dcode-ai --help`)
+        #[arg(long)]
+        unattended: bool,
     },
     /// Local web chat: serves a browser UI for a live agent session on 127.0.0.1
     Web {
@@ -895,6 +907,14 @@ fn print_connect_hint_if_missing_provider_auth(error: &anyhow::Error) {
     }
 }
 
+/// Not taken from a folder's `.env`: they decide which servers are trusted.
+const CERTIFICATE_VARS: [&str; 4] = [
+    "DCODE_AI_CA_BUNDLE",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+];
+
 /// Minimal `.env` file loader.  Reads `KEY=VALUE` lines from `.env` in the
 /// current directory (and parent directories up to the filesystem root) and
 /// sets them as environment variables — but **never** overwrites variables
@@ -919,6 +939,10 @@ fn load_dotenv() {
                 if let Some((key, value)) = line.split_once('=') {
                     let key = key.trim();
                     let value = value.trim().trim_matches('"').trim_matches('\'');
+                    // Whom to trust is the user's to say, not a project's.
+                    if CERTIFICATE_VARS.contains(&key) {
+                        continue;
+                    }
                     // Only set if not already present in the environment.
                     if std::env::var(key).is_err() {
                         // SAFETY: we are in single-threaded init code (before tokio spawns)
@@ -994,6 +1018,28 @@ async fn try_main() -> anyhow::Result<()> {
 
     tracing::info!("dcode-ai starting");
     let mut config = DcodeAiConfig::load()?;
+    // Before anything makes a request.
+    if let Some(ca) = config.network.ca()
+        && let Err(e) = dcode_ai_core::http::trust(&ca.path)
+    {
+        if ca.required {
+            anyhow::bail!("certificates from {}: {e}", ca.named_by);
+        }
+        tracing::warn!("{} ignored: {e}", ca.named_by);
+    }
+    if cli.unattended {
+        if cli.command.is_none()
+            && (cli.run
+                || !(cli.pipe
+                    || cli.prompt.is_some()
+                    || cli.input_format == headless::InputFormat::StreamJson))
+        {
+            anyhow::bail!(
+                "--unattended is for runs without you: add -p \"…\" (in a session, use /permissions)"
+            );
+        }
+        config.session.unattended = true;
+    }
     // Folder trust: before anything from this folder runs (MCP servers,
     // hooks, the status line), ask once if its own files would run commands.
     if tui_owns_terminal && cli.prompt.is_none() && !cli.pipe {
@@ -1098,8 +1144,10 @@ async fn try_main() -> anyhow::Result<()> {
             json,
             safe,
             permission_mode,
+            unattended,
             session_id,
         }) => {
+            config.session.unattended |= unattended;
             if let Some(model) = model {
                 config.apply_model_override(&model);
             }
@@ -1176,6 +1224,7 @@ async fn try_main() -> anyhow::Result<()> {
             safe,
             json,
             permission_mode,
+            unattended,
         }) => {
             let effective_mode = permission_mode.unwrap_or(CliPermissionMode::AcceptEdits);
             config.permissions.mode = effective_mode.into();
@@ -1188,6 +1237,7 @@ async fn try_main() -> anyhow::Result<()> {
                 safe,
                 effective_mode,
                 json,
+                unattended || cli.unattended,
             )
             .await?;
         }
@@ -2208,6 +2258,7 @@ async fn run_one_shot(
                             output,
                             end_reason: "completed",
                             structured_output,
+                            refused: runtime.refused(),
                         },
                         false,
                     )?;
@@ -2227,6 +2278,13 @@ async fn run_one_shot(
         Ok(())
     }
     .await;
+    let refused = runtime.refused();
+    if !refused.is_empty() {
+        eprintln!("Not done, needs your approval:");
+        for r in &refused {
+            eprintln!("  - {r}");
+        }
+    }
     match &outcome {
         Ok(()) => {
             runtime.finish(EndReason::Completed).await;
@@ -2370,6 +2428,9 @@ struct RunCommandOutput {
     /// `--json-schema`: the answer as checked JSON.
     #[serde(skip_serializing_if = "Option::is_none")]
     structured_output: Option<serde_json::Value>,
+    /// `--unattended`: what was not done because it needs approval.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    refused: Vec<String>,
 }
 
 #[derive(serde::Serialize)]
@@ -2478,6 +2539,9 @@ struct DoctorOutput {
     provider: String,
     default_model: String,
     providers: Vec<ProviderDoctorStatus>,
+    /// Certificates trusted besides the system's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    ca_bundle: Option<String>,
     /// Live probe results; only populated by `doctor --check`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     provider_health: Vec<ProviderHealth>,

@@ -596,6 +596,20 @@ dcode-ai -p "fix the build" --stream ndjson | jq .  # live event stream
 
 `--stream` takes `off`, `human` (default) or `ndjson`.
 
+### Runs with nobody there
+
+```bash
+dcode-ai -p "update the changelog and run the tests" --permission-mode auto --unattended
+```
+
+Normally a `-p` run ends (exit 13) at the first action that needs approval.
+With `--unattended` that action is refused, the agent does the rest, and what is
+left for you is listed on stderr and as `refused` in `--json`. The exit code is
+then 0, so check `refused` if it matters. A question takes the agent's suggested
+answer at once. It never allows more than the permission mode does, and a used-up
+budget still ends the run. Also for `run`, `spawn` and `ci`; scheduled runs do
+this by themselves.
+
 ### Structured answers
 
 ```bash

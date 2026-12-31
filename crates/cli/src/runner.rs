@@ -616,6 +616,11 @@ impl SessionRuntime {
         self.supervisor.refresh_system_prompt(self.config.clone());
     }
 
+    /// What an `--unattended` run refused because it needed approval.
+    pub fn refused(&self) -> Vec<String> {
+        self.supervisor.agent().approval.refused()
+    }
+
     pub fn snapshot(&self) -> SessionSnapshot {
         self.supervisor.snapshot()
     }

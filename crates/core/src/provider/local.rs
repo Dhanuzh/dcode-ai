@@ -60,11 +60,9 @@ pub async fn list_models_at(
     base: &str,
 ) -> Result<Vec<String>, ProviderError> {
     let url = format!("{}/models", base.trim_end_matches('/'));
-    let resp = client
-        .get(&url)
-        .send()
-        .await
-        .map_err(|e| ProviderError::Configuration(format!("{url}: {e}")))?;
+    let resp = client.get(&url).send().await.map_err(|e| {
+        ProviderError::Configuration(format!("{url}: {}", crate::http::explain(&e)))
+    })?;
     if !resp.status().is_success() {
         return Err(ProviderError::Configuration(format!(
             "{url} answered {}",

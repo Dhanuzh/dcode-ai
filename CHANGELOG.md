@@ -1,5 +1,17 @@
 # Changelog
 
+## 1.3.24 — 2027-01-01
+
+### Added
+- **Works behind a company proxy:** `[network] ca_bundle = "~/corp.pem"` trusts your company's certificate besides the system's. `DCODE_AI_CA_BUNDLE` does the same, and `NODE_EXTRA_CA_CERTS` is used if you already set it for Claude Code. Certificate errors now say what to do, and `dcode-ai doctor` shows the file in use.
+- **`--unattended` for scripts:** with `-p`, `run`, `spawn` or `ci`, an action that needs approval no longer ends the whole run. It is refused, the agent does the rest, and what's left for you is listed at the end (`refused` in the JSON). Questions take the suggested answer at once instead of waiting five minutes. It never allows more than before.
+
+### Changed
+- Scheduled runs are unattended by themselves, so one refused step no longer stops them.
+
+### Security
+- A project can't choose which certificates are trusted: `[network]` in a project's config files is ignored, and so are certificate variables (`SSL_CERT_FILE` and similar) in its `.env`.
+
 ## 1.3.23 — 2026-12-31
 
 ### Added

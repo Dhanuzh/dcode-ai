@@ -18,6 +18,8 @@ thiserror = { workspace = true }
 tracing = { workspace = true }
 reqwest = { workspace = true, features = ["stream", "blocking"] }
 rustls = { workspace = true }
+# Public roots for the Slack socket (already in the tree via tungstenite).
+webpki-roots = "1"
 similar = "2"
 async-trait = "0.1"
 base64 = "0.22"

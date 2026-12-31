@@ -443,7 +443,7 @@ impl Supervisor {
             tools.register(Box::new(dcode_ai_core::tools::run_script::RunScriptTool));
         }
 
-        let approval = if cfg.interactive_approvals {
+        let mut approval = if cfg.interactive_approvals {
             ApprovalPolicy::new(config.permissions.clone())
                 .with_mode_cell(mode_cell.clone())
                 .with_handler(prompt_handler.clone().expect("interactive handler"))
@@ -457,6 +457,9 @@ impl Supervisor {
                         .unwrap_or_else(|| Arc::new(AutoDenyHandler) as Arc<dyn ApprovalHandler>),
                 )
         };
+        if config.session.unattended && !cfg.interactive_approvals {
+            approval.set_unattended();
+        }
         // Background shells report start/end on the event channel so the UI
         // can show them and the agent is notified when one finishes.
         let background_tool =
@@ -500,10 +503,10 @@ impl Supervisor {
         tools.register(Box::new(preview_tool));
 
         let question_pending = Arc::new(Mutex::new(HashMap::new()));
-        tools.register(Box::new(AskQuestionTool::new(
-            event_tx.clone(),
-            question_pending.clone(),
-        )));
+        tools.register(Box::new(
+            AskQuestionTool::new(event_tx.clone(), question_pending.clone())
+                .unattended(config.session.unattended && !cfg.interactive_approvals),
+        ));
         tools.register(Box::new(InvokeSkillTool::new(
             workspace_root.clone(),
             config.harness.skill_directories.clone(),
