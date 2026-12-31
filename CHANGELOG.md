@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.3.21 — 2026-12-31
+
+### Changed
+- **Auto mode asks much less.** Before it asks, a quick model check looks at the action and at what you asked for. If the action is plainly part of your request, it runs. This used to cover only shell commands. Now it also covers connected tools marked destructive (a Jira update, for example), scripts on web pages, clicks such as Submit or Delete, starting a program, and deletions.
+  - You are still asked before a `git push`, a history rewrite, publishing, deploying, `sudo`, cloud commands, reading credentials files, payments and everything your `ask` rules name.
+  - The check sees only your own messages as your wishes: not web pages, tool output, file contents, or what another agent wrote.
+- **New logo:** a "d" with three lanes, and the middle one wins.
+- **Permission prompts show what will change.** For a connected tool: every field, such as `projectId 9`. For a browser click: the button and the page. For a page script: the script. For a command: its start and its end, where only the first line used to show. What doesn't fit is marked as cut.
+  - Prompts from sub-agents show the same.
+- **Connected tools have readable names:** `Tracker · updateProject · project 1` instead of `tracker - executeDestructive (MCP)(updateProject)`, also in "don't ask again for …".
+- **The same operation several times in a row is one line:** `Tracker · updateProject ×3` with `projects 1, 2, 3` below. `Ctrl+O` or a click opens the calls.
+- **Scripts end in one line:** `Script done · 3 calls · all ok`. `Ctrl+O` shows what they printed.
+- **Auto mode's check is a small `✓ checked` on the step**, not a message of its own.
+
+### Fixed
+- **"Always allow" did nothing for tools marked destructive** in auto and accept-edits mode, so a script that updated 15 things asked 15 times. It now holds for the session. When one tool offers many operations, it covers only the one you allowed: allowing `updateProject` doesn't allow a delete.
+- The check no longer approves commands that read a credentials file or run outside the sandbox. Those always ask you.
+- When the check couldn't be reached, its "ask" was remembered for the whole session. It now tries again next time.
+
+### Security
+- Updated the library behind Linux desktop notifications (`zbus`) after a security notice.
+
 ## 1.3.20 — 2026-12-30
 
 ### Added

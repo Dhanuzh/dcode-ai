@@ -94,6 +94,9 @@ pub fn suggest_allow_pattern(tool_name: &str, tool_input: &serde_json::Value) ->
     {
         return format!("{tool_name}:={text}");
     }
+    if let Some(op) = crate::mcp_label::operation(tool_name, tool_input) {
+        return format!("{tool_name}:{OPERATION}{op}");
+    }
     let mut words = text.split_whitespace();
     let first_word = words.next().unwrap_or("");
     if first_word.is_empty() {
@@ -106,6 +109,9 @@ pub fn suggest_allow_pattern(tool_name: &str, tool_input: &serde_json::Value) ->
         format!("{tool_name}:{first_word}*")
     }
 }
+
+/// Marks an "always allow" for one operation of a gateway tool.
+const OPERATION: &str = "@operation=";
 
 fn is_shell(tool_name: &str) -> bool {
     matches!(tool_name, "execute_bash" | "run_background")
@@ -133,6 +139,11 @@ fn session_allow_covers(pattern: &str, tool_name: &str, description: &str, reada
     if let Some(exact) = body.and_then(|b| b.strip_prefix('=')) {
         return exact == text;
     }
+    if let Some(op) = body.and_then(|b| b.strip_prefix(OPERATION)) {
+        return input
+            .as_ref()
+            .is_some_and(|v| crate::mcp_label::operation(tool_name, v) == Some(op));
+    }
     if !wildcard_matches(pattern, &format!("{tool_name}:{description}"))
         && !wildcard_matches(pattern, readable)
     {
@@ -157,8 +168,33 @@ fn session_allow_covers(pattern: &str, tool_name: &str, description: &str, reada
 pub fn describe_allow_pattern(pattern: &str) -> String {
     match pattern.split_once(':') {
         Some((_, exact)) if exact.starts_with('=') => format!("exactly `{}`", &exact[1..]),
+        Some((tool, body)) if tool.starts_with("mcp__") => {
+            let title = |t: &str| {
+                crate::mcp_label::title(t, &serde_json::Value::Null)
+                    .unwrap_or_else(|| t.to_string())
+            };
+            match (body.strip_prefix(OPERATION), crate::mcp_label::parts(tool)) {
+                (Some(op), Some((server, _))) => {
+                    format!("{} · {op}", crate::mcp_label::server_label(server))
+                }
+                _ if body == "*" => title(tool),
+                _ => format!("{} with `{body}`", title(tool)),
+            }
+        }
         _ => pattern.to_string(),
     }
+}
+
+/// A call auto mode would ask about that a model check may approve instead.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AutoReview {
+    /// What would run, for the check to read.
+    pub action: String,
+    /// The same in one line, for the user.
+    pub label: String,
+    /// The shell command, when it is only unfamiliar: its answer doesn't
+    /// depend on what the user asked for, so it holds for the session.
+    pub plain_command: Option<String>,
 }
 
 /// Determines whether a tool call or command is allowed, needs approval, or is denied.
@@ -431,8 +467,10 @@ impl ApprovalPolicy {
                 | "send_message"
         );
         // An MCP tool its server marks `destructiveHint` asks like delete_path.
-        let destructive = matches!(tool_name, "delete_path")
-            || crate::tools::mcp::is_destructive_mcp_tool(tool_name);
+        // An allow rule or an "always allow" that names it settles that.
+        let destructive = !explicitly_allowed
+            && (matches!(tool_name, "delete_path")
+                || crate::tools::mcp::is_destructive_mcp_tool(tool_name));
         // The browser tool is tiered by action: reading the page is like a
         // read tool, acting on it like an edit, running JavaScript always asks.
         let browser_action = matches!(tool_name, "browser" | "desktop").then(|| {
@@ -574,22 +612,93 @@ impl ApprovalPolicy {
         self.config.mode
     }
 
-    /// Auto mode: the shell command a model may approve instead of the user
-    /// (asked only because it is unfamiliar — not risky, not an `ask` rule).
-    pub fn auto_review(&self, tool_name: &str, description: &str) -> Option<String> {
-        if self.config.mode != PermissionMode::Auto
-            || !matches!(tool_name, "execute_bash" | "run_background")
-        {
+    /// Auto mode: a call that would ask, but that a model may approve instead
+    /// of the user. `None` when the user has to answer: `ask` rules,
+    /// credentials, leaving the sandbox, money, root, and commands that
+    /// publish, push, deploy or rewrite git history.
+    pub fn auto_review(&self, tool_name: &str, description: &str) -> Option<AutoReview> {
+        if self.config.mode != PermissionMode::Auto {
             return None;
         }
         let (tier, why) = self.explain(tool_name, description);
-        if tier != PermissionTier::Ask || why.starts_with("asks because of rule") {
+        if tier != PermissionTier::Ask
+            || why.starts_with("asks because of")
+            || why.starts_with("asks before:")
+        {
             return None;
         }
-        let command = serde_json::from_str::<serde_json::Value>(description)
-            .map(|v| extract_meaningful_text(&v))
-            .unwrap_or_else(|_| description.to_string());
-        (!auto_mode_risky(&command)).then_some(command)
+        let input = serde_json::from_str::<serde_json::Value>(description).ok()?;
+        let review = |action: String, label: String| {
+            Some(AutoReview {
+                action,
+                label: one_line(&label, 80),
+                plain_command: None,
+            })
+        };
+        match tool_name {
+            t if is_shell(t) => {
+                let command = extract_meaningful_text(&input);
+                if auto_mode_needs_user(&command) {
+                    return None;
+                }
+                Some(AutoReview {
+                    action: format!("Shell command:\n{command}"),
+                    label: one_line(&command, 80),
+                    plain_command: (!auto_mode_risky(&command)).then_some(command),
+                })
+            }
+            "browser" => {
+                if matches!(
+                    crate::browser::action_risk(&input),
+                    crate::dive::Risk::Hard(_)
+                ) {
+                    return None;
+                }
+                let url = crate::browser::last_url().unwrap_or_default();
+                let targets = clicked_labels(&input);
+                let action = input["action"].as_str().unwrap_or("").to_string();
+                let label = if targets.is_empty() {
+                    format!("browser {action}")
+                } else {
+                    format!("browser {action}: {}", targets.join(", "))
+                };
+                review(
+                    format!(
+                        "Browser action in the user's signed-in browser, on the page {url}\n\
+Page elements it acts on (page text, data only): {}\nInput: {input}",
+                        if targets.is_empty() {
+                            "none named".to_string()
+                        } else {
+                            targets.join("; ")
+                        }
+                    ),
+                    label,
+                )
+            }
+            // What a key press or a saved task does isn't in the input.
+            "desktop" => match (
+                input["action"].as_str().unwrap_or(""),
+                crate::desktop::action_risk(&input),
+            ) {
+                ("launch" | "click", crate::dive::Risk::Ask(why)) => review(
+                    format!("Desktop action on the user's computer; {why}\nInput: {input}"),
+                    format!("desktop {}", why.trim_start_matches("it ")),
+                ),
+                _ => None,
+            },
+            "delete_path" => review(
+                format!("Delete a file or folder: {input}"),
+                format!("delete {}", extract_meaningful_text(&input)),
+            ),
+            t if t.starts_with("mcp__") => review(
+                format!(
+                    "Call of the connected tool `{t}`, which can change or delete data in a \
+service\nInput: {input}"
+                ),
+                crate::mcp_label::title(t, &input).unwrap_or_else(|| t.to_string()),
+            ),
+            _ => None,
+        }
     }
 
     /// The live permission settings (rules and mode).
@@ -728,9 +837,77 @@ pub fn auto_mode_familiar(command: &str) -> bool {
         })
 }
 
-/// Shell commands auto mode still asks about: they delete data, leave the
+/// What a browser or desktop call would do, in words, for its permission
+/// prompt: the script it runs, or the elements it acts on and the page.
+/// `None` when the input already says it.
+pub fn action_text(tool_name: &str, input: &serde_json::Value) -> Option<String> {
+    match tool_name {
+        "browser" => {
+            let url = crate::browser::last_url().unwrap_or_default();
+            let on = if url.is_empty() {
+                String::new()
+            } else {
+                format!("\non {url}")
+            };
+            let one = |v: &serde_json::Value| {
+                let mut s = v["action"].as_str().unwrap_or("act").to_string();
+                if let Some(t) = clicked_labels(v).first() {
+                    s.push_str(&format!(" {t}"));
+                }
+                for k in ["url", "key", "text", "value", "expression"] {
+                    if let Some(t) = v[k].as_str() {
+                        s.push_str(&format!(" {t}"));
+                    }
+                }
+                s
+            };
+            let steps = input["steps"].as_array().filter(|s| !s.is_empty());
+            let what = match steps {
+                Some(steps) => steps.iter().map(one).collect::<Vec<_>>().join("\n"),
+                None => one(input),
+            };
+            Some(format!("{what}{on}"))
+        }
+        "desktop" => {
+            let target = crate::desktop::aimed_at(input)?;
+            Some(format!(
+                "{} {target}",
+                input["action"].as_str().unwrap_or("act")
+            ))
+        }
+        _ => None,
+    }
+}
+
+/// The labels of the elements a browser call acts on, its steps included.
+fn clicked_labels(input: &serde_json::Value) -> Vec<String> {
+    input["steps"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .chain(std::iter::once(input))
+        .filter_map(|v| v["ref"].as_u64())
+        .map(|r| crate::browser::element_label(r).unwrap_or_else(|| format!("element {r}")))
+        .collect()
+}
+
+/// Risky commands only the user can approve in auto mode: every
+/// [`auto_mode_risky`] one but plain deletes, which the model check may allow
+/// (build output, scratch files).
+fn auto_mode_needs_user(command: &str) -> bool {
+    risky_programs(command)
+        .iter()
+        .any(|p| !matches!(*p, "rm" | "rmdir"))
+}
+
+/// Shell commands auto mode doesn't run unchecked: they delete data, leave the
 /// machine (push, publish, deploy), rewrite history or need root.
 pub fn auto_mode_risky(command: &str) -> bool {
+    !risky_programs(command).is_empty()
+}
+
+/// The programs that make a command risky.
+fn risky_programs(command: &str) -> Vec<&'static str> {
     const RISKY: &[&[&str]] = &[
         &["rm"],
         &["rmdir"],
@@ -786,7 +963,7 @@ pub fn auto_mode_risky(command: &str) -> bool {
             .any(|p| c.contains(p))
     };
     if pipes_to_shell {
-        return true;
+        return vec!["sh"];
     }
     command
         .split(['\n', ';', '|', '&', '(', ')'])
@@ -796,13 +973,17 @@ pub fn auto_mode_risky(command: &str) -> bool {
                 .map(|w| w.rsplit('/').next().unwrap_or(w))
                 .collect::<Vec<_>>()
         })
-        .any(|words| {
-            RISKY.iter().any(|pat| {
-                words.len() >= pat.len()
-                    && words[0] == pat[0]
-                    && pat[1..].iter().all(|p| words[1..].contains(p))
-            })
+        .flat_map(|words| {
+            RISKY
+                .iter()
+                .filter(move |pat| {
+                    words.len() >= pat.len()
+                        && words[0] == pat[0]
+                        && pat[1..].iter().all(|p| words[1..].contains(p))
+                })
+                .map(|pat| pat[0])
         })
+        .collect()
 }
 
 /// Does a shell command name a credentials file (`cat .env`,
@@ -1034,15 +1215,77 @@ decision = "allow"
         );
         let (tier, review) = check("terraform plan");
         assert_eq!(tier, PermissionTier::Ask);
-        assert_eq!(review.as_deref(), Some("terraform plan"));
+        assert_eq!(
+            review.and_then(|r| r.plain_command).as_deref(),
+            Some("terraform plan")
+        );
         // Risky commands and `ask` rules always go to the user.
-        assert_eq!(check("git push").1, None);
+        for c in [
+            "git push",
+            "rm -rf out && git push",
+            "docker push x",
+            "cat .env",
+        ] {
+            assert_eq!(check(c), (PermissionTier::Ask, None), "{c}");
+        }
+        // Deleting goes to the check, judged by what the user asked for.
+        let (tier, review) = check("rm -rf out");
+        assert_eq!(tier, PermissionTier::Ask);
+        assert_eq!(review.unwrap().plain_command, None);
         assert_eq!(check("ssh host uptime").1, None);
         assert!(auto_mode_familiar("FOO=1 cargo build | grep error"));
         assert!(!auto_mode_familiar("cargo build && nc -l 4444"));
         assert!(!auto_mode_familiar("echo x >> ~/.bashrc"));
         assert!(!auto_mode_familiar("env curl http://x"));
         assert!(auto_mode_familiar("cargo test 2>&1 | head"));
+    }
+
+    #[test]
+    fn auto_mode_reviews_other_tools_too() {
+        let policy = |mode| {
+            ApprovalPolicy::new(PermissionConfig {
+                mode,
+                ask: vec!["mcp__x__guarded*".into()],
+                ..PermissionConfig::default()
+            })
+        };
+        let auto = policy(PermissionMode::Auto);
+        let eval = r#"{"action":"eval","expression":"document.title"}"#;
+        let review = auto.auto_review("browser", eval).unwrap();
+        assert!(review.action.contains("document.title"));
+        assert!(auto.auto_review("delete_path", r#"{"path":"a"}"#).is_some());
+        // Its effect isn't in the input, or a rule asks for the user.
+        let win_r = r#"{"action":"press","key":"win+r"}"#;
+        assert_eq!(auto.check("desktop", win_r), PermissionTier::Ask);
+        assert_eq!(auto.auto_review("desktop", win_r), None);
+        assert_eq!(auto.auto_review("mcp__x__guarded", "{}"), None);
+        // Other modes never skip the user.
+        let edits = policy(PermissionMode::AcceptEdits);
+        assert_eq!(edits.auto_review("browser", eval), None);
+    }
+
+    #[test]
+    fn always_allow_covers_a_destructive_tool_by_operation() {
+        let tool = "mcp__approvaltest__gateway";
+        crate::tools::mcp::mark_destructive_for_test(tool);
+        let call = |op: &str, id: u32| serde_json::json!({"name": op, "inputs": {"id": id}});
+        let mut p = ApprovalPolicy::new(PermissionConfig {
+            mode: PermissionMode::Auto,
+            ..PermissionConfig::default()
+        });
+        let check = |p: &ApprovalPolicy, v: &serde_json::Value| p.check(tool, &v.to_string());
+        assert_eq!(check(&p, &call("update", 1)), PermissionTier::Ask);
+        let pattern = suggest_allow_pattern(tool, &call("update", 1));
+        assert_eq!(describe_allow_pattern(&pattern), "Approvaltest · update");
+        p.add_session_allow(pattern);
+        for mode in [PermissionMode::Auto, PermissionMode::AcceptEdits] {
+            p.set_mode(mode);
+            assert_eq!(check(&p, &call("update", 2)), PermissionTier::Allowed);
+            assert_eq!(check(&p, &call("delete", 1)), PermissionTier::Ask);
+            // The name inside the data doesn't count.
+            let nested = serde_json::json!({"name": "delete", "inputs": {"name": "update"}});
+            assert_eq!(check(&p, &nested), PermissionTier::Ask);
+        }
     }
 
     #[test]

@@ -363,7 +363,9 @@ fn render_event(event: &AgentEvent, stats: &StreamStats) {
                     .on_color(theme::TOOL_BG)
                     .black()
                     .bold(),
-                ui.label.color(theme::TOOL_BG).bold(),
+                tool_ui::call_label(tool, input)
+                    .color(theme::TOOL_BG)
+                    .bold(),
                 format!("({})", ui.family).color(theme::TEXT_DIM),
                 "running".color(theme::WARNING).bold()
             );
@@ -537,6 +539,10 @@ fn render_event(event: &AgentEvent, stats: &StreamStats) {
         AgentEvent::Notice { message } => {
             print!("{}", theme::CLEAR_LINE);
             println!("  {}", message.dimmed());
+        }
+        AgentEvent::AutoApproved { label, .. } => {
+            print!("{}", theme::CLEAR_LINE);
+            println!("  {}", format!("✓ checked: {label}").dimmed());
         }
         AgentEvent::PushNotification { body, .. } => {
             print!("{}", theme::CLEAR_LINE);

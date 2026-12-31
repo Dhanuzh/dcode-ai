@@ -443,6 +443,11 @@ pub fn is_destructive_mcp_tool(name: &str) -> bool {
             .is_ok_and(|h| h.get(name).is_some_and(|(ro, d)| *d && !*ro))
 }
 
+#[cfg(test)]
+pub(crate) fn mark_destructive_for_test(name: &str) {
+    note_hints(name, Some(&serde_json::json!({"destructiveHint": true})));
+}
+
 fn note_hints(name: &str, annotations: Option<&Value>) {
     let read_only = annotations
         .and_then(|a| a.get("readOnlyHint"))

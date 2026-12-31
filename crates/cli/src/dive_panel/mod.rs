@@ -405,12 +405,12 @@ fn step_text(tool: &str, input: &Value) -> (String, String) {
         };
         return (icon.to_string(), text);
     }
-    let ui = crate::tool_ui::metadata(tool);
+    let label = crate::tool_ui::call_label(tool, input);
     let preview = crate::tool_ui::preview_from_value(tool, input);
     let text = if preview.is_empty() {
-        ui.label.clone()
+        label
     } else {
-        format!("{} {}", ui.label, short(&preview, 60))
+        format!("{label} {}", short(&preview, 60))
     };
     ("tool".to_string(), text)
 }
@@ -545,6 +545,9 @@ fn always_text(pattern: &str) -> String {
             format!("{tool} actions, except risky ones")
         }
         Some((_, exact)) if exact.starts_with('=') => "only exactly this".to_string(),
+        Some((tool, _)) if tool.starts_with("mcp__") => {
+            dcode_ai_core::approval::describe_allow_pattern(pattern)
+        }
         Some((tool, "*")) => format!(
             "everything {} does",
             crate::tool_ui::metadata(tool).label.to_lowercase()
@@ -601,6 +604,14 @@ fn ask_text(tool: &str, input: &Value, description: &str) -> (String, String) {
             };
             (format!("Do this {place}?"), detail)
         }
+        _ if tool.starts_with("mcp__") && input.as_object().is_some_and(|o| !o.is_empty()) => (
+            format!("{}?", crate::tool_ui::call_label(tool, input)),
+            dcode_ai_core::mcp_label::fields(tool, input)
+                .iter()
+                .map(|(k, v)| format!("{k}: {v}"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+        ),
         _ => {
             let preview = crate::tool_ui::preview_from_value(tool, input);
             let label = crate::tool_ui::metadata(tool).label;

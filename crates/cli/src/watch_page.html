@@ -237,7 +237,7 @@
 <body>
 <header>
   <div class="brand">
-    <div class="logo">✻</div>
+    <div class="logo">≡</div>
     <div class="titles">
       <h1>__TITLE__</h1>
       <div class="sub">dcode-ai · live session</div>
@@ -373,7 +373,7 @@
     b.append(document.createTextNode(body)); row.append(b); add(row);
   }
   function replyRow() {
-    const row = elc('div', 'row'); row.append(elc('div', 'who', '✻'));
+    const row = elc('div', 'row'); row.append(elc('div', 'who', '≡'));
     const card = elc('div', 'reply'); card.append(elc('div', 'md')); row.append(card); return row;
   }
   function event(text, cls) { endSteps(); const d = elc('div', 'event' + (cls ? ' ' + cls : '')); d.append(elc('span', '', text)); add(d); }

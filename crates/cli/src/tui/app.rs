@@ -303,7 +303,7 @@ impl StartInfo {
 /// The start card, flushed once to the terminal's scrollback:
 ///
 /// ```text
-/// ╭ ✻ dcode-ai ──────────────────────────────── v1.3.20 ╮
+/// ╭ ≡ dcode-ai ──────────────────────────────── v1.3.20 ╮
 /// │ claude-opus-5-5                                      │
 /// │ ~/acme-shop · main                                   │
 /// │                                                      │
@@ -379,7 +379,7 @@ pub fn banner_lines(info: &StartInfo, width: u16) -> Vec<Line<'static>> {
         edge(
             ["╭", "╮"],
             Span::styled(
-                " ✻ dcode-ai ",
+                " ≡ dcode-ai ",
                 Style::default()
                     .fg(theme::accent())
                     .add_modifier(Modifier::BOLD),

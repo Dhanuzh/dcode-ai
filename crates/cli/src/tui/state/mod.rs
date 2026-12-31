@@ -256,6 +256,7 @@ impl TuiSessionState {
             composer_history_search_index: 0,
             composer_history_search_items: Vec::new(),
             tool_block_collapsed: HashMap::new(),
+            auto_checked: Default::default(),
             all_tools_collapsed: false,
             all_tools_open: false,
             panel_rows: Vec::new(),
@@ -446,7 +447,17 @@ impl TuiSessionState {
                 | "code_intel"
                 | "code_intel_tool"
                 | "MemoryRead"
+                | "run_script"
         )
+    }
+
+    /// Whether a finished step may be drawn as part of a group: folded, or a
+    /// connected tool's call nobody opened (their results show by default).
+    pub(crate) fn folds_into_group(&self, call_id: &str, name: &str) -> bool {
+        self.is_tool_block_collapsed_for(call_id, name)
+            || name.starts_with("mcp__")
+                && !self.all_tools_open
+                && !self.tool_block_collapsed.contains_key(call_id)
     }
 
     pub fn sync_legacy_from_composer(&mut self) {
@@ -1542,7 +1553,10 @@ impl TuiSessionState {
                 let ui = tool_ui::metadata(tool);
                 let preview = tool_ui::preview_from_value(tool, input);
                 self.set_process(
-                    format!("running {}", ui.label.to_ascii_lowercase()),
+                    format!(
+                        "running {}",
+                        tool_ui::call_label(tool, input).to_ascii_lowercase()
+                    ),
                     if preview.is_empty() {
                         ui.family.to_string()
                     } else {
@@ -1925,6 +1939,10 @@ impl TuiSessionState {
             }
             AgentEvent::Notice { message } => {
                 self.push_block(DisplayBlock::System(message.clone()));
+                transcript_dirty = true;
+            }
+            AgentEvent::AutoApproved { call_id, .. } => {
+                self.auto_checked.insert(call_id.clone());
                 transcript_dirty = true;
             }
             AgentEvent::PromptTakenBack { text } => {

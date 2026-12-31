@@ -247,6 +247,12 @@ pub enum AgentEvent {
     Notice {
         message: String,
     },
+    /// Auto mode's safety check let a call run that would have asked the user.
+    AutoApproved {
+        call_id: String,
+        /// The call in one line.
+        label: String,
+    },
     /// The run was stopped before the model wrote anything or called a
     /// tool: the user message was taken out of the conversation, and `text`
     /// (as typed, `@path` mentions collapsed back) goes back into the prompt.

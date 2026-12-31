@@ -1,3 +1,4 @@
+use dcode_ai_core::mcp_label;
 use serde_json::Value;
 
 #[derive(Debug, Clone)]
@@ -8,10 +9,10 @@ pub struct ToolUi {
 }
 
 pub fn metadata(name: &str) -> ToolUi {
-    if let Some((server, tool)) = mcp_parts(name) {
+    if let Some(label) = mcp_label::title(name, &Value::Null) {
         return ToolUi {
             icon: "◆",
-            label: format!("{server} - {tool} (MCP)"),
+            label,
             family: "mcp",
         };
     }
@@ -62,12 +63,21 @@ pub fn metadata(name: &str) -> ToolUi {
     }
 }
 
+/// A call's name: like [`metadata`]'s label, but a connected tool that
+/// offers many operations is named by the one it runs.
+pub fn call_label(tool: &str, value: &Value) -> String {
+    mcp_label::title(tool, &parse_embedded_json(value)).unwrap_or_else(|| metadata(tool).label)
+}
+
 pub fn preview_from_value(tool: &str, value: &Value) -> String {
     if tool == "spawn_subagent" {
         return spawn_subagent_preview(value);
     }
 
     let value = parse_embedded_json(value);
+    if mcp_label::parts(tool).is_some() {
+        return mcp_label::brief(tool, &value);
+    }
     // "launch notepad", not just "launch": what a permission prompt is about.
     if tool == "desktop"
         && let Some(action) = value["action"].as_str()
@@ -304,17 +314,6 @@ fn format_spawn_subagent_input(v: &Value) -> String {
     )
 }
 
-fn mcp_parts(name: &str) -> Option<(String, String)> {
-    let rest = name.strip_prefix("mcp__")?;
-    let mut parts = rest.splitn(2, "__");
-    let server = parts.next()?.trim();
-    let tool = parts.next()?.trim();
-    if server.is_empty() || tool.is_empty() {
-        return None;
-    }
-    Some((server.to_string(), tool.to_string()))
-}
-
 fn humanize_tool_name(name: &str) -> String {
     let normalized = name.replace("__", " / ").replace(['_', '-'], " ");
     let mut chars = normalized.chars();
@@ -365,7 +364,7 @@ mod tests {
     fn metadata_handles_mcp_tools() {
         let ui = metadata("mcp__filesystem__read_file");
         assert_eq!(ui.family, "mcp");
-        assert_eq!(ui.label, "filesystem - read_file (MCP)");
+        assert_eq!(ui.label, "Filesystem · read_file");
     }
 
     #[test]

@@ -19,6 +19,7 @@ pub mod hooks;
 pub mod http;
 pub mod image_shrink;
 pub mod instructions;
+pub mod mcp_label;
 pub mod mcp_oauth;
 pub mod nested_instructions;
 pub mod plugin_installer;

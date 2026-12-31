@@ -94,14 +94,13 @@ pub fn tool_kind(tool: &str) -> &'static str {
 }
 
 fn tool_title(tool: &str, input: &Value) -> String {
-    let ui = crate::tool_ui::metadata(tool);
+    let label = crate::tool_ui::call_label(tool, input);
     let preview = crate::tool_ui::preview_from_value(tool, input);
     if preview.is_empty() {
-        ui.label
+        label
     } else {
         format!(
-            "{} {}",
-            ui.label,
+            "{label} {}",
             crate::tui::render_helpers::truncate_chars(&preview, 80)
         )
     }

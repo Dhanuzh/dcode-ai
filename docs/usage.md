@@ -386,7 +386,7 @@ agents tab. Define specialised agents in `agents/*.md` — see
 | `plan` | Read and research only — no writes or shell |
 | `default` | Reads run; edits and unknown commands ask |
 | `accept-edits` | Edits run; commands still ask |
-| `auto` | Reads, edits and ordinary dev commands run; other commands get a quick model check (safe → runs, otherwise asks); risky actions (deleting, `git push`, `reset --hard`, publishing, deploying, `sudo`, cloud CLIs) always ask |
+| `auto` | Reads, edits and ordinary dev commands run. Other commands, deletions, page scripts, clicks that send or delete, and tools a server marks destructive get a quick model check first: part of what you asked for → runs, otherwise it asks you. `git push`, `reset --hard`, publishing, deploying, `sudo`, cloud CLIs, credentials files, payments and your own `ask` rules always ask |
 | `dont-ask` | Read-only, no prompts (headless) |
 | `bypass-permissions` | Everything runs without prompts (destructive commands are still refused) — trusted environments only |
 
@@ -722,7 +722,7 @@ How it stays fast:
 
 Safety:
 
-- **Risky clicks ask first.** On a real site, clicking something that sends, deletes, publishes or confirms asks first, even in auto mode. That covers labels like Delete, Send, Submit, Publish and Confirm, in several languages.
+- **Risky clicks ask first.** On a real site, clicking something that sends, deletes, publishes or confirms asks first. In auto mode a model check looks at what you asked for, and asks you only when the click isn't plainly part of it. That covers labels like Delete, Send, Submit, Publish and Confirm, in several languages.
 - **Money always asks.** Pay, buy, checkout, transfer, and typing into card or bank fields ask even in `bypass-permissions` mode.
 - **Local apps skip the extra asks.** Local dev servers (`localhost`, `127.0.0.1`, `*.local`, `*.test`) skip these asks: it's your own app.
 - **Keys that close things ask.** Ctrl/Cmd+W and Ctrl/Cmd+Q, and Alt+F4, ask everywhere.
@@ -840,8 +840,8 @@ theft). Sign in once in dcode-ai's browser instead — the logins stay.
   `networkingMode=mirrored` (the Windows browser's port must be on
   localhost).
 - Permissions: reading the page never asks; navigating, clicking and typing
-  ask in default mode and run in accept-edits / auto mode; `eval` always
-  asks. Password fields are never typed into.
+  ask in default mode and run in accept-edits / auto mode; `eval` asks,
+  except that auto mode lets a model check approve it. Password fields are never typed into.
 
 ## Seeing and sharing a session
 

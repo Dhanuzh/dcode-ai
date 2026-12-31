@@ -790,6 +790,8 @@ pub struct TuiSessionState {
     /// Per-tool-block collapse override keyed by `call_id`.
     /// `Some(true)` = collapsed, `Some(false)` = expanded, absent = use default.
     pub tool_block_collapsed: HashMap<String, bool>,
+    /// Calls auto mode's safety check let run (marked `✓ checked`).
+    pub auto_checked: std::collections::HashSet<String>,
     /// Global "collapse all tool blocks" toggle (z key). When true, `ToolDone`/
     /// `ToolRunning` blocks render header only unless overridden in `tool_block_collapsed`.
     pub all_tools_collapsed: bool,

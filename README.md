@@ -1,6 +1,8 @@
 <div align="center">
 
-# ✻ dcode-ai
+<img src="docs/assets/logo.svg" alt="" width="112">
+
+# dcode-ai
 
 ### Three agents race on your task. You keep the best diff.
 
@@ -313,7 +315,7 @@ Watch your agents work as animated pixel-art people at their desks, typing, read
 
 | | |
 | --- | --- |
-| **Permission modes** | `Shift+Tab` cycles default → ⏵⏵ accept edits → ⏸ plan → ⏵⏵ **auto** (everything except deletions and risky commands) |
+| **Permission modes** | `Shift+Tab` cycles default → ⏵⏵ accept edits → ⏸ plan → ⏵⏵ **auto** (does what you asked for; asks before pushing, publishing, paying, or anything you didn't ask for) |
 | **Options in the `/` menu** | Type `/video ` (with a space) and its options drop down — the same for every command that has them; Tab or Enter picks one |
 | **Talk while it works** | `Enter` steers the running turn; `Tab` queues a message for after it. UI-only commands (`/term`, `/split`, `/btw`, `/agents running`, `/browser use …`, `/queue`) act at once instead of queueing; `/queue` lists what's waiting, `/queue drop <n>` / `clear` removes it |
 | **Stop just one thing** | `Esc` stops a running shell command and the agent carries on; `Esc` again stops the turn. Long commands show a spinner, elapsed time and live output |

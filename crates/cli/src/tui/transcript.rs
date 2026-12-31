@@ -330,7 +330,21 @@ pub(crate) fn render_blocks_range_with_hits(
 /// A step that belongs in a group: a finished look at the code, folded.
 fn groupable(state: &TuiSessionState, b: &DisplayBlock) -> bool {
     matches!(b, DisplayBlock::ToolDone { name, call_id, ok: true, .. }
-        if step_kind(name).is_some() && state.is_tool_block_collapsed_for(call_id, name))
+        if group_key(b).is_some() && state.folds_into_group(call_id, name))
+}
+
+/// Steps with the same key go into one group: looks at the code together,
+/// and calls of the same connected tool and operation.
+fn group_key(b: &DisplayBlock) -> Option<String> {
+    let (DisplayBlock::ToolDone { name, input, .. }
+    | DisplayBlock::ToolRunning { name, input, .. }) = b
+    else {
+        return None;
+    };
+    if step_kind(name).is_some() {
+        return Some(String::new());
+    }
+    dcode_ai_core::mcp_label::title(name, &serde_json::from_str(input).unwrap_or_default())
 }
 
 /// Draws nothing, so it doesn't end a run of steps.
@@ -356,7 +370,7 @@ fn step_kind(name: &str) -> Option<StepKind> {
     })
 }
 
-/// Runs of two or more reads and searches among blocks `start..end`: the first
+/// Runs of two or more steps that go together among blocks `start..end`: the first
 /// one's index has the run's members, the others an empty list (not drawn).
 fn step_groups(
     state: &TuiSessionState,
@@ -380,6 +394,12 @@ fn step_groups(
     for i in start..end.min(state.blocks.len()) {
         let b = &state.blocks[i];
         if groupable(state, b) {
+            if run
+                .last()
+                .is_some_and(|&l| group_key(&state.blocks[l]) != group_key(b))
+            {
+                close(&mut run);
+            }
             run.push(i);
         } else if !draws_nothing(b) {
             close(&mut run);
@@ -392,16 +412,24 @@ fn step_groups(
 /// Where to stop flushing blocks to the scrollback (`flushed..target` are
 /// ready): before a run of steps at the end that may still grow.
 pub(crate) fn hold_open_group(state: &TuiSessionState, flushed: usize, target: usize) -> usize {
+    // The run's key; before the first step is seen, the running one's.
+    let mut key = None;
     // Something that ends the run already follows it.
-    if let Some(next) = state.blocks.get(target)
-        && !matches!(next, DisplayBlock::ToolRunning { name, .. } if step_kind(name).is_some())
-    {
-        return target;
+    if let Some(next) = state.blocks.get(target) {
+        key = group_key(next).filter(|_| matches!(next, DisplayBlock::ToolRunning { .. }));
+        if key.is_none() {
+            return target;
+        }
     }
     let mut at = target;
     for i in (flushed..target).rev() {
         let b = &state.blocks[i];
         if groupable(state, b) {
+            let k = group_key(b);
+            if key.is_some() && key != k {
+                break;
+            }
+            key = k;
             at = i;
         } else if !draws_nothing(b) {
             break;
@@ -419,6 +447,29 @@ fn render_group(
     hits: &mut Vec<LineAnswerHit>,
 ) {
     if members.is_empty() {
+        return;
+    }
+    if let DisplayBlock::ToolDone { name, input, .. } = &state.blocks[members[0]]
+        && name.starts_with("mcp__")
+    {
+        let value = serde_json::from_str(input).unwrap_or_default();
+        let head = format!("{} ×{}", tool_ui::call_label(name, &value), members.len());
+        let (mut ids, mut briefs) = (Vec::new(), Vec::new());
+        for &i in members {
+            if let DisplayBlock::ToolDone {
+                name,
+                input,
+                call_id,
+                ..
+            } = &state.blocks[i]
+            {
+                ids.push(call_id.clone());
+                briefs.push(tool_ui::preview_from_display_input(name, input));
+            }
+        }
+        let what = dcode_ai_core::mcp_label::join_briefs(&briefs);
+        let checked = ids.iter().any(|id| state.auto_checked.contains(id));
+        push_group(head, what, checked, ids, w, lines, hits);
         return;
     }
     let mut ids = Vec::new();
@@ -493,17 +544,29 @@ fn render_group(
     if let Some(c) = head.get(..1) {
         head = format!("{}{}", c.to_uppercase(), &head[1..]);
     }
+    push_group(head, names.join(", "), false, ids, w, lines, hits);
+}
+
+/// A group's two lines: what ran, and on what.
+fn push_group(
+    head: String,
+    what: String,
+    checked: bool,
+    ids: Vec<String>,
+    w: usize,
+    lines: &mut Vec<Line<'static>>,
+    hits: &mut Vec<LineAnswerHit>,
+) {
     let open = Some(LineClickHit::OpenGroup(ids));
     push_transcript_line(lines, hits, Line::default(), None);
-    push_transcript_line(
-        lines,
-        hits,
-        Line::from(vec![
-            bullet(theme::success()),
-            Span::styled(head, Style::default().fg(theme::text()).add_modifier(BOLD)),
-        ]),
-        open.clone(),
-    );
+    let mut header = vec![
+        bullet(theme::success()),
+        Span::styled(head, Style::default().fg(theme::text()).add_modifier(BOLD)),
+    ];
+    if checked {
+        header.push(Span::styled(CHECKED, dim()));
+    }
+    push_transcript_line(lines, hits, Line::from(header), open.clone());
     // In a narrow pane the names matter more than the hint.
     let hint = if w < 60 {
         " (ctrl+o)"
@@ -517,7 +580,7 @@ fn render_group(
             true,
             vec![
                 Span::styled(
-                    truncate_chars(&names.join(", "), w.saturating_sub(8 + hint.len())),
+                    truncate_chars(&what, w.saturating_sub(8 + hint.len())),
                     Style::default().fg(theme::muted()),
                 ),
                 Span::styled(hint, dim()),
@@ -682,6 +745,12 @@ fn block_key(block: &DisplayBlock, idx: usize, state: &TuiSessionState, w: usize
     (idx, w, state.code_line_numbers, state.thinking_expanded).hash(&mut h);
     theme::current().name.hash(&mut h);
     state.collapsed_assistant_blocks.contains(&idx).hash(&mut h);
+    if let DisplayBlock::ToolDone { call_id, name, .. } = block {
+        state.auto_checked.contains(call_id).hash(&mut h);
+        if name == "run_script" {
+            script_calls(state, idx, call_id).hash(&mut h);
+        }
+    }
     match block {
         DisplayBlock::ToolDone { call_id, name, .. } => state
             .is_tool_block_collapsed_for(call_id, name)
@@ -909,9 +978,65 @@ fn edit_summary(path: &str, adds: usize, dels: usize) -> String {
     s
 }
 
+/// Marks a call auto mode's safety check let run.
+const CHECKED: &str = "  ✓ checked";
+
+/// How many calls a finished script (block `idx`) made, and how many failed.
+fn script_calls(state: &TuiSessionState, idx: usize, id: &str) -> (usize, usize) {
+    let prefix = format!("{id}.");
+    state.blocks[(idx + 1).min(state.blocks.len())..]
+        .iter()
+        .take_while(|b| !matches!(b, DisplayBlock::User(_)))
+        .fold((0, 0), |(n, failed), b| match b {
+            DisplayBlock::ToolDone { call_id, ok, .. } if call_id.starts_with(&prefix) => {
+                (n + 1, failed + usize::from(!ok))
+            }
+            _ => (n, failed),
+        })
+}
+
+/// `Script done · 3 calls · all ok`, and what it printed when that is short.
+fn script_summary((calls, failed): (usize, usize), detail: &str) -> String {
+    let mut s = "Script done".to_string();
+    if calls > 0 {
+        s.push_str(&format!(" · {}", count_noun(calls, "call", "calls")));
+        s.push_str(&match failed {
+            0 => " · all ok".to_string(),
+            n => format!(" · {n} failed"),
+        });
+    }
+    let mut lines = detail.lines().filter(|l| !l.trim().is_empty());
+    if let (Some(only), None) = (lines.next(), lines.next())
+        && only.chars().count() <= 60
+        && !only.starts_with("(script finished;")
+    {
+        s.push_str(&format!(" · {}", only.trim()));
+    }
+    s
+}
+
 /// `Name(args)` header spans in plain text (Claude style: no colouring of
-/// the arguments).
+/// the arguments); `Server · tool · what` for connected tools.
 fn tool_header(name: &str, input: &str, dot: Color, w: usize) -> Line<'static> {
+    if name.starts_with("mcp__") {
+        let value = serde_json::from_str(input).unwrap_or_default();
+        let mut spans = vec![
+            bullet(dot),
+            Span::styled(
+                tool_ui::call_label(name, &value),
+                Style::default().fg(theme::text()).add_modifier(BOLD),
+            ),
+        ];
+        let what = tool_ui::preview_from_value(name, &value);
+        if !what.is_empty() {
+            let budget = w.saturating_sub(spans_width(&spans) + 3).max(8);
+            spans.push(Span::styled(
+                format!(" · {}", truncate_chars(&what, budget)),
+                Style::default().fg(theme::text()),
+            ));
+        }
+        return Line::from(spans);
+    }
     let ui = tool_ui::metadata(name);
     let mut spans = vec![
         bullet(dot),
@@ -1242,7 +1367,9 @@ fn render_block(
             // by default; edits stay expanded so the diff is visible.
             let collapsed = state.is_tool_block_collapsed_for(call_id, name);
             push_transcript_line(lines, hits, Line::default(), None);
-            let header = if input.trim().is_empty() {
+            let checked = state.auto_checked.contains(call_id);
+            let head_w = w.saturating_sub(if checked { CHECKED.chars().count() } else { 0 });
+            let mut header = if input.trim().is_empty() {
                 // Older blocks without input: recover the path from the detail.
                 let first_line = detail.lines().next().unwrap_or("");
                 let path = ["Wrote ", "Edited ", "Patched ", "Created ", "Deleted "]
@@ -1256,7 +1383,7 @@ fn render_block(
                             .trim()
                             .to_string()
                     });
-                let mut line = tool_header(name, "", dot_color, w);
+                let mut line = tool_header(name, "", dot_color, head_w);
                 if let Some(p) = path {
                     line.spans.push(Span::styled(
                         format!("({})", truncate_chars(&p, 48)),
@@ -1265,8 +1392,11 @@ fn render_block(
                 }
                 line
             } else {
-                tool_header(name, input, dot_color, w)
+                tool_header(name, input, dot_color, head_w)
             };
+            if checked {
+                header.spans.push(Span::styled(CHECKED, dim()));
+            }
             push_transcript_line(
                 lines,
                 hits,
@@ -1363,7 +1493,11 @@ fn render_block(
                 return;
             }
 
-            let summary = tool_result_summary(name, detail);
+            let summary = if name == "run_script" {
+                script_summary(script_calls(state, idx, call_id), detail)
+            } else {
+                tool_result_summary(name, detail)
+            };
             if collapsed || detail.trim().is_empty() {
                 let mut spans = vec![Span::styled(
                     truncate_chars(&summary, w.saturating_sub(28)),
@@ -1475,7 +1609,7 @@ fn render_block(
                     result_line(
                         true,
                         vec![Span::styled(
-                            format!("You denied {tool}"),
+                            format!("You denied {}", tool_ui::metadata(tool).label),
                             Style::default().fg(theme::error()),
                         )],
                     ),
@@ -1975,6 +2109,54 @@ mod tests {
         let text = flat(&render_blocks_range(&st, 0, n, 100));
         assert!(!text.contains("Read 2 files"), "{text}");
         assert!(text.contains("Read(src/a.rs)"), "{text}");
+    }
+
+    fn tracker(id: &str, op: &str, project: u32) -> DisplayBlock {
+        let input = serde_json::json!({"name": op, "inputs": {"projectId": project}});
+        step(
+            "mcp__tracker__executeDestructive",
+            id,
+            &input.to_string(),
+            true,
+        )
+    }
+
+    #[test]
+    fn a_script_and_its_calls_take_four_lines() {
+        let mut st = state_with_assistant_block("Looking.");
+        st.push_block(step("run_script", "s1", r#"{"code":"x"}"#, true));
+        for i in 1..=3 {
+            st.push_block(tracker(&format!("s1.{i}"), "updateProject", i));
+        }
+        st.push_block(tracker("d", "deleteProject", 9));
+        st.apply_event(&dcode_ai_common::event::AgentEvent::AutoApproved {
+            call_id: "s1.1".into(),
+            label: "x".into(),
+        });
+        let (lines, _) = transcript_lines_and_hits(&st, 100);
+        let t = flat(&lines);
+        assert!(t.contains("Script done · 3 calls · all ok"), "{t}");
+        assert!(t.contains("Tracker · updateProject ×3  ✓ checked"), "{t}");
+        assert!(t.contains("projects 1, 2, 3"), "{t}");
+        // Another operation is not part of the group.
+        assert!(t.contains("Tracker · deleteProject · project 9"), "{t}");
+        // Opened, each call shows on its own.
+        st.all_tools_open = true;
+        let (lines, _) = transcript_lines_and_hits(&st, 100);
+        let t = flat(&lines);
+        assert!(t.contains("Tracker · updateProject · project 2"), "{t}");
+        assert!(!t.contains("×3"), "{t}");
+    }
+
+    #[test]
+    fn a_failed_call_of_a_script_is_counted() {
+        let mut st = state_with_assistant_block("Looking.");
+        st.push_block(step("run_script", "s1", "{}", true));
+        st.push_block(tracker("s1.1", "updateProject", 1));
+        st.push_block(step("read_file", "s1.2", r#"{"path":"a"}"#, false));
+        let (lines, _) = transcript_lines_and_hits(&st, 100);
+        assert!(flat(&lines).contains("2 calls · 1 failed"));
+        assert_eq!(script_summary((0, 0), "42"), "Script done · 42");
     }
 
     #[test]

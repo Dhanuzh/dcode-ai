@@ -421,6 +421,100 @@ fn theme_preview(inner_w: usize) -> Vec<Line<'static>> {
     ]
 }
 
+/// What a call would do, for its permission prompt. Whatever doesn't fit is
+/// marked as cut, so nothing is approved unseen.
+fn call_rows(req: &ApprovalRequest, inner_w: usize) -> Vec<Line<'static>> {
+    let w = inner_w.saturating_sub(4).max(16);
+    let text_style = Style::default().fg(theme::text());
+    let input: serde_json::Value = serde_json::from_str(&req.input).unwrap_or_default();
+    let known = input.as_object().is_some_and(|o| !o.is_empty());
+    let own_words = !req.description.trim().is_empty()
+        && !req.description.trim_end().ends_with("requires approval");
+
+    if known && let Some((_, tool)) = dcode_ai_core::mcp_label::parts(&req.tool) {
+        const MOST: usize = 10;
+        let fields = dcode_ai_core::mcp_label::fields(&req.tool, &input);
+        let key_w = fields
+            .iter()
+            .take(MOST)
+            .map(|(k, _)| k.chars().count())
+            .max()
+            .unwrap_or(0)
+            .min(w / 2);
+        let mut out = Vec::new();
+        for (k, v) in fields.iter().take(MOST) {
+            let key = truncate_chars(k, key_w);
+            let pad = " ".repeat(key_w.saturating_sub(key.chars().count()) + 2);
+            // Two lines of a long value, then `…`.
+            let room = w.saturating_sub(key_w + 2).max(8);
+            let mut rows = wrap_text(v, room);
+            if rows.len() > 2 {
+                rows.truncate(2);
+                rows[1] = format!("{}…", truncate_chars(&rows[1], room.saturating_sub(1)));
+            }
+            let mut rows = rows.into_iter();
+            out.push(Line::from(vec![
+                Span::styled(format!("  {key}{pad}"), Style::default().fg(theme::muted())),
+                Span::styled(rows.next().unwrap_or_default(), text_style),
+            ]));
+            for r in rows {
+                out.push(Line::from(Span::styled(
+                    format!("{}{r}", " ".repeat(key_w + 4)),
+                    text_style,
+                )));
+            }
+        }
+        if fields.len() > MOST {
+            out.push(muted(format!("  … +{} more fields", fields.len() - MOST)));
+        }
+        if dcode_ai_core::mcp_label::operation(&req.tool, &input).is_some() {
+            out.push(muted(format!("  through {tool}")));
+        }
+        return out;
+    }
+
+    let text = if let Some(cmd) = input["command"].as_str() {
+        cmd.to_string()
+    } else if own_words {
+        req.description.clone()
+    } else {
+        let preview = tool_input_preview(&req.tool, &req.input);
+        if preview.is_empty() {
+            req.description.clone()
+        } else {
+            preview
+        }
+    };
+    let rows: Vec<String> = text
+        .trim()
+        .lines()
+        .flat_map(|l| wrap_text(l, w))
+        .filter(|l| !l.trim().is_empty())
+        .collect();
+    // The start and the end: a command's last step matters as much.
+    const HEAD: usize = 8;
+    const TAIL: usize = 4;
+    let mut out = Vec::new();
+    let line = |r: &String| Line::from(Span::styled(format!("  {r}"), text_style));
+    if rows.len() > HEAD + TAIL + 1 {
+        out.extend(rows[..HEAD].iter().map(line));
+        out.push(muted(format!(
+            "  … {} more lines …",
+            rows.len() - HEAD - TAIL
+        )));
+        out.extend(rows[rows.len() - TAIL..].iter().map(line));
+    } else {
+        out.extend(rows.iter().map(line));
+    }
+    if input["command"].is_string() && own_words && req.description.trim() != text.trim() {
+        out.push(muted(format!(
+            "  {}",
+            truncate_chars(req.description.trim(), w)
+        )));
+    }
+    out
+}
+
 fn approval_box(g: &TuiSessionState, req: &ApprovalRequest, inner_w: usize) -> PromptBox {
     let ui = tool_ui::metadata(&req.tool);
     let path = tool_input_path(&req.tool, &req.input);
@@ -433,7 +527,10 @@ fn approval_box(g: &TuiSessionState, req: &ApprovalRequest, inner_w: usize) -> P
         ("shell", _) => "Bash command".to_string(),
         (_, "write_file") if creating => "Create file".to_string(),
         ("edit", _) => "Edit file".to_string(),
-        _ => ui.label.clone(),
+        _ => tool_ui::call_label(
+            &req.tool,
+            &serde_json::from_str(&req.input).unwrap_or_default(),
+        ),
     };
 
     let mut lines: Vec<Line<'static>> = Vec::new();
@@ -478,33 +575,8 @@ fn approval_box(g: &TuiSessionState, req: &ApprovalRequest, inner_w: usize) -> P
             spans.extend(l.spans);
             lines.push(Line::from(spans));
         }
-    } else if ui.family == "shell" {
-        let cmd = tool_input_preview(&req.tool, &req.input);
-        let cmd = cmd.strip_prefix("cmd: ").unwrap_or(&cmd).to_string();
-        lines.push(Line::from(Span::styled(
-            format!("  {}", truncate_chars(&cmd, inner_w.saturating_sub(4))),
-            Style::default().fg(theme::text()),
-        )));
-        if !req.description.trim().is_empty() && req.description.trim() != cmd.trim() {
-            lines.push(muted(format!(
-                "  {}",
-                truncate_chars(req.description.trim(), inner_w.saturating_sub(4))
-            )));
-        }
     } else {
-        let preview = tool_input_preview(&req.tool, &req.input);
-        let text = if preview.is_empty() {
-            req.description.clone()
-        } else {
-            preview
-        };
-        lines.push(Line::from(Span::styled(
-            format!(
-                "  {}",
-                truncate_chars(text.trim(), inner_w.saturating_sub(4))
-            ),
-            Style::default().fg(theme::text()),
-        )));
+        lines.extend(call_rows(req, inner_w));
     }
     // From here on: the question and choices, never cut off.
     let tail_start = lines.len();
@@ -1010,6 +1082,47 @@ mod tests {
         assert!(t.contains("cargo test"), "{t}");
         assert!(t.contains("Do you want to proceed?"));
         assert!(t.contains("❯ 2. Yes, and don't ask again"), "{t}");
+    }
+
+    #[test]
+    fn an_approval_shows_what_would_change() {
+        let ask = |tool: &str, input: &str, description: &str| {
+            let mut g = state();
+            g.active_approval = Some(ApprovalRequest {
+                call_id: "c1".into(),
+                tool: tool.into(),
+                description: description.into(),
+                input: input.into(),
+            });
+            let pb = active_prompt_box(&g, 80).expect("prompt");
+            (pb.title.clone(), text(&pb))
+        };
+        let (title, t) = ask(
+            "mcp__tracker__executeDestructive",
+            r#"{"cloudId":"c1","name":"deleteProject","inputs":{"projectId":9,"why":"old"}}"#,
+            "Tool `x` requires approval",
+        );
+        assert_eq!(title, "Tracker · deleteProject");
+        assert!(t.contains("projectId  9"), "{t}");
+        assert!(t.contains("old") && t.contains("c1"), "{t}");
+        assert!(t.contains("through executeDestructive"), "{t}");
+        assert!(
+            t.contains("don't ask again for Tracker · deleteProject"),
+            "{t}"
+        );
+        // The end of a long command shows, not only its start.
+        let long = format!("{} && rm -r out", "echo a && ".repeat(200));
+        let input = serde_json::json!({ "command": long }).to_string();
+        let (_, t) = ask("execute_bash", &input, "Tool `x` requires approval");
+        assert!(t.contains("rm -r out") && t.contains("more lines"), "{t}");
+        // A click is described by the agent, which knows the page.
+        let (_, t) = ask(
+            "browser",
+            r#"{"action":"click","ref":53}"#,
+            "click button \"Delete\"\non https://example.com",
+        );
+        assert!(t.contains("click button \"Delete\""), "{t}");
+        assert!(t.contains("on https://example.com"), "{t}");
     }
 
     #[test]

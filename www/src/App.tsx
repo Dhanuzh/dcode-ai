@@ -15,9 +15,7 @@ function Nav() {
     <header className="sticky top-0 z-50 border-b border-line/70 bg-ink/80 backdrop-blur-md">
       <nav className="mx-auto flex max-w-6xl items-center gap-6 px-6 py-4">
         <a href="#top" className="flex items-center gap-2.5 font-mono font-semibold tracking-tight">
-          <span aria-hidden className="text-accent">
-            ▚
-          </span>
+          <img src="/favicon.svg" alt="" className="size-6" />
           dcode-ai
         </a>
         <div className="ml-auto hidden items-center gap-6 text-sm text-muted sm:flex">

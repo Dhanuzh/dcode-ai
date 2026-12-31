@@ -753,10 +753,9 @@ impl ApprovalHandler for BridgedApproval {
                     call_id: call.id.clone(),
                     tool: call.name.clone(),
                     description: format!(
-                        "Sub-agent ({}) wants to run {}: {}",
+                        "Sub-agent ({}) wants to run {}",
                         truncate_child_detail(&self.task, 60),
-                        call.name,
-                        truncate_child_detail(&tool_input_one_line(&call.input), 160)
+                        call_in_words(call)
                     ),
                 })
                 .await;
@@ -773,6 +772,30 @@ impl ApprovalHandler for BridgedApproval {
         }
         verdict
     }
+}
+
+/// All of what a child's call would do, for the parent's prompt: the parent
+/// has no other record of the call.
+fn call_in_words(call: &dcode_ai_common::tool::ToolCall) -> String {
+    use dcode_ai_core::mcp_label;
+    let text = if let Some(title) = mcp_label::title(&call.name, &call.input) {
+        let fields: String = mcp_label::fields(&call.name, &call.input)
+            .iter()
+            .map(|(k, v)| format!("\n{k} {}", truncate_child_detail(v, 300)))
+            .collect();
+        format!("{title}{fields}")
+    } else if let Some(t) = dcode_ai_core::approval::action_text(&call.name, &call.input) {
+        format!("{}: {t}", call.name)
+    } else {
+        let input = dcode_ai_core::approval::extract_meaningful_text(&call.input);
+        let input = if input.is_empty() {
+            call.input.to_string()
+        } else {
+            input
+        };
+        format!("{}: {input}", call.name)
+    };
+    truncate_child_detail(&text, 4000)
 }
 
 /// The mode a sub-agent runs in, given its parent's. A child can't ask the
@@ -973,6 +996,7 @@ pub async fn spawn_child_session(
     // Nobody can answer a prompt here: deny that one call and let the child
     // carry on (and report it) rather than ending its run.
     sup.agent_mut().approval.set_fail_on_ask(false);
+    sup.agent_mut().is_subagent = true;
     // Sub-agents don't nest (as in Alter Zero): nothing would receive a
     // child's spawn requests, so a call to it used to wait forever.
     sup.agent_mut().tools.retain_by_name(|name| {

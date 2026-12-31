@@ -186,7 +186,7 @@ pub fn build_cast(events: &[EventEnvelope], opts: &Options) -> String {
         match &env.event {
             AgentEvent::SessionStarted { model, .. } => {
                 c.out(&format!(
-                    "\x1b[38;5;173m✻ dcode-ai\x1b[0m \x1b[2m· {model}\x1b[0m\r\n"
+                    "\x1b[38;5;173m≡ dcode-ai\x1b[0m \x1b[2m· {model}\x1b[0m\r\n"
                 ));
             }
             AgentEvent::MessageReceived { role, content } if role == "user" => {
