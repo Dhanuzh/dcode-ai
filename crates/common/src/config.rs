@@ -2067,6 +2067,12 @@ impl Default for PermissionConfig {
 }
 
 impl PermissionConfig {
+    /// Nothing about the sandbox is configured: auto mode turns it on by
+    /// itself where the system can do it.
+    pub fn sandbox_unset(&self) -> bool {
+        self.sandbox_mode.is_none() && !self.sandbox_bash
+    }
+
     /// The sandbox in effect: `sandbox_mode`, else `sandbox_bash`.
     pub fn effective_sandbox(&self) -> SandboxMode {
         self.sandbox_mode.unwrap_or(if self.sandbox_bash {
@@ -2162,6 +2168,9 @@ pub struct SessionConfig {
     /// a different family (`/second-opinion`).
     #[serde(default)]
     pub cross_review: bool,
+    /// Sessions running on this computer can find and message each other.
+    #[serde(default = "default_true")]
+    pub peer_messages: bool,
     /// Reviewer for `/second-opinion`: a model id, optionally prefixed with
     /// the provider (`copilot:gpt-5`, `anthropic:opus`). Empty = pick a model
     /// from a different family automatically.
@@ -2187,6 +2196,7 @@ impl Default for SessionConfig {
             turn_token_alarm: 0,
             verify_after_edits: false,
             cross_review: false,
+            peer_messages: true,
             second_opinion_model: None,
             cleanup_period_days: default_cleanup_period_days(),
         }
@@ -2835,6 +2845,9 @@ impl SessionConfig {
         if let Some(v) = partial.second_opinion_model {
             self.second_opinion_model = Some(v).filter(|m| !m.trim().is_empty());
         }
+        if let Some(v) = partial.peer_messages {
+            self.peer_messages = v;
+        }
         if let Some(v) = partial.verify_after_edits {
             self.verify_after_edits = v;
         }
@@ -2992,6 +3005,7 @@ struct PartialSessionConfig {
     keep_running: Option<bool>,
     turn_token_alarm: Option<u64>,
     verify_after_edits: Option<bool>,
+    peer_messages: Option<bool>,
     cross_review: Option<bool>,
     second_opinion_model: Option<String>,
     cleanup_period_days: Option<u32>,

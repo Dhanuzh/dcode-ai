@@ -505,7 +505,17 @@ mod unix {
     pub fn attach(id: &str) -> anyhow::Result<Ended> {
         use crossterm::terminal;
         let sock = socket_of(id);
-        let stream = UnixStream::connect(&sock)?;
+        // The socket's file is there a moment before anyone listens on it.
+        let mut tries = 0;
+        let stream = loop {
+            match UnixStream::connect(&sock) {
+                Err(e) if e.kind() == std::io::ErrorKind::ConnectionRefused && tries < 40 => {
+                    tries += 1;
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                r => break r?,
+            }
+        };
         let mut out = stream.try_clone()?;
         let mut from = stream.try_clone()?;
         terminal::enable_raw_mode()?;
@@ -618,14 +628,20 @@ mod unix {
                 Ok(())
             });
         }
-        cmd.spawn()?;
+        let mut child = cmd.spawn()?;
         let sock = socket_of(&id);
-        for _ in 0..100 {
+        // A busy computer or a cold disk can take many seconds; only a
+        // program that ended won't come up any more.
+        for _ in 0..600 {
             if sock.exists() {
                 return Ok(id);
             }
+            if child.try_wait().ok().flatten().is_some() {
+                break;
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
+        let _ = child.kill();
         anyhow::bail!("the background session didn't start")
     }
 }

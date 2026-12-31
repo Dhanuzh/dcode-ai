@@ -32,6 +32,7 @@ pub mod update_plan;
 pub mod video;
 pub mod wait_for_port;
 pub mod web_search;
+pub mod workflow_runs;
 pub mod write_file;
 
 pub use ask_question::AskQuestionTool;

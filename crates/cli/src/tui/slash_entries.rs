@@ -947,7 +947,7 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
         ),
         (
             "Board & Jira",
-            &["/board", "/plan", "/goal", "/goals", "/todo"],
+            &["/board", "/plan", "/grill", "/goal", "/goals", "/todo"],
         ),
         (
             "Team",
@@ -972,6 +972,8 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
                 "/schedule",
                 "/fleet",
                 "/bestof",
+                "/workflows",
+                "/sidekick",
                 "/dive",
                 "/loop",
                 "/subtask",

@@ -22,8 +22,8 @@ No API keys · no Electron · no Node · MIT
 
 <br>
 
-<img src="docs/assets/demo.gif" alt="A real dcode-ai session: told that a 25% coupon takes off too little, it reads two files in one step, finds that the code divides by the percentage, fixes one line, asks before running the tests, and ends with “1 file changed +1 −1 · tests passed”" width="860">
-<br><sub>A real session. Waiting for the model plays at 2.5× speed; make a GIF of yours with <code>dcode-ai replay --gif</code>.</sub>
+<img src="docs/assets/demo.gif" alt="A real dcode-ai session: /bestof 3 asks for a retry with backoff. Three agents work at the same time, then a panel shows the attempts side by side with files, lines, time, tokens and tests, a star on the recommended one, and the picked attempt is merged" width="860">
+<br><sub>A real session on Claude Sonnet: 87 seconds from Enter to the comparison, played at 9.5× speed while the agents work.</sub>
 
 </div>
 
@@ -56,7 +56,7 @@ Plugins, marketplaces, `.mcp.json`, skills, commands, agents and hooks work unch
 <td width="50%" valign="top">
 
 ### ⚡ Fast, careful with credit
-One Rust binary: starts in about 5 ms and uses 13 MB at start ([measured](docs/benchmarks.md)). The model's whole context window (1M on Claude 5.x) with early compaction so turns stay cheap, a tool list that never breaks the prompt cache, keep-warm pings and idle compaction so a pause doesn't cost the cache, Code Mode scripts and `browser_task` helpers that keep tool output out of the context, sub-agent budgets, and `/cost today|week` shows where every token went.
+One Rust binary: starts in about 5 ms and uses 13 MB at start ([measured](docs/benchmarks.md)). Solved 17 of 20 hard Python exercises on the first try, without seeing the tests ([how, and what it doesn't show](docs/benchmarks.md#20-hard-python-exercises-17-solved-on-the-first-try)). The model's whole context window (1M on Claude 5.x) with early compaction so turns stay cheap, a tool list that never breaks the prompt cache, keep-warm pings and idle compaction so a pause doesn't cost the cache, Code Mode scripts and `browser_task` helpers that keep tool output out of the context, sub-agent budgets, and `/cost today|week` shows where every token went.
 
 </td>
 </tr>
@@ -420,6 +420,9 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **Sub-agents** in isolated git worktrees, with parent/child lineage. Merge, keep or discard their changes. They can run in the background while you keep chatting, within a token and time budget (`[harness] subagent_max_tokens`, `subagent_max_minutes`). The agents panel under the composer shows each one's task, latest step, time and tokens (failed ones marked `✗`); `↓` on an empty composer (or `Ctrl+G`, or `/agents running`) focuses it: **Enter** views a sub-agent's conversation read-only and live — even while the main agent is busy — showing its task (spawn boilerplate hidden), one-line tool calls (`t` folds them) and its worktree diff; `]` / `[` jump between messages (`m` merges, keeps or discards it; Esc back to the main agent), **`r`** switches to its session and **`/back`** returns (the footer shows `⎇ sub-agent` while you're in one), **`i`** puts its report in the composer, and `x` stops it. Background agents keep running across a switch and their results still reach the main agent; switching while it's busy or agents run asks for a second `r`.
 - **Continue, fork, fleet:** the agent continues a sub-agent with `send_message` (history intact, same worktree) instead of starting over; `fork: true` gives a helper the whole conversation; **`/fleet [n] <task>`** splits a task into parallel sub-agents with dependencies and merges their branches as they finish; **`/bestof [n] [--models opus,sonnet] <task>`** has 2–4 sub-agents each do the whole task in their own worktree (on different models if you like), compares their diffs and checks, and merges the one you pick.
 - **Swarm board:** sub-agents share a board (`swarm_post` / `swarm_read`): they claim their piece so nobody duplicates it, post findings and ask each other questions; new posts reach the others at their next step. `/fleet board` or the dashboard's swarm tab shows it.
+- **Workflows on screen (`/workflows`):** every task live, stop or restart one while the others go on, stages that build on each other, and saved workflows to run again (`/workflows save`, `/workflows run`).
+- **Sidekicks (`/sidekick reviewer`):** a read-only helper that stays for the session, looks at each turn's changes and speaks only when it found something. **`/grill`** has a second agent attack the plan before any code is written.
+- **Sessions that message each other:** two sessions on the same computer can warn and ask each other; such a message never counts as your permission.
 - **Workflow fan-out (`run_workflow`):** the agent runs a list of tasks (or one task per item: every file, every module, every failing test) with up to 8 sub-agents at a time, up to 100 tasks, each up to 2 hours, and gets every report back; progress (`12/40 done · 2 failed · ~6 min left`) shows on the swarm board, and cancelling stops them.
 - **Agent files the Claude Code way:** `agents/*.md` with `tools`, `disallowedTools`, `model`, `permissionMode`, `maxTurns`, `effort`, `skills`, `isolation`, `background`.
 - **`/goal <objective>`** keeps working across turns until it's done, within a budget you set. **`/loop 5m <prompt>`** reruns a prompt every interval in the session (watch CI, a deploy); **`/loop <prompt>`** lets the model say when to look again, or that it's done; `/loop stop` ends it. **`/autofix-pr`** is a loop that looks after this branch's PR: fixes failing checks and review comments, pushes, stops when green.
@@ -479,6 +482,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **Folder trust:** a folder whose own files would run commands (hooks, MCP servers, a status line, permission rules in `.dcode.toml` or `.mcp.json`) is asked about once, listing exactly what would run; a refused folder starts without them. `/trust` shows and changes it.
 - Shell commands are parsed, not substring-matched: read-only ones just run, destructive ones are refused.
 - `policy.toml` allow / ask / deny rules and **command prefix rules** (`[[rules]] prefix = "git push"`, `decision = allow | prompt | forbid`, with `match` / `not_match` examples checked at load), testable with `dcode-ai policy test execute_bash "git push"`.
+- **Auto mode runs commands in a sandbox by itself** (Linux with Landlock, macOS): writes only in the project, temp folders and package caches.
 - Optional shell sandbox (`sandbox_mode = "read-only" | "workspace-write"`): Landlock on Linux, Seatbelt on macOS, a network domain allow-list, and **credentials out of reach** (`~/.ssh`, `~/.aws`, sign-in files …). A blocked command can be re-run outside the sandbox only after asking you.
 - Reading `.env` or `~/.ssh/…` asks first; core dumps and `ptrace` attach are off for dcode-ai itself; `dcode-ai sessions --scrub-secrets` (or `/doctor`) cleans tokens out of old sessions.
 - A **syntax check after every edit** (Rust, JSON, TOML, YAML) tells the agent the moment it breaks a file.

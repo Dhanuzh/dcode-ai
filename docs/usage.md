@@ -100,6 +100,9 @@ Type `/` to see them all with descriptions. The most used:
 | `/browser` | The agent's web browser: `use <auto\|chrome\|dsurf>`, `doctor`, `open [url]`, `connect <port>`, `close` (see *Browser control*) |
 | `/project-config` | Shared `.dcode.toml`: `model` / `mode` save the current one for the team |
 | `/plan`, `/review`, `/fix`, `/test` | Switch agent profile |
+| `/grill [plan or task]` | A second, read-only agent attacks the plan before any code is written; you get the improved plan |
+| `/workflows` | The session's `run_workflow` jobs, live: Enter opens a run, `s` stops, `r` restarts a task. `/workflows save <name> [#id]`, `/workflows run <name> [changes]`, `/workflows list` |
+| `/sidekick [reviewer\|tests\|<what to watch for>]` | A read-only helper that looks at every turn's changes and speaks only when it found something (at most two; `/sidekick stop [name]`). It uses the cheap model, once per turn that changed files |
 | `/verify` | Read-only review of the uncommitted diff |
 | `/second-opinion` | The same review by a model from a different family |
 | `/security-review` | Security review of the pending change (or the branch against its base) |
@@ -469,9 +472,36 @@ sandbox_deny_read = ["~/work/keys"]
 - A command the sandbox blocked can be re-run outside it: the agent sends
   `"unsandboxed": true` and **you are always asked**.
 
+**Auto mode has its own sandbox** when neither `sandbox_mode` nor
+`sandbox_bash = true` is set. It works like `workspace-write`, with three
+differences: package caches (`~/.cargo/registry`, `~/.npm`, `~/.cache`, …) are
+writable, so builds and installs work; `.npmrc`, `.netrc` and `.pypirc` stay
+readable for private registries; and programs that need your sign-ins or the
+whole computer (`git`, `gh`, `ssh`, `docker`, cloud tools, `sudo`, …) run
+outside it, under the same permission checks as before. A command it blocked
+goes back to auto mode's check instead of always asking you. dcode-ai tries the
+sandbox once per folder and leaves it off where it doesn't work.
+`sandbox_mode = "off"` turns it off. Background commands are confined too.
+
 Landlock on Linux, Seatbelt (`sandbox-exec`) on macOS. dcode-ai itself also
 turns off core dumps and `ptrace` attach to its process (Linux; set
 `DCODE_AI_NO_HARDENING=1` to skip).
+
+### Sessions that message each other
+
+Interactive sessions on the same computer can find and message each other
+(`list_sessions`, `message_session`). Ask for it ("tell the session in `web`
+that the endpoint moved") or let the agent warn another session when its change
+affects it. The message shows as `⇄ from session …`. The agent that gets it is
+told that it comes from another agent and not from you, and it never counts as
+your permission. Other sessions can start three turns in a row; after that their
+messages wait for your next one. Outside auto mode, sending asks first. Turn it
+off with:
+
+```toml
+[session]
+peer_messages = false
+```
 
 ### Syntax check after edits
 

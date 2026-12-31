@@ -362,8 +362,11 @@ impl ApprovalPolicy {
             _ => None,
         };
         let explicitly_allowed = allow_rule.is_some() || prefix_allow.is_some();
-        // Leaving the sandbox always asks (but in bypass mode).
+        // Leaving the sandbox always asks (but in bypass mode). Auto mode's
+        // own sandbox isn't one the user set up: without it the command is
+        // checked like any other.
         if self.mode() != PermissionMode::BypassPermissions
+            && !(self.mode() == PermissionMode::Auto && self.config.sandbox_unset())
             && matches!(tool_name, "execute_bash" | "run_background")
             && serde_json::from_str::<serde_json::Value>(description)
                 .ok()
@@ -447,6 +450,8 @@ impl ApprovalPolicy {
                 | "video_render"
                 | "invalid_tool_call"
                 | "query_symbols"
+                | "repo_map"
+                | "code_intel"
                 | "web_search"
                 | "fetch_url"
                 // Connects only to a local port until it answers.
@@ -467,7 +472,13 @@ impl ApprovalPolicy {
                 | "monitor"
                 | "push_notification"
                 | "schedule_wakeup"
-        );
+                // Names of the user's own running sessions.
+                | "list_sessions"
+                // The sub-agents' own note board and reports.
+                | "swarm_read"
+                | "swarm_post"
+                | "agent_output"
+        ) || starts_only_readers(tool_name, description);
         let file_edit = matches!(
             tool_name,
             "write_file"
@@ -897,6 +908,22 @@ pub fn auto_mode_familiar(command: &str) -> bool {
     })
 }
 
+/// Starts sub-agents that can only read (`explore: true`): fine in plan mode.
+fn starts_only_readers(tool_name: &str, description: &str) -> bool {
+    if !matches!(tool_name, "spawn_subagent" | "run_workflow") {
+        return false;
+    }
+    let Ok(v) = serde_json::from_str::<serde_json::Value>(description) else {
+        return false;
+    };
+    v["explore"] == true
+        && v["agent"].is_null()
+        && v["stages"].as_array().is_none_or(|l| {
+            l.iter()
+                .all(|s| s["explore"].is_null() || s["explore"] == true)
+        })
+}
+
 /// The steps of a command line, each as its words. Separators inside quotes
 /// don't end a step, unless the command has something that runs inside quotes
 /// or a here-document: then every separator counts.
@@ -1296,7 +1323,17 @@ decision = "allow"
         );
         let sh = |c: &str| serde_json::json!({ "command": c }).to_string();
         let out = serde_json::json!({ "command": "cargo test", "unsandboxed": true }).to_string();
-        assert_eq!(auto.check("execute_bash", &out), PermissionTier::Ask);
+        // Auto mode's own sandbox: judged like any command. One the user
+        // configured: always asked.
+        assert_eq!(auto.check("execute_bash", &out), PermissionTier::Allowed);
+        let set = ApprovalPolicy::new(PermissionConfig {
+            mode: PermissionMode::Auto,
+            sandbox_bash: true,
+            ..PermissionConfig::default()
+        });
+        assert_eq!(set.check("execute_bash", &out), PermissionTier::Ask);
+        let default = policy(PermissionMode::Default, vec![]);
+        assert_eq!(default.check("execute_bash", &out), PermissionTier::Ask);
         assert_eq!(bypass.check("execute_bash", &out), PermissionTier::Allowed);
         assert_eq!(
             auto.check("execute_bash", &sh("cat .env | head")),
@@ -1313,6 +1350,34 @@ decision = "allow"
         assert_eq!(
             auto.check("execute_bash", &sh("cargo test")),
             PermissionTier::Allowed
+        );
+    }
+
+    #[test]
+    fn plan_mode_lets_readers_start() {
+        let plan = ApprovalPolicy::new(PermissionConfig {
+            mode: PermissionMode::Plan,
+            ..PermissionConfig::default()
+        });
+        let tier = |tool: &str, v: serde_json::Value| plan.check(tool, &v.to_string());
+        use serde_json::json;
+        assert_eq!(
+            tier("spawn_subagent", json!({"task": "x", "explore": true})),
+            PermissionTier::Allowed
+        );
+        for v in [
+            json!({"task": "x"}),
+            json!({"task": "x", "explore": "true"}),
+            json!({"task": "x", "explore": true, "agent": "fixer"}),
+        ] {
+            assert_eq!(tier("spawn_subagent", v), PermissionTier::Denied);
+        }
+        assert_eq!(
+            tier(
+                "run_workflow",
+                json!({"explore": true, "stages": [{"tasks": ["a"], "explore": false}]})
+            ),
+            PermissionTier::Denied
         );
     }
 
@@ -1550,6 +1615,8 @@ decision = "allow"
         );
     }
 
+    // On Windows such commands always ask: they aren't split into parts there.
+    #[cfg(not(windows))]
     #[test]
     fn familiar_commands_with_settings_quotes_and_loops() {
         for ok in [

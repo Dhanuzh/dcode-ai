@@ -17,6 +17,8 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/office",
     "/timeline",
     "/auto",
+    "/workflows",
+    "/sidekick",
     "/diagram",
     "/talk",
     "/standup",
@@ -40,6 +42,7 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/approve",
     "/agent",
     "/plan",
+    "/grill",
     "/goals",
     "/review",
     "/fix",
@@ -203,6 +206,15 @@ pub fn slash_command_description(command: &str) -> &'static str {
             "turn your day into board cards and Jira comments: /standup voice (talk) · /standup <notes>"
         }
         "/diagram" => "view the Mermaid diagrams from replies drawn full screen (also Ctrl+])",
+        "/workflows" => {
+            "the session's workflows, live: stop or restart a task; /workflows save <name>, /workflows run <name> [changes]"
+        }
+        "/sidekick" => {
+            "a read-only helper that looks at every turn's changes: /sidekick reviewer | tests | <what to watch for>, /sidekick stop [name]"
+        }
+        "/grill" => {
+            "a second agent attacks the plan before any code is written: /grill, /grill <plan or task>"
+        }
         "/auto" => "what ran without asking you, with undo for file changes",
         "/timeline" => {
             "scrub through the session step by step (Enter on your message: rewind there)"

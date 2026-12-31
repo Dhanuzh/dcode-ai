@@ -122,6 +122,11 @@ impl TuiSessionState {
             timeline_open: false,
             timeline_auto: false,
             attempts: Vec::new(),
+            workflow_runs: None,
+            workflows_open: false,
+            peer_messages: Vec::new(),
+            sidekicks: Vec::new(),
+            sidekick_notes: Vec::new(),
             diagram_open: false,
             office: Default::default(),
             shell_stopped_at: None,
@@ -1231,6 +1236,66 @@ impl TuiSessionState {
             .as_ref()
             .and_then(|inbox| inbox.lock().ok().map(|v| v.clone()))
             .unwrap_or_default()
+            .into_iter()
+            .filter(|l| !dcode_ai_common::peer_message::is_peer_message(l))
+            .collect()
+    }
+
+    /// Clear the inbox of the user's messages (returned). Other sessions'
+    /// messages stay for the running turn.
+    pub fn take_steering(&mut self) -> Vec<String> {
+        let Some(Ok(mut inbox)) = self.steer_inbox.as_ref().map(|i| i.lock()) else {
+            return Vec::new();
+        };
+        let (peers, mine) = std::mem::take(&mut *inbox)
+            .into_iter()
+            .partition(|l| dcode_ai_common::peer_message::is_peer_message(l));
+        *inbox = peers;
+        mine
+    }
+
+    /// The turn is over: other sessions' messages it didn't get to wait for
+    /// the next one.
+    pub fn keep_unread_peers(&mut self) {
+        if let Some(Ok(mut inbox)) = self.steer_inbox.as_ref().map(|i| i.lock()) {
+            let (peers, mine): (Vec<String>, Vec<String>) = std::mem::take(&mut *inbox)
+                .into_iter()
+                .partition(|l| dcode_ai_common::peer_message::is_peer_message(l));
+            *inbox = mine;
+            self.peer_messages.extend(peers);
+        }
+    }
+
+    /// Another session's message: the running turn reads it at its next
+    /// step, else it waits for the prompt loop.
+    pub fn peer_message(&mut self, from: &str, text: &str) {
+        let framed = dcode_ai_common::peer_message::for_model(from, text);
+        match self.steer_inbox.as_ref().map(|i| i.lock()) {
+            Some(Ok(mut inbox)) if self.busy => inbox.push(framed),
+            _ => self.peer_messages.push(framed),
+        }
+    }
+
+    /// A sidekick's look ended: show what it found, and keep it for the
+    /// agent's next prompt.
+    fn sidekick_report(&mut self, agent_id: &str, status: &str, output: &str) {
+        let Some(s) = self
+            .sidekicks
+            .iter_mut()
+            .find(|s| s.agent.as_deref() == Some(agent_id))
+        else {
+            return;
+        };
+        let name = s.name.clone();
+        if status != "completed" {
+            s.busy = false;
+            let why = truncate(output.lines().next().unwrap_or(""), 160);
+            self.push_block(DisplayBlock::System(format!("◆ {name}: {status} · {why}")));
+        } else if let Some(text) = s.heard(output) {
+            self.sidekick_notes
+                .push(crate::sidekick::note(&name, &text));
+            self.push_block(DisplayBlock::System(format!("◆ {name}: {text}")));
+        }
     }
 
     /// Send a message to the running turn. False when no agent reads the
@@ -1253,11 +1318,7 @@ impl TuiSessionState {
 
     /// Take back every message not yet sent (for editing, or after Esc).
     pub fn take_unsent(&mut self) -> Vec<String> {
-        let mut out = self
-            .steer_inbox
-            .as_ref()
-            .and_then(|inbox| inbox.lock().ok().map(|mut v| std::mem::take(&mut *v)))
-            .unwrap_or_default();
+        let mut out = self.take_steering();
         out.extend(self.followup_queue.drain(..));
         out
     }
@@ -1470,6 +1531,11 @@ impl TuiSessionState {
                 model,
                 workspace,
             } => {
+                if self.session_id != *session_id {
+                    // They belong to the conversation that ended.
+                    self.sidekicks.clear();
+                    self.sidekick_notes.clear();
+                }
                 self.session_id = session_id.clone();
                 self.model = model.clone();
                 self.workspace_root = workspace.clone();
@@ -1934,6 +2000,20 @@ impl TuiSessionState {
                     );
                     transcript_dirty = true;
                 }
+            }
+            AgentEvent::BackgroundAgentFinished {
+                agent_id,
+                task,
+                status,
+                output,
+            } if self
+                .sidekicks
+                .iter()
+                .any(|s| s.agent.as_deref() == Some(agent_id.as_str())) =>
+            {
+                self.sidekick_report(agent_id, status, output);
+                let _ = task;
+                transcript_dirty = true;
             }
             AgentEvent::BackgroundAgentFinished {
                 agent_id,

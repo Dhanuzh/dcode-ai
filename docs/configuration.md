@@ -160,7 +160,7 @@ allow = []          # tool/command patterns auto-approved
 deny  = []          # patterns always blocked
 ask   = []          # patterns that force a prompt
 startup_approve_all = false
-sandbox_mode = "off"            # off | read-only | workspace-write (sandbox_bash = true = workspace-write)
+sandbox_mode = "off"            # off | read-only | workspace-write (sandbox_bash = true = workspace-write); not set: on in auto mode only
 sandbox_writable_roots = []     # extra writable folders (~ expands)
 # sandbox_allowed_domains = ["github.com"]  # only these hosts (unset: network as is)
 sandbox_protect_secrets = true  # sandboxed commands can't read credentials

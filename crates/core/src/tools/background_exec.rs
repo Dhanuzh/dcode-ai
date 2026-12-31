@@ -174,12 +174,25 @@ pub fn output_tail(output: &str) -> String {
     }
 }
 
+/// Makes the shell for a job (the runtime's puts it in the sandbox): the
+/// command, and whether it may be confined.
+pub type ShellMaker = Arc<
+    dyn Fn(
+            String,
+            bool,
+        ) -> std::pin::Pin<
+            Box<dyn std::future::Future<Output = Result<tokio::process::Command, String>> + Send>,
+        > + Send
+        + Sync,
+>;
+
 /// Lets the agent run shell commands in the background (non-blocking) and poll
 /// or stop them later, like Claude Code's background shells. When a job ends
 /// the session gets a `BackgroundJob` event, so the agent is told without
 /// polling. Actions: `start`, `list`, `output`, `stop`.
 pub struct BackgroundExecTool {
     workspace_root: PathBuf,
+    shell: Option<ShellMaker>,
     jobs: BackgroundJobs,
     events: Option<mpsc::Sender<AgentEvent>>,
 }
@@ -188,6 +201,7 @@ impl BackgroundExecTool {
     pub fn new(workspace_root: PathBuf) -> Self {
         Self {
             workspace_root,
+            shell: None,
             jobs: BackgroundJobs::default(),
             events: None,
         }
@@ -199,6 +213,12 @@ impl BackgroundExecTool {
             events: Some(events),
             ..Self::new(workspace_root)
         }
+    }
+
+    /// Start jobs with `shell` instead of a plain one.
+    pub fn with_shell(mut self, shell: ShellMaker) -> Self {
+        self.shell = Some(shell);
+        self
     }
 
     /// The shared job list, for `/bashes`.
@@ -237,7 +257,7 @@ fn status_word(status: BackgroundJobStatus) -> &'static str {
 #[async_trait::async_trait]
 impl ToolExecutor for BackgroundExecTool {
     fn definition(&self) -> ToolDefinition {
-        ToolDefinition {
+        let mut def = ToolDefinition {
             name: "run_background".into(),
             description: "Run a shell command in the BACKGROUND (non-blocking) so you can keep \
 working while it runs — e.g. dev servers, watchers, long builds/tests. Actions: \
@@ -259,7 +279,14 @@ For commands you need the result of right now, use the normal blocking shell too
                 },
                 "required": ["action"]
             }),
+        };
+        if self.shell.is_some() {
+            def.parameters["properties"]["unsandboxed"] = serde_json::json!({
+                "type": "boolean",
+                "description": "Run outside the sandbox. Only for a command the sandbox blocked that really needs the access."
+            });
         }
+        def
     }
 
     async fn execute(&self, call: &ToolCall) -> ToolResult {
@@ -290,6 +317,22 @@ For commands you need the result of right now, use the normal blocking shell too
                 let cmd_str = cmd.to_string();
                 let ws = self.workspace_root.clone();
                 let events = self.events.clone();
+                let mut command = match &self.shell {
+                    Some(make) => {
+                        let confined = !call.input["unsandboxed"].as_bool().unwrap_or(false);
+                        match make(cmd_str.clone(), confined).await {
+                            Ok(c) => c,
+                            Err(e) => return Self::err(call, e),
+                        }
+                    }
+                    None => {
+                        let mut c =
+                            dcode_ai_common::provider_runtime::system_shell_command(&cmd_str);
+                        dcode_ai_common::shell::prepare_agent_command(&mut c);
+                        c.current_dir(&ws);
+                        c
+                    }
+                };
                 if let Some(tx) = &events {
                     let _ = tx
                         .send(AgentEvent::BackgroundJob {
@@ -306,11 +349,7 @@ For commands you need the result of right now, use the normal blocking shell too
                     // progress live instead of only appearing once the process
                     // exits. `kill_on_drop` ensures `stop` (which aborts this
                     // task) also kills the child.
-                    let mut command =
-                        dcode_ai_common::provider_runtime::system_shell_command(&cmd_str);
-                    dcode_ai_common::shell::prepare_agent_command(&mut command);
                     let spawned = command
-                        .current_dir(&ws)
                         .stdout(Stdio::piped())
                         .stderr(Stdio::piped())
                         .kill_on_drop(true)

@@ -529,6 +529,15 @@ pub struct TuiSessionState {
     pub timeline_auto: bool,
     /// The `/bestof` attempts the question on screen is about.
     pub attempts: Vec<crate::tui::attempts::Attempt>,
+    /// The session's `run_workflow` runs, and whether `/workflows` is open.
+    pub workflow_runs: Option<dcode_ai_core::tools::workflow_runs::WorkflowRuns>,
+    pub workflows_open: bool,
+    /// Messages other sessions sent while nothing ran, framed for the model.
+    pub peer_messages: Vec<String>,
+    /// `/sidekick`: helpers that look at each turn's changes, and what they
+    /// found since the last prompt.
+    pub sidekicks: Vec<crate::sidekick::Sidekick>,
+    pub sidekick_notes: Vec<String>,
     /// `/diagram` / Ctrl+]: the Mermaid diagram viewer.
     pub diagram_open: bool,
     /// The Agent Office (`/office`, dashboard `Alt+5`).

@@ -19,6 +19,7 @@ pub fn runs_mid_turn(line: &str) -> bool {
         "/split" => rest.len() == 1 && crate::tui::split::SplitAction::parse(rest[0]).is_some(),
         "/btw" => !rest.is_empty(),
         "/agents" => rest == ["running"],
+        "/workflows" => rest.is_empty(),
         "/browser" => matches!(rest.as_slice(), [] | ["status"] | ["use", _]),
         "/queue" => match rest.as_slice() {
             [] | ["clear"] => true,
@@ -70,6 +71,11 @@ pub async fn run(line: &str, st: &Arc<Mutex<TuiSessionState>>) -> bool {
                 }
             }
         }
+        "/workflows" => {
+            if let Ok(mut g) = st.lock() {
+                g.workflows_open = true;
+            }
+        }
         "/queue" => {
             if let Ok(mut g) = st.lock() {
                 let msg = queue_command(&mut g, rest);
@@ -112,12 +118,7 @@ fn queue_command(g: &mut TuiSessionState, rest: &str) -> String {
     match words.as_slice() {
         ["clear"] => {
             let n = steering.len() + queued.len();
-            g.followup_queue.clear();
-            if let Some(inbox) = &g.steer_inbox
-                && let Ok(mut inbox) = inbox.lock()
-            {
-                inbox.clear();
-            }
+            g.take_unsent();
             format!("[queue] removed {n} message(s)")
         }
         ["drop", n] => {
@@ -128,7 +129,16 @@ fn queue_command(g: &mut TuiSessionState, rest: &str) -> String {
                 g.steer_inbox
                     .as_ref()
                     .and_then(|inbox| inbox.lock().ok())
-                    .and_then(|mut inbox| (i < inbox.len()).then(|| inbox.remove(i)))
+                    .and_then(|mut inbox| {
+                        // Other sessions' messages in it aren't in the list.
+                        let at = inbox
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, l)| !dcode_ai_common::peer_message::is_peer_message(l))
+                            .nth(i)?
+                            .0;
+                        Some(inbox.remove(at))
+                    })
             } else {
                 g.followup_queue.remove(i - steering.len())
             };
@@ -180,6 +190,8 @@ mod tests {
         assert!(runs_mid_turn("/agents running"));
         assert!(runs_mid_turn("/browser use chrome"));
         assert!(runs_mid_turn("/browser"));
+        assert!(runs_mid_turn("/workflows"));
+        assert!(!runs_mid_turn("/workflows run port"));
         assert!(runs_mid_turn("/queue"));
         assert!(runs_mid_turn("/queue drop 2"));
         assert!(runs_mid_turn("/queue clear"));

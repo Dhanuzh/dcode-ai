@@ -1160,10 +1160,11 @@ fn nest_children(mut kids: Vec<DatedEntry>) -> Vec<SessionPickerEntry> {
 
 /// User-role messages dcode-ai writes itself; `/retry` skips them.
 fn is_app_generated_prompt(text: &str) -> bool {
-    const PREFIXES: [&str; 6] = [
+    const PREFIXES: [&str; 7] = [
         "A read-only verifier reviewed",
         "A reviewer using a different model",
         "<task-notification>",
+        "<session-message ",
         "The user sent",
         "The browser screenshot",
         "(The user interrupted",

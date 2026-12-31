@@ -75,6 +75,7 @@ pub mod tui_viewport;
 pub mod turn_recap;
 pub mod video_timeline;
 pub mod widgets;
+pub mod workflows_overlay;
 
 #[cfg(test)]
 mod sidebar_tests;

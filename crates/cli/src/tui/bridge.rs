@@ -13,6 +13,7 @@ struct IpcFanout {
 }
 
 /// Disk + IPC + TUI state; starts IPC command consumer when needed.
+#[allow(clippy::too_many_arguments)]
 pub fn spawn_tui_bridge(
     mut rx: tokio::sync::mpsc::Receiver<AgentEvent>,
     log_path: std::path::PathBuf,
@@ -23,7 +24,19 @@ pub fn spawn_tui_bridge(
     // Presence (`dcode-ai join` people) goes back into this session's
     // event stream.
     event_tx: Option<tokio::sync::mpsc::Sender<AgentEvent>>,
+    // The user's other sessions can find and message this one.
+    peers: bool,
 ) -> tokio::task::JoinHandle<()> {
+    let mut listed = ipc_handle.as_ref().filter(|_| peers).and_then(|h| {
+        let g = state.lock().ok()?;
+        dcode_ai_runtime::peers::Listed::new(dcode_ai_runtime::peers::Card {
+            id: g.session_id.clone(),
+            pid: std::process::id(),
+            workspace: g.workspace_root.clone(),
+            title: String::new(),
+            socket: h.socket_path().clone(),
+        })
+    });
     let (event_tx_ipc, command_rx) = match ipc_handle {
         Some(h) => {
             let (etx, crx) = h.into_parts();
@@ -37,6 +50,7 @@ pub fn spawn_tui_bridge(
         // go in the follow-up queue: sent when the agent is free, after
         // anything already queued.
         let (prompt_tx, mut prompt_rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let notices = event_tx.clone();
         supervisor::spawn_command_consumer_with_store(
             crx,
             approval_pending,
@@ -49,6 +63,23 @@ pub fn spawn_tui_bridge(
         let queue_state = state.clone();
         tokio::spawn(async move {
             while let Some(text) = prompt_rx.recv().await {
+                // Another session's agent, not a person.
+                if let Some((from, text)) = dcode_ai_common::peer_message::unwrap_line(&text) {
+                    if !peers || text.trim().is_empty() {
+                        continue;
+                    }
+                    if let Ok(mut g) = queue_state.lock() {
+                        g.peer_message(from, text.trim());
+                    }
+                    let message = format!(
+                        "⇄ from session {from}: {}",
+                        crate::tui::render_helpers::truncate_chars(text.trim(), 400)
+                    );
+                    if let Some(tx) = &notices {
+                        let _ = tx.send(AgentEvent::Notice { message }).await;
+                    }
+                    continue;
+                }
                 let text = text.trim().to_string();
                 if text.is_empty() {
                     continue;
@@ -131,6 +162,20 @@ pub fn spawn_tui_bridge(
             let mut measure = Vec::new();
             if let Ok(mut g) = state.lock() {
                 g.apply_event(&event);
+                if let Some(card) = listed.as_mut() {
+                    match &event {
+                        AgentEvent::SessionStarted { .. } => {
+                            card.update(&g.session_id, &g.workspace_root, "");
+                        }
+                        AgentEvent::MessageReceived { role, content }
+                            if role == "user" && !content.starts_with('<') =>
+                        {
+                            let title = crate::dive_panel::without_notes(content);
+                            card.update(&g.session_id, &g.workspace_root, title);
+                        }
+                        _ => {}
+                    }
+                }
                 if matches!(event, AgentEvent::QuestionRequested { .. }) {
                     let root = g.workspace_root.clone();
                     measure.extend(g.attempts.iter().map(|a| (root.clone(), a.branch.clone())));

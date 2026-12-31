@@ -1,7 +1,8 @@
 //! Filesystem confinement for shell tools: Landlock (Linux) and Seatbelt
 //! (`sandbox-exec`, macOS).
 //!
-//! Opt-in via `[permissions] sandbox_bash = true`. Spawned commands can read
+//! On in auto mode when nothing is configured, else set by `[permissions]
+//! sandbox_mode`. Spawned commands can read
 //! and execute everywhere but may only write beneath the workspace root and
 //! scratch locations (/tmp, /var/tmp, /dev/null, /dev/shm). Applied in the
 //! child between fork and exec, so the agent process itself is unaffected.
@@ -241,6 +242,151 @@ pub fn seatbelt_command(
         .arg("-c")
         .arg(command);
     cmd
+}
+
+/// Package caches build tools write outside the project: writable in auto
+/// mode's sandbox, or ordinary builds would fail. Not the folders programs
+/// are installed in.
+pub fn build_caches() -> Vec<std::path::PathBuf> {
+    const CACHES: &[&str] = &[
+        ".cache",
+        ".cargo/registry",
+        ".cargo/git",
+        ".cargo/.package-cache",
+        ".cargo/.package-cache-mutate",
+        ".cargo/.global-cache",
+        ".npm",
+        ".yarn/berry",
+        ".yarn/cache",
+        ".bun/install/cache",
+        ".local/share/pnpm/store",
+        ".local/share/uv",
+        ".local/share/virtualenvs",
+        ".local/state",
+        "go/pkg",
+        ".gradle",
+        ".m2/repository",
+        ".nuget/packages",
+        ".local/share/NuGet",
+        ".composer/cache",
+        ".bundle/cache",
+        ".hex",
+        ".cabal/packages",
+        ".stack",
+        ".pub-cache",
+        "Library/Caches",
+        "Library/Developer/Xcode/DerivedData",
+    ];
+    let mut out: Vec<std::path::PathBuf> = dcode_ai_common::config::home_dir()
+        .map(|h| CACHES.iter().map(|c| h.join(c)).collect())
+        .unwrap_or_default();
+    let env = |k: &str| std::env::var_os(k).filter(|v| !v.is_empty());
+    for (key, below) in [
+        ("CARGO_HOME", "registry"),
+        ("CARGO_HOME", "git"),
+        ("CARGO_TARGET_DIR", ""),
+        ("GOMODCACHE", ""),
+        ("GOCACHE", ""),
+        ("XDG_CACHE_HOME", ""),
+        ("npm_config_cache", ""),
+        ("PIP_CACHE_DIR", ""),
+        ("UV_CACHE_DIR", ""),
+        ("GRADLE_USER_HOME", ""),
+    ] {
+        if let Some(v) = env(key) {
+            out.push(std::path::PathBuf::from(v).join(below));
+        }
+    }
+    out.retain(|p| p.is_absolute() && p.exists());
+    out
+}
+
+/// Credentials that ordinary installs read themselves (private registries).
+/// Auto mode's sandbox leaves them readable; naming one in a command still
+/// asks first.
+pub fn read_by_installs(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|n| n.to_str())
+        .is_some_and(|n| matches!(n, ".npmrc" | ".netrc" | ".pypirc"))
+}
+
+/// Programs that need the user's sign-ins, or the rest of the computer, to
+/// work at all. Auto mode runs them as before: outside its sandbox, under
+/// the same permission checks.
+pub fn needs_the_computer(command: &str) -> bool {
+    const PROGRAMS: &[&str] = &[
+        "git",
+        "gh",
+        "glab",
+        "hub",
+        "jj",
+        "ssh",
+        "scp",
+        "sftp",
+        "rsync",
+        "gpg",
+        "docker",
+        "docker-compose",
+        "podman",
+        "kubectl",
+        "helm",
+        "minikube",
+        "kind",
+        "aws",
+        "gcloud",
+        "gsutil",
+        "az",
+        "terraform",
+        "tofu",
+        "pulumi",
+        "ansible",
+        "ansible-playbook",
+        "vercel",
+        "netlify",
+        "wrangler",
+        "fly",
+        "flyctl",
+        "heroku",
+        "firebase",
+        "sudo",
+        "doas",
+        "systemctl",
+        "service",
+        "brew",
+        "apt",
+        "apt-get",
+        "dnf",
+        "yum",
+        "pacman",
+        "snap",
+        "flatpak",
+        "claude",
+        "dcode-ai",
+        "tmux",
+        "adb",
+        "xcodebuild",
+        "xcrun",
+        "open",
+        "xdg-open",
+        "osascript",
+        "op",
+        "pass",
+        "psql",
+        "mysql",
+    ];
+    command
+        .split(|c: char| c.is_whitespace() || ";|&()`$\"'{}<>=".contains(c))
+        .map(|w| w.rsplit('/').next().unwrap_or(w))
+        .any(|w| PROGRAMS.contains(&w) || w.to_ascii_lowercase().ends_with(".exe"))
+}
+
+/// A linked worktree keeps its history in the main checkout's `.git`.
+pub fn git_dir_outside(root: &std::path::Path) -> Option<std::path::PathBuf> {
+    let text = std::fs::read_to_string(root.join(".git")).ok()?;
+    let dir = root.join(text.trim().strip_prefix("gitdir:")?.trim());
+    // `<repo>/.git/worktrees/<name>` → `<repo>/.git`.
+    let common = dir.ancestors().find(|a| a.ends_with(".git"))?;
+    common.is_dir().then(|| common.to_path_buf())
 }
 
 /// Expand a leading `~` to `$HOME` in configured writable roots.
@@ -505,5 +651,47 @@ mod macos_tests {
             !outside_file.exists(),
             "write outside the workspace must be blocked"
         );
+    }
+}
+
+#[cfg(test)]
+mod auto_mode_tests {
+    use super::*;
+
+    #[test]
+    fn programs_that_need_the_computer_are_seen() {
+        for c in [
+            "git push",
+            "cd x && /usr/bin/docker ps",
+            "echo $(gh auth token)",
+            "sudo -n true",
+            "cargo.exe test",
+        ] {
+            assert!(needs_the_computer(c), "{c}");
+        }
+        for c in [
+            "cargo test",
+            "npm run digit",
+            "rm -rf ~/x",
+            "cat .gitignore",
+        ] {
+            assert!(!needs_the_computer(c), "{c}");
+        }
+    }
+
+    #[test]
+    fn a_worktrees_git_folder_is_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path().join("repo");
+        let tree = dir.path().join("tree");
+        std::fs::create_dir_all(repo.join(".git/worktrees/tree")).unwrap();
+        std::fs::create_dir_all(&tree).unwrap();
+        std::fs::write(
+            tree.join(".git"),
+            format!("gitdir: {}\n", repo.join(".git/worktrees/tree").display()),
+        )
+        .unwrap();
+        assert_eq!(git_dir_outside(&tree), Some(repo.join(".git")));
+        assert_eq!(git_dir_outside(&repo), None);
     }
 }

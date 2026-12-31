@@ -265,6 +265,15 @@ impl SessionRuntime {
     }
 
     /// The session's background sub-agents.
+    pub fn workflow_runs(&self) -> dcode_ai_core::tools::workflow_runs::WorkflowRuns {
+        self.supervisor.workflow_runs()
+    }
+
+    /// See [`dcode_ai_runtime::supervisor::Supervisor::start_helper`].
+    pub fn start_helper(&self, resume: Option<String>, task: String) -> Option<String> {
+        self.supervisor.start_helper(resume, task)
+    }
+
     pub fn background_agents(&self) -> dcode_ai_core::tools::spawn_subagent::BackgroundAgents {
         self.supervisor.background_agents()
     }

@@ -217,14 +217,23 @@ pub enum SessionStatus {
     Cancelled,
 }
 
-/// Whether process `pid` still exists. Only Linux can tell cheaply
-/// (`/proc`); elsewhere a recorded process is assumed alive.
+/// Whether process `pid` still exists. Windows can't tell cheaply: there a
+/// recorded process is assumed alive.
+#[cfg(unix)]
 pub fn process_alive(pid: u32) -> bool {
-    if cfg!(target_os = "linux") {
-        std::path::Path::new(&format!("/proc/{pid}")).exists()
-    } else {
-        true
-    }
+    let Ok(pid) = libc::pid_t::try_from(pid) else {
+        return false;
+    };
+    // SAFETY: signal 0 only checks that the process exists.
+    let r = unsafe { libc::kill(pid, 0) };
+    // Not allowed to signal it: it exists but belongs to someone else.
+    r == 0 || std::io::Error::last_os_error().raw_os_error() != Some(libc::ESRCH)
+}
+
+/// See above.
+#[cfg(not(unix))]
+pub fn process_alive(_pid: u32) -> bool {
+    true
 }
 
 impl SessionSnapshot {

@@ -1096,6 +1096,7 @@ pub fn run_blocking(
             overlay_requested,
             diff_requested,
             timeline_requested,
+            workflows_requested,
             office_requested,
             board_requested,
             diagram_requested,
@@ -1106,15 +1107,17 @@ pub fn run_blocking(
                     g.transcript_overlay_open,
                     g.diff_overlay_open,
                     g.timeline_open,
+                    g.workflows_open,
                     g.office_open,
                     g.board_open,
                     g.diagram_open,
                 )
             })
-            .unwrap_or((false, false, false, false, false, false));
+            .unwrap_or((false, false, false, false, false, false, false));
         if overlay_requested
             || diff_requested
             || timeline_requested
+            || workflows_requested
             || office_requested
             || board_requested
             || diagram_requested
@@ -1125,6 +1128,8 @@ pub fn run_blocking(
                 let _ = crate::tui::board_overlay::run_board_overlay(&state, &cmd_tx);
             } else if office_requested {
                 let _ = crate::tui::office_overlay::run_office_overlay(&state);
+            } else if workflows_requested {
+                let _ = crate::tui::workflows_overlay::run_workflows_overlay(&state);
             } else if timeline_requested {
                 let _ = crate::tui::timeline_overlay::run_timeline_overlay(&state);
             } else if diff_requested {

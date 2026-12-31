@@ -551,6 +551,12 @@ pub enum AgentCommand {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
     },
+    /// Another session of the same user (`message_session`). Its agent
+    /// wrote it, not the user.
+    PeerMessage {
+        from: String,
+        text: String,
+    },
     ApproveToolCall {
         call_id: String,
     },

@@ -16,6 +16,7 @@ pub mod model_limits;
 pub mod model_limits_api;
 pub mod net_proxy;
 pub mod otlp;
+pub mod peers;
 pub mod preview_tool;
 pub mod process;
 pub mod pty;

@@ -120,6 +120,85 @@ pub(crate) fn bestof_args(rest: &str) -> Result<(usize, Vec<String>, String), St
     Ok((n, models, task))
 }
 
+/// The instructions for `/grill`.
+pub(crate) fn grill_prompt(model: &str) -> String {
+    format!(
+        "Test the plan below before any code is written. Change no files.\n\n\
+1. If it is a task and not yet a plan, look at the code it touches and write a short plan first.\n\
+2. Start one agent with spawn_subagent, `explore: true` and `model: \"{model}\"`. Give it the whole \
+plan and this job: find what breaks it. Read the code the plan touches. Look for wrong assumptions \
+about this code, missed callers and cases, steps in the wrong order, data or compatibility loss, \
+and a much simpler way. At most seven points, worst first, each with the `file:line` that shows \
+it; no praise and no style points.\n\
+3. Check each point in the code yourself. Drop the ones that are wrong and say why in a few words.\n\
+4. Ask me with ask_question about what only I can decide, one question at a time and only if the \
+answer changes the plan.\n\
+5. Show what changed in the plan and why, then the plan as it stands now (update_plan too). Stop \
+there and wait for my go.\n\nThe plan:\n"
+    )
+}
+
+/// What `/workflows …` comes down to.
+pub(crate) enum WorkflowsDo {
+    Say(String),
+    Prompt(String),
+    Nothing,
+}
+
+fn names(list: &[String]) -> String {
+    if list.is_empty() {
+        "none".into()
+    } else {
+        list.join(", ")
+    }
+}
+
+/// `/sidekick …`: the reply; changes the list.
+pub(crate) fn sidekick_command(
+    list: &mut Vec<dcode_ai_cli::sidekick::Sidekick>,
+    rest: &str,
+) -> String {
+    use dcode_ai_cli::sidekick::{MAX, Sidekick};
+    let (word, arg) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    match word {
+        "" if list.is_empty() => "[sidekick] none. A sidekick stays for the session, looks at \
+every turn's changes with the cheap model, and speaks only when it found something.\n  \
+/sidekick reviewer · /sidekick tests · /sidekick <what to watch for>"
+            .into(),
+        "" => {
+            let lines: Vec<String> = list.iter().map(|s| format!("  {}", s.line())).collect();
+            format!("[sidekick]\n{}\n  /sidekick stop [name]", lines.join("\n"))
+        }
+        "stop" | "off" => {
+            let name = arg.trim();
+            let before = list.len();
+            list.retain(|s| !name.is_empty() && s.name != name);
+            match before - list.len() {
+                0 if name.is_empty() => "[sidekick] none to stop".into(),
+                0 => format!("[sidekick] no `{name}`; /sidekick lists them"),
+                1 => "[sidekick] stopped".into(),
+                n => format!("[sidekick] stopped {n}"),
+            }
+        }
+        _ => {
+            let new = Sidekick::new(rest);
+            if list.iter().any(|s| s.name == new.name) {
+                return format!("[sidekick] `{}` is already here", new.name);
+            }
+            if list.len() >= MAX {
+                return format!("[sidekick] at most {MAX} at once; /sidekick stop <name> first");
+            }
+            let line = format!(
+                "[sidekick] `{}` looks at the changes of every turn from now on. It only reads. \
+What it finds shows here and goes to the agent with your next message.",
+                new.name
+            );
+            list.push(new);
+            line
+        }
+    }
+}
+
 /// The head agent's instructions for `/bestof`.
 pub(crate) fn bestof_prompt(n: usize, models: &[String]) -> String {
     let models = if models.is_empty() {
@@ -1846,6 +1925,55 @@ work. Focus on concrete steps, risks, and validation.\n\nTask:\n",
                 )
                 .await?
             }
+            "/grill" => {
+                self.set_mode_and_profile(PermissionMode::Plan);
+                if let ReplOutput::Tui(st) = &out
+                    && let Ok(mut g) = st.lock()
+                {
+                    g.set_agent_profile(&self.current_agent_label);
+                    g.set_permission_mode("Plan");
+                }
+                let prompt = grill_prompt(&self.runtime.config().model.default_model);
+                let plan = if rest.trim().is_empty() {
+                    "the plan you made last in this conversation"
+                } else {
+                    rest.trim()
+                };
+                self.run_preset(&prompt, plan, out).await?
+            }
+            "/workflows" => {
+                let msg = self.workflows_command(rest.trim(), &out);
+                match msg {
+                    Ok(WorkflowsDo::Say(m)) => out.println(&m),
+                    Ok(WorkflowsDo::Nothing) => {}
+                    Ok(WorkflowsDo::Prompt(p)) => self.run_preset(" ", &p, out).await?,
+                    Err(e) => out.eprintln(&e),
+                }
+            }
+            "/sidekick" => {
+                let ReplOutput::Tui(st) = &out else {
+                    out.println("[sidekick] sidekicks need the terminal UI");
+                    return Ok(true);
+                };
+                if let Ok(mut g) = st.lock() {
+                    let before = g.sidekicks.clone();
+                    let msg = sidekick_command(&mut g.sidekicks, rest.trim());
+                    // One that was looking stops at once.
+                    for s in before.iter().filter(|s| s.busy) {
+                        if !g.sidekicks.iter().any(|k| k.name == s.name)
+                            && let Some(id) = &s.agent
+                        {
+                            dcode_ai_core::tools::spawn_subagent::stop_agent(
+                                &self.runtime.background_agents(),
+                                id,
+                                "stopped by the user",
+                            );
+                        }
+                    }
+                    g.push_block(DisplayBlock::System(msg));
+                    g.touch_transcript();
+                }
+            }
             "/goal" => {
                 use dcode_ai_runtime::goal::{self as goal, Goal, GoalStatus};
                 let cell = self.runtime.goal_cell();
@@ -2364,6 +2492,63 @@ fn pr_comments(ws: &std::path::Path, pr: &str) -> Result<String, String> {
 }
 
 impl Repl {
+    /// `/workflows`: open the screen, or `save <name> [#id]`, `run <name>
+    /// [changes]`.
+    fn workflows_command(&self, rest: &str, out: &ReplOutput<'_>) -> Result<WorkflowsDo, String> {
+        use dcode_ai_core::tools::workflow_runs::{load, save, saved};
+        let root = self.runtime.workspace_root();
+        let (word, arg) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let arg = arg.trim();
+        match word {
+            "" => {
+                if let ReplOutput::Tui(st) = out
+                    && let Ok(mut g) = st.lock()
+                {
+                    g.workflows_open = true;
+                    return Ok(WorkflowsDo::Nothing);
+                }
+                Ok(WorkflowsDo::Say(format!(
+                    "[workflows] saved here: {}",
+                    names(&saved(root))
+                )))
+            }
+            "list" => Ok(WorkflowsDo::Say(format!(
+                "[workflows] saved here: {}\n  /workflows run <name> [changes]",
+                names(&saved(root))
+            ))),
+            "save" => {
+                let runs = self.runtime.workflow_runs().list();
+                let (name, id) = match arg.rsplit_once('#') {
+                    Some((n, id)) if id.trim().parse::<u32>().is_ok() => {
+                        (n.trim(), id.trim().parse::<u32>().ok())
+                    }
+                    _ => (arg, None),
+                };
+                let run = match id {
+                    Some(id) => runs.iter().find(|r| r.id == id),
+                    None => runs.first(),
+                }
+                .ok_or("[workflows] no such workflow in this session")?;
+                let path = save(root, name, &run.input)?;
+                Ok(WorkflowsDo::Say(format!(
+                    "[workflows] saved to {} · /workflows run {}",
+                    path.strip_prefix(root).unwrap_or(&path).display(),
+                    path.file_stem().unwrap_or_default().to_string_lossy()
+                )))
+            }
+            "run" => {
+                let (name, changes) = arg.split_once(char::is_whitespace).unwrap_or((arg, ""));
+                if name.is_empty() {
+                    return Err("usage: /workflows run <name> [changes]".into());
+                }
+                Ok(WorkflowsDo::Prompt(
+                    crate::tui::workflows_overlay::run_again_prompt(&load(root, name)?, changes),
+                ))
+            }
+            _ => Err("usage: /workflows · list · save <name> [#id] · run <name> [changes]".into()),
+        }
+    }
+
     /// A syncer for the board's Jira link, when it's linked and its MCP
     /// server is configured.
     pub(super) fn board_syncer(&self) -> Option<std::sync::Arc<dcode_ai_cli::jira_sync::Syncer>> {
@@ -3014,5 +3199,23 @@ mod bestof_tests {
         );
         let p = bestof_prompt(3, &["opus".into()]);
         assert!(p.contains("attempt 1 on `opus`, attempt 2 on the default model"));
+    }
+
+    #[test]
+    fn sidekicks_come_and_go() {
+        let mut list = Vec::new();
+        assert!(sidekick_command(&mut list, "").contains("/sidekick reviewer"));
+        sidekick_command(&mut list, "reviewer");
+        assert!(sidekick_command(&mut list, "review").contains("already"));
+        sidekick_command(&mut list, "tests");
+        assert!(sidekick_command(&mut list, "sql").contains("at most"));
+        assert!(sidekick_command(&mut list, "stop nobody").contains("no `nobody`"));
+        assert_eq!(
+            sidekick_command(&mut list, "stop tests"),
+            "[sidekick] stopped"
+        );
+        assert_eq!(list.len(), 1);
+        sidekick_command(&mut list, "stop");
+        assert!(list.is_empty());
     }
 }

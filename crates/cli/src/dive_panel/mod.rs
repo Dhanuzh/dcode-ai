@@ -317,8 +317,11 @@ pub fn close() {
 /// A user message without the notes for the model that may follow it
 /// (tools that finished loading, a server that failed).
 pub fn without_notes(content: &str) -> &str {
-    content
-        .find("\n\n(Note from dcode-ai:")
+    // The second is how sessions before 1.3.23 kept them.
+    [dcode_ai_core::agent::TURN_NOTE, "(Note from dcode-ai:"]
+        .iter()
+        .filter_map(|n| content.find(&format!("\n\n{n}")))
+        .min()
         .map_or(content, |at| &content[..at])
 }
 

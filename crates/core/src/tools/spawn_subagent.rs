@@ -75,6 +75,8 @@ pub struct SpawnRequest {
     /// Continue this existing sub-agent (its id) with `task` as its next
     /// message, instead of starting a new one.
     pub resume: Option<String>,
+    /// The id a new sub-agent gets (`None`: a fresh one).
+    pub child_id: Option<String>,
     /// Start with a copy of the parent's conversation, not a summary.
     pub fork: bool,
     /// The model to run it on (alias or id), e.g. for best-of-N attempts.
@@ -329,6 +331,7 @@ impl SpawnSubagentTool {
             background,
             browser_task: false,
             resume: None,
+            child_id: None,
             fork,
             model,
             parent_messages: self
@@ -595,6 +598,7 @@ The page or app stays open afterwards."
             background: false,
             browser_task: true,
             resume: None,
+            child_id: None,
             fork: false,
             model: None,
             parent_messages: None,
@@ -825,6 +829,7 @@ same tools) and replies. Cheaper and better than starting a new agent and re-exp
             background,
             browser_task: false,
             resume: Some(id),
+            child_id: None,
             fork: false,
             model: None,
             parent_messages: None,

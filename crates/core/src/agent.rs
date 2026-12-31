@@ -2234,6 +2234,16 @@ impl AgentLoop {
         if lines.is_empty() {
             return false;
         }
+        // Other sessions' messages are not the user's.
+        let (peers, lines): (Vec<String>, Vec<String>) = lines
+            .into_iter()
+            .partition(|l| dcode_ai_common::peer_message::is_peer_message(l));
+        if !peers.is_empty() {
+            self.messages.push(Message::user(peers.join("\n\n")));
+        }
+        if lines.is_empty() {
+            return true;
+        }
         let text = lines.join("\n\n");
         self.note_user_request(&text);
         self.messages.push(Message::user(format!(
@@ -2717,13 +2727,20 @@ fn image_paths_in(output: &str) -> Vec<String> {
 /// Longest action auto mode's check reads; longer ones ask the user.
 const MAX_REVIEW_CHARS: usize = 24_000;
 
+/// Opens the notes the runtime adds below the user's message.
+pub const TURN_NOTE: &str = "<session-note>";
+
 /// What the user typed in `text`, for auto mode's check: no automated
 /// notifications, no contents of files they named with `@`, no `/dive`
 /// instructions. `None` when nothing of theirs is left.
 fn user_request_text(text: &str) -> Option<String> {
-    if text.trim_start().starts_with("<task-notification>") {
+    if text.trim_start().starts_with("<task-notification>")
+        || dcode_ai_common::peer_message::is_peer_message(text)
+    {
         return None;
     }
+    // Notes dcode-ai adds below the user's words hold other people's text.
+    let text = text.split(TURN_NOTE).next().unwrap_or("");
     let text = text
         .strip_prefix(crate::dive::DIVE_PROMPT)
         .or_else(|| text.strip_prefix(crate::dive::GUIDE_PROMPT))

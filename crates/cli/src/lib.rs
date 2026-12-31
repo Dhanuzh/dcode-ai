@@ -38,6 +38,7 @@ pub mod replay;
 pub mod schedule;
 pub mod share;
 pub mod shell_hook;
+pub mod sidekick;
 pub mod signin;
 pub mod slack;
 pub mod slash_commands;

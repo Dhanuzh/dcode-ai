@@ -61,6 +61,10 @@ pub struct Supervisor {
     approval_pending: Option<ApprovalPendingMap>,
     question_pending: Option<QuestionPendingMap>,
     spawn_rx: Option<mpsc::Receiver<SpawnRequest>>,
+    /// Starts sidekicks (`start_helper`); `None` in safe mode.
+    helper_spawn_tx: Option<mpsc::Sender<SpawnRequest>>,
+    /// The session's `run_workflow` runs (`/workflows`).
+    workflow_runs: dcode_ai_core::tools::workflow_runs::WorkflowRuns,
     worktree_path: Option<PathBuf>,
     branch: Option<String>,
     base_branch: Option<String>,
@@ -315,10 +319,6 @@ impl Supervisor {
             mcp_wait_until = Some(tokio::time::Instant::now() + MCP_STARTUP_WAIT);
         }
 
-        let pty = Arc::new(PtyManager::from_permissions(
-            &workspace_root,
-            &config.permissions,
-        ));
         // RuntimeBashTool is registered after event_tx is created (below)
         // so it can stream ToolOutputDelta events.
 
@@ -347,8 +347,18 @@ impl Supervisor {
         }
         let (spawn_tx, spawn_rx) = mpsc::channel::<SpawnRequest>(16);
         let workflow_spawn_tx = spawn_tx.clone();
+        let helper_spawn_tx = (!cfg.safe_mode).then(|| spawn_tx.clone());
+        let workflow_runs = dcode_ai_core::tools::workflow_runs::WorkflowRuns::default();
         let mode_cell: dcode_ai_core::approval::ModeCell =
             Arc::new(std::sync::RwLock::new(config.permissions.mode));
+        let pty = Arc::new(
+            PtyManager::from_permissions(&workspace_root, &config.permissions).with_auto(
+                config
+                    .permissions
+                    .sandbox_unset()
+                    .then(|| mode_cell.clone()),
+            ),
+        );
         // Who answers approval prompts: the UI (interactive), or the handler
         // the caller gave (sub-agents: the parent's, through a bridge).
         let (prompt_handler, approval_pending): (
@@ -453,7 +463,19 @@ impl Supervisor {
             dcode_ai_core::tools::background_exec::BackgroundExecTool::with_events(
                 workspace_root.clone(),
                 event_tx.clone(),
-            );
+            )
+            .with_shell({
+                let pty = pty.clone();
+                Arc::new(move |command: String, confined: bool| {
+                    let pty = pty.clone();
+                    Box::pin(async move {
+                        pty.prepare(&command, confined)
+                            .await
+                            .map(|(cmd, _)| cmd)
+                            .map_err(|e| e.to_string())
+                    })
+                })
+            });
         let background_jobs = background_tool.handle();
         if !cfg.safe_mode {
             tools.retain_by_name(|n| n != "run_background");
@@ -492,6 +514,12 @@ impl Supervisor {
         if cfg.interactive_approvals && !cfg.safe_mode {
             use crate::session_tools as st;
             tools.register(Box::new(st::MonitorTool::new(background_jobs.clone())));
+            if config.session.peer_messages {
+                tools.register(Box::new(crate::peers::ListSessionsTool));
+                tools.register(Box::new(crate::peers::MessageSessionTool {
+                    workspace: workspace_root.clone(),
+                }));
+            }
             tools.register(Box::new(st::PushNotificationTool::new(event_tx.clone())));
             tools.register(Box::new(st::ScheduleTool::wakeup(event_tx.clone())));
             tools.register(Box::new(st::ScheduleTool::task(event_tx.clone())));
@@ -523,7 +551,8 @@ impl Supervisor {
                     Some(mode_cell.clone()),
                     prompt_handler.clone().filter(|_| cfg.interactive_approvals),
                     Some(board),
-                ),
+                )
+                .with_runs(workflow_runs.clone()),
             ));
             // The lead rarely needs them before it starts a team.
             tools
@@ -648,6 +677,8 @@ impl Supervisor {
             approval_pending,
             question_pending: Some(question_pending),
             spawn_rx: Some(spawn_rx),
+            helper_spawn_tx,
+            workflow_runs,
             worktree_path: None,
             branch: None,
             base_branch: None,
@@ -1214,7 +1245,10 @@ impl Supervisor {
         let with_note;
         let prompt = match self.late_tools_note.take() {
             Some(notes) => {
-                with_note = format!("{prompt}\n\n{notes}");
+                with_note = format!(
+                    "{prompt}\n\n{}\n{notes}\n</session-note>",
+                    dcode_ai_core::agent::TURN_NOTE
+                );
                 with_note.as_str()
             }
             None => prompt,
@@ -2538,6 +2572,39 @@ impl Supervisor {
         self.background_agents.clone()
     }
 
+    pub fn workflow_runs(&self) -> dcode_ai_core::tools::workflow_runs::WorkflowRuns {
+        self.workflow_runs.clone()
+    }
+
+    /// Give a read-only helper on the cheap model a look (`/sidekick`): a
+    /// new one, or the next message for `resume`. Its report arrives as
+    /// `BackgroundAgentFinished`. Returns its id.
+    pub fn start_helper(&self, resume: Option<String>, task: String) -> Option<String> {
+        let id = resume.clone().unwrap_or_else(generate_session_id);
+        let (reply, _) = oneshot::channel();
+        let req = SpawnRequest {
+            task,
+            agent: None,
+            focus_files: Vec::new(),
+            use_worktree: false,
+            explore: true,
+            parent_mode: None,
+            background: true,
+            browser_task: false,
+            child_id: resume.is_none().then(|| id.clone()),
+            resume,
+            fork: false,
+            model: None,
+            parent_messages: None,
+            agents: self.background_agents.clone(),
+            // It only reads; anything that would ask is refused.
+            approval: None,
+            reply,
+        };
+        self.helper_spawn_tx.as_ref()?.try_send(req).ok()?;
+        Some(id)
+    }
+
     pub fn cancel_handle(&self) -> Arc<AtomicBool> {
         self.agent.cancel_handle()
     }
@@ -3230,6 +3297,12 @@ pub fn spawn_command_consumer_with_store(
                         .unwrap_or_else(|| "someone".into());
                     if let Some(ref tx) = event_tx {
                         let _ = tx.send(AgentEvent::TeamTodoDone { id, by }).await;
+                    }
+                }
+                AgentCommand::PeerMessage { from, text } => {
+                    // Only an interactive session shows and answers these.
+                    if let Some(ref tx) = prompt_tx {
+                        let _ = tx.send(dcode_ai_common::peer_message::wrap_line(&from, &text));
                     }
                 }
                 AgentCommand::Say {

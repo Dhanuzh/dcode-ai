@@ -22,7 +22,7 @@ and `done` when finished. Posts from other agents arrive as messages at your nex
 redo work someone has claimed.";
 
 /// The short form of a session id shown on the swarm board.
-fn short_id(id: &str) -> String {
+pub(crate) fn short_id(id: &str) -> String {
     // As the dashboard shows it: the last 8 characters of the longest
     // part with digits (`session-1791887456044093-0` → `56044093`).
     let seg = id
@@ -210,6 +210,7 @@ pub fn spawn_subagent_consumer(
             let id = req
                 .resume
                 .clone()
+                .or_else(|| req.child_id.clone())
                 .unwrap_or_else(super::session::generate_session_id);
             // Every agent is recorded (foreground too), so it can be continued.
             if let Ok(mut agents) = req.agents.lock() {

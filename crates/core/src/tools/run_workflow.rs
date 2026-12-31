@@ -4,7 +4,6 @@
 //! swarm board (the dashboard's swarm tab, `/fleet board`); cancelling the
 //! turn stops the agents it started.
 
-use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -14,7 +13,8 @@ use futures_util::StreamExt;
 use tokio::sync::{mpsc, oneshot};
 
 use super::ToolExecutor;
-use super::spawn_subagent::{BackgroundAgents, SpawnRequest, SpawnResponse, stop_agent};
+use super::spawn_subagent::{BackgroundAgents, SpawnRequest, SpawnResponse};
+use super::workflow_runs::{TaskState, WorkflowRuns, cut};
 use crate::approval::{ApprovalHandler, ModeCell};
 
 /// At most this many tasks in one workflow.
@@ -25,6 +25,10 @@ pub const MAX_PARALLEL: usize = 8;
 const TASK_TIMEOUT: Duration = Duration::from_secs(2 * 60 * 60);
 /// Each report is cut to this many characters in the combined result.
 const REPORT_CHARS: usize = 1500;
+/// The reports a next stage gets as `{previous}`, together.
+const PREVIOUS_CHARS: usize = 24_000;
+/// At most this many stages.
+const MAX_STAGES: usize = 8;
 
 pub struct RunWorkflowTool {
     spawn_tx: mpsc::Sender<SpawnRequest>,
@@ -33,6 +37,7 @@ pub struct RunWorkflowTool {
     approval: Option<Arc<dyn ApprovalHandler>>,
     /// The swarm board progress is posted to.
     board: Option<PathBuf>,
+    runs: WorkflowRuns,
 }
 
 impl RunWorkflowTool {
@@ -49,7 +54,14 @@ impl RunWorkflowTool {
             parent_mode,
             approval,
             board,
+            runs: Default::default(),
         }
+    }
+
+    /// Keep the runs where the UI can see and stop them (`/workflows`).
+    pub fn with_runs(mut self, runs: WorkflowRuns) -> Self {
+        self.runs = runs;
+        self
     }
 }
 
@@ -107,47 +119,88 @@ pub fn progress_line(done: usize, failed: usize, total: usize, elapsed: Duration
     s
 }
 
-fn cut(s: &str, n: usize) -> String {
-    let s = s.trim();
-    if s.chars().count() <= n {
-        s.to_string()
-    } else {
-        format!("{}…", s.chars().take(n).collect::<String>())
-    }
+/// Ends the run in the list, and its agents, if the tool is dropped (the
+/// turn was cancelled).
+struct FinishOnDrop {
+    runs: WorkflowRuns,
+    id: u32,
 }
 
-/// Stops the agents a workflow started if it ends early (the turn was
-/// cancelled and the tool's future dropped).
-struct StopOnDrop {
-    registry: BackgroundAgents,
-    before: HashSet<String>,
-    tasks: HashSet<String>,
-    armed: bool,
-}
-
-impl Drop for StopOnDrop {
+impl Drop for FinishOnDrop {
     fn drop(&mut self) {
-        if !self.armed {
-            return;
-        }
-        let ids: Vec<String> = self
-            .registry
-            .lock()
-            .map(|m| {
-                m.iter()
-                    .filter(|(id, r)| {
-                        r.status == "running"
-                            && !self.before.contains(*id)
-                            && self.tasks.contains(&r.task)
-                    })
-                    .map(|(id, _)| id.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        for id in ids {
-            stop_agent(&self.registry, &id, "The workflow was cancelled.");
-        }
+        self.runs.finish(self.id);
     }
+}
+
+/// One step of a workflow.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stage {
+    pub name: String,
+    pub tasks: Vec<String>,
+    pub parallel: usize,
+    pub explore: bool,
+    pub use_worktree: bool,
+}
+
+/// The call's stages: `stages`, or the call itself as the only one. A stage
+/// takes what it doesn't set from the call.
+pub fn stages_of(input: &serde_json::Value) -> Result<Vec<Stage>, String> {
+    let one = |v: &serde_json::Value, name: String| -> Result<Stage, String> {
+        let get = |k: &str| if v[k].is_null() { &input[k] } else { &v[k] };
+        let explore = get("explore").as_bool().unwrap_or(false);
+        Ok(Stage {
+            tasks: expand_tasks(v).map_err(|e| format!("{name}: {e}"))?,
+            name,
+            parallel: get("parallel")
+                .as_u64()
+                .unwrap_or(3)
+                .clamp(1, MAX_PARALLEL as u64) as usize,
+            explore,
+            use_worktree: !explore && get("use_worktree").as_bool().unwrap_or(true),
+        })
+    };
+    let Some(list) = input["stages"].as_array().filter(|l| !l.is_empty()) else {
+        return Ok(vec![one(input, "tasks".into())?]);
+    };
+    if list.len() > MAX_STAGES {
+        return Err(format!("at most {MAX_STAGES} stages"));
+    }
+    let stages = list
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let name = v["name"].as_str().unwrap_or("").trim();
+            one(
+                v,
+                if name.is_empty() {
+                    format!("stage {}", i + 1)
+                } else {
+                    cut(name, 60)
+                },
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let total: usize = stages.iter().map(|s| s.tasks.len()).sum();
+    if total > MAX_TASKS {
+        return Err(format!(
+            "{total} tasks is too many for one workflow (at most {MAX_TASKS}) — split it"
+        ));
+    }
+    if stages[0].tasks.iter().any(|t| t.contains("{previous}")) {
+        return Err("the first stage has no {previous} reports".into());
+    }
+    Ok(stages)
+}
+
+/// A session id for a workflow's agent.
+fn agent_id() -> String {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(100_000);
+    format!(
+        "session-{}-{}",
+        jiff::Timestamp::now().as_microsecond(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 #[async_trait::async_trait]
@@ -160,13 +213,25 @@ impl ToolExecutor for RunWorkflowTool {
 report back in one result — for jobs too big for one agent: migrate each of 40 files, review \
 every module, fix each failing test. Give `tasks` (each complete and self-contained), or `items` \
 plus a `template` with {{item}}. Agents share the swarm board (claims, findings) and progress is \
-posted there for the user. Up to {MAX_TASKS} tasks, {MAX_PARALLEL} at once; each may run up to 2 \
+posted there for the user. `stages` runs steps one after the other (find, then fix, then review): \
+{{previous}} in a later stage's task becomes the reports of the stage before. The user can watch, stop and \
+restart tasks in /workflows. Up to {MAX_TASKS} tasks, {MAX_PARALLEL} at once; each may run up to 2 \
 hours. Edits happen in worktrees (use_worktree, default true) — merge the branches you keep. Use \
 spawn_subagent for one or two tasks."
             ),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
+                    "name": {"type": "string", "description": "Short name for the user, e.g. port API to v2"},
+                    "stages": {"type": "array", "description": "Steps in order instead of one list; each has its own tasks, or items + template", "items": {"type": "object", "properties": {
+                        "name": {"type": "string"},
+                        "tasks": {"type": "array", "items": {"type": "string"}},
+                        "items": {"type": "array", "items": {"type": "string"}},
+                        "template": {"type": "string"},
+                        "parallel": {"type": "integer"},
+                        "explore": {"type": "boolean"},
+                        "use_worktree": {"type": "boolean"}
+                    }}},
                     "tasks": {"type": "array", "items": {"type": "string"}, "description": "Each a complete task for one agent"},
                     "items": {"type": "array", "items": {"type": "string"}, "description": "Values to fill {item} in `template` with"},
                     "template": {"type": "string", "description": "A task with {item} in it, run once per item"},
@@ -185,94 +250,102 @@ spawn_subagent for one or two tasks."
             output: String::new(),
             error: Some(e),
         };
-        let tasks = match expand_tasks(&call.input) {
+        let stages = match stages_of(&call.input) {
             Ok(t) => t,
             Err(e) => return fail(e),
         };
-        let parallel = call.input["parallel"]
-            .as_u64()
-            .unwrap_or(3)
-            .clamp(1, MAX_PARALLEL as u64) as usize;
-        let explore = call.input["explore"].as_bool().unwrap_or(false);
-        let use_worktree = !explore && call.input["use_worktree"].as_bool().unwrap_or(true);
-        let total = tasks.len();
+        let total: usize = stages.iter().map(|s| s.tasks.len()).sum();
         let started = Instant::now();
         let post = |text: String| {
             if let Some(b) = &self.board {
                 let _ = dcode_ai_common::swarm::append(b, "workflow", "note", &text);
             }
         };
-        post(format!("started: {total} task(s), {parallel} at a time"));
-
-        let mut guard = StopOnDrop {
-            registry: self.registry.clone(),
-            before: self
-                .registry
-                .lock()
-                .map(|m| m.keys().cloned().collect())
-                .unwrap_or_default(),
-            tasks: tasks.iter().cloned().collect(),
-            armed: true,
+        post(format!(
+            "started: {total} task(s), {} at a time",
+            stages[0].parallel
+        ));
+        let name = call.input["name"]
+            .as_str()
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|n| cut(n, 60))
+            .unwrap_or_else(|| cut(stages[0].tasks[0].lines().next().unwrap_or(""), 60));
+        let (id, wake) = self.runs.start(
+            name,
+            stages.iter().map(|s| s.name.clone()).collect(),
+            stages
+                .iter()
+                .enumerate()
+                .flat_map(|(i, s)| s.tasks.iter().map(move |t| (i, t.clone())))
+                .collect(),
+            call.input.clone(),
+            self.registry.clone(),
+        );
+        let _guard = FinishOnDrop {
+            runs: self.runs.clone(),
+            id,
         };
 
-        let mode = self
-            .parent_mode
-            .as_ref()
-            .and_then(|c| c.read().ok().map(|m| *m));
-        let runs = futures_util::stream::iter(tasks.iter().cloned().enumerate())
-            .map(|(i, task)| {
-                let spawn_tx = self.spawn_tx.clone();
-                let registry = self.registry.clone();
-                let approval = self.approval.clone();
-                async move {
-                    let (reply, rx) = oneshot::channel();
-                    let req = SpawnRequest {
-                        task,
-                        agent: None,
-                        focus_files: Vec::new(),
-                        use_worktree,
-                        explore,
-                        parent_mode: mode,
-                        background: false,
-                        browser_task: false,
-                        resume: None,
-                        fork: false,
-                        model: None,
-                        parent_messages: None,
-                        agents: registry,
-                        approval,
-                        reply,
-                    };
-                    let r: Result<SpawnResponse, String> = if spawn_tx.send(req).await.is_err() {
-                        Err("the sub-agent spawner is not available".into())
-                    } else {
-                        match tokio::time::timeout(TASK_TIMEOUT, rx).await {
-                            Ok(Ok(r)) => Ok(r),
-                            Ok(Err(_)) => Err("ended without a report".into()),
-                            Err(_) => Err("took more than 2 hours".into()),
-                        }
-                    };
-                    (i, r)
+        let mut skipped = None;
+        for (s, stage) in stages.iter().enumerate() {
+            let previous = if s == 0 {
+                String::new()
+            } else {
+                let p = self.runs.reports(id, s - 1, REPORT_CHARS, PREVIOUS_CHARS);
+                if p.is_empty() {
+                    skipped = Some(format!(
+                        "No task of \"{}\" succeeded, so the later stages didn't run.",
+                        stages[s - 1].name
+                    ));
+                    break;
                 }
-            })
-            .buffer_unordered(parallel);
-        futures_util::pin_mut!(runs);
-
-        let mut results: Vec<Option<Result<SpawnResponse, String>>> = vec![None; total];
-        let (mut done, mut failed) = (0, 0);
-        while let Some((i, r)) = runs.next().await {
-            match &r {
-                Ok(resp) if resp.status == "completed" => done += 1,
-                _ => failed += 1,
+                p
+            };
+            let mut running = futures_util::stream::FuturesUnordered::new();
+            loop {
+                while running.len() < stage.parallel {
+                    let agent = agent_id();
+                    let Some((i, task)) = self.runs.take(id, s, &agent) else {
+                        break;
+                    };
+                    let task = task.replace("{previous}", &previous);
+                    running.push(async move { (i, self.run_one(task, stage, agent).await) });
+                }
+                if running.is_empty() {
+                    break;
+                }
+                tokio::select! {
+                    Some((i, r)) = running.next() => {
+                        self.runs.settle(id, i, r);
+                        if let Some(run) = self.runs.get(id) {
+                            post(progress_line(
+                                run.count(TaskState::Done),
+                                run.count(TaskState::Failed) + run.count(TaskState::Stopped),
+                                total,
+                                started.elapsed(),
+                            ));
+                        }
+                    }
+                    // A task was stopped or restarted.
+                    _ = wake.notified() => {}
+                }
             }
-            results[i] = Some(r);
-            post(progress_line(done, failed, total, started.elapsed()));
         }
-        guard.armed = false;
 
+        let Some(run) = self.runs.get(id) else {
+            return fail("the workflow's record is gone".into());
+        };
+        let done = run.count(TaskState::Done);
+        let failed = run.count(TaskState::Failed) + run.count(TaskState::Stopped);
         let mins = started.elapsed().as_secs() / 60;
         let mut out = format!(
-            "Workflow finished in {}: {}\n",
+            "Workflow {} in {}: {}\n",
+            if run.stopped {
+                "stopped by the user"
+            } else {
+                "finished"
+            },
             if mins > 0 {
                 format!("{mins} min")
             } else {
@@ -280,27 +353,83 @@ spawn_subagent for one or two tasks."
             },
             progress_line(done, failed, total, started.elapsed())
         );
-        for (i, (task, r)) in tasks.iter().zip(results).enumerate() {
-            out.push_str(&format!("\n### {}. {}\n", i + 1, cut(task, 120)));
-            match r {
-                Some(Ok(resp)) => {
-                    out.push_str(&format!("status: {}", resp.status));
-                    if let Some(b) = &resp.branch {
-                        out.push_str(&format!(" · branch {b}"));
-                    }
-                    out.push('\n');
-                    out.push_str(&cut(&resp.output, REPORT_CHARS));
-                    out.push('\n');
-                }
-                Some(Err(e)) => out.push_str(&format!("status: failed — {e}\n")),
-                None => out.push_str("status: not run\n"),
+        let mut shown = None;
+        for (i, t) in run.tasks.iter().enumerate() {
+            if stages.len() > 1 && shown != Some(t.stage) {
+                shown = Some(t.stage);
+                out.push_str(&format!("\n## {}\n", stages[t.stage].name));
             }
+            out.push_str(&format!("\n### {}. {}\n", i + 1, cut(&t.task, 120)));
+            let status = match t.state {
+                TaskState::Done => "completed",
+                TaskState::Failed => "failed",
+                TaskState::Stopped => "stopped by the user",
+                TaskState::Waiting | TaskState::Running => "not run",
+            };
+            out.push_str(&format!("status: {status}"));
+            if let Some(b) = &t.branch {
+                out.push_str(&format!(" · branch {b}"));
+            }
+            out.push('\n');
+            if !t.report.is_empty() && t.state != TaskState::Stopped {
+                out.push_str(&cut(&t.report, REPORT_CHARS));
+                out.push('\n');
+            }
+        }
+        if let Some(why) = skipped {
+            out.push_str(&format!("\n{why}\n"));
         }
         ToolResult {
             call_id: call.id.clone(),
-            success: done > 0 || total == 0,
+            success: done > 0,
             output: out,
-            error: (done == 0).then(|| "every task failed".to_string()),
+            error: (done == 0).then(|| {
+                if run.stopped {
+                    "the user stopped the workflow".to_string()
+                } else {
+                    "every task failed".to_string()
+                }
+            }),
+        }
+    }
+}
+
+impl RunWorkflowTool {
+    async fn run_one(
+        &self,
+        task: String,
+        stage: &Stage,
+        child_id: String,
+    ) -> Result<SpawnResponse, String> {
+        let (reply, rx) = oneshot::channel();
+        let req = SpawnRequest {
+            task,
+            agent: None,
+            focus_files: Vec::new(),
+            use_worktree: stage.use_worktree,
+            explore: stage.explore,
+            parent_mode: self
+                .parent_mode
+                .as_ref()
+                .and_then(|c| c.read().ok().map(|m| *m)),
+            background: false,
+            browser_task: false,
+            resume: None,
+            child_id: Some(child_id),
+            fork: false,
+            model: None,
+            parent_messages: None,
+            agents: self.registry.clone(),
+            approval: self.approval.clone(),
+            reply,
+        };
+        if self.spawn_tx.send(req).await.is_err() {
+            return Err("the sub-agent spawner is not available".into());
+        }
+        match tokio::time::timeout(TASK_TIMEOUT, rx).await {
+            Ok(Ok(r)) => Ok(r),
+            Ok(Err(_)) => Err("ended without a report".into()),
+            Err(_) => Err("took more than 2 hours".into()),
         }
     }
 }
@@ -381,11 +510,96 @@ mod tests {
             .await;
         assert!(r.success);
         assert!(r.output.contains("7/8 done · 1 failed"), "{}", r.output);
-        assert!(r.output.contains("did t6") && r.output.contains("status: error"));
+        assert!(r.output.contains("did t6") && r.output.contains("status: failed"));
         assert!(peak.load(std::sync::atomic::Ordering::SeqCst) <= 3);
         let posts = dcode_ai_common::swarm::load(&board);
         assert_eq!(posts.len(), 9, "start + one per task");
         assert!(posts.last().unwrap().text.starts_with("7/8 done"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn stages_inherit_and_are_checked() {
+        let s = stages_of(&serde_json::json!({
+            "explore": true,
+            "parallel": 20,
+            "stages": [
+                {"name": "find", "tasks": ["look"]},
+                {"items": ["a", "b"], "template": "fix {item} using {previous}", "explore": false}
+            ]
+        }))
+        .unwrap();
+        assert_eq!(
+            (s[0].explore, s[0].use_worktree, s[0].parallel),
+            (true, false, 8)
+        );
+        assert_eq!((s[1].explore, s[1].use_worktree), (false, true));
+        assert_eq!(s[1].name, "stage 2");
+        assert_eq!(s[1].tasks[1], "fix b using {previous}");
+        let bad = |v| stages_of(&v).unwrap_err();
+        assert!(
+            bad(serde_json::json!({"stages": [{"tasks": ["use {previous}"]}]})).contains("first")
+        );
+        assert!(bad(serde_json::json!({"stages": [{"name": "x"}]})).starts_with("x: "));
+    }
+
+    #[tokio::test]
+    async fn a_stage_gets_the_reports_before_it_and_can_be_stopped() {
+        let (tx, mut rx) = mpsc::channel::<SpawnRequest>(16);
+        let runs = WorkflowRuns::default();
+        let seen = runs.clone();
+        tokio::spawn(async move {
+            while let Some(req) = rx.recv().await {
+                // "slow" never answers: its reply is dropped when stopped.
+                if req.task == "slow" {
+                    let id = req.child_id.clone().unwrap();
+                    let rec = super::super::spawn_subagent::AgentRecord::new("slow");
+                    req.agents.lock().unwrap().insert(id, rec);
+                    let run = seen.list()[0].clone();
+                    let at = run.tasks.iter().position(|t| t.task == "slow").unwrap();
+                    seen.stop_task(run.id, at).unwrap();
+                    drop(req);
+                    continue;
+                }
+                let _ = req.reply.send(SpawnResponse {
+                    child_session_id: "c".into(),
+                    status: "completed".into(),
+                    output: format!("did [{}]", req.task),
+                    workspace: String::new(),
+                    branch: None,
+                    worktree_path: None,
+                });
+            }
+        });
+        let tool =
+            RunWorkflowTool::new(tx, Default::default(), None, None, None).with_runs(runs.clone());
+        let r = tool
+            .execute(&ToolCall {
+                id: "w".into(),
+                name: "run_workflow".into(),
+                input: serde_json::json!({"name": "two steps", "stages": [
+                    {"name": "find", "tasks": ["look", "slow"]},
+                    {"name": "fix", "tasks": ["use {previous}"]}
+                ]}),
+            })
+            .await;
+        assert!(r.success, "{:?}", r.error);
+        assert!(r.output.contains("## fix"), "{}", r.output);
+        assert!(
+            r.output.contains("did [use ### look\ndid [look]"),
+            "{}",
+            r.output
+        );
+        assert!(
+            r.output.contains("status: stopped by the user"),
+            "{}",
+            r.output
+        );
+        let run = &runs.list()[0];
+        assert_eq!(
+            (run.name.as_str(), run.count(TaskState::Done)),
+            ("two steps", 2)
+        );
+        assert!(run.finished.is_some());
     }
 }

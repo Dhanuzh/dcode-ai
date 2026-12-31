@@ -99,8 +99,8 @@ impl ToolExecutor for RuntimeBashTool {
             params["properties"]["unsandboxed"] = serde_json::json!({
                 "type": "boolean",
                 "description": "Run outside the sandbox. Only to retry a command the sandbox \
-            blocked (permission denied / read-only file system) that really needs the access; the user is \
-            always asked first."
+            blocked (permission denied / read-only file system) that really needs the access; the user \
+            may be asked first."
             });
         }
         ToolDefinition {
@@ -242,12 +242,15 @@ terminal and lets you answer prompts.",
                     );
                 }
                 // Blocked by the sandbox: say how to retry outside it.
-                if !success && sandboxed && self.pty.is_sandboxed() && looks_sandbox_denied(&output)
+                if !success
+                    && sandboxed
+                    && looks_sandbox_denied(&output)
+                    && self.pty.confines(command).await
                 {
                     output.push_str(
                         "\n\n[hint] The sandbox may have blocked this (it limits writes, \
 credential reads and network). If the command really needs that access, run it again with \
-`\"unsandboxed\": true` — the user is asked first. Otherwise work within the workspace.",
+`\"unsandboxed\": true` — the user may be asked first. Otherwise work within the workspace.",
                     );
                 }
                 // Steer models away from building files line-by-line with echo

@@ -1,5 +1,28 @@
 # Changelog
 
+## 1.3.23 — 2026-12-31
+
+### Added
+- **`/workflows`: watch big jobs live.** When the agent fans a job out to many sub-agents, this screen shows every task: waiting, running, done or failed, with its report. Stop or restart one task while the others go on. It also opens while the agent works.
+- **Workflows with stages:** find, then fix, then review. Each stage gets the reports of the one before.
+- **Keep a workflow:** `/workflows save <name>` puts it in `.dcode-ai/workflows/`, and `/workflows run <name> [changes]` runs it again.
+- **Sessions can message each other.** Two dcode-ai sessions on the same computer can warn and ask each other, for example when one changes an API the other uses. The receiving agent is told that it is another agent's word and not yours. After three such turns in a row they wait for you. Turn it off with `[session] peer_messages = false`.
+- **`/sidekick reviewer`:** a read-only helper that stays for the whole session, looks at what each turn changed, and speaks only when it found something. Also `/sidekick tests`, or in your own words: `/sidekick watch for SQL built from strings`.
+- **`/grill`:** a second agent attacks the plan before any code is written. The main agent checks each point in the code, asks what only you can decide, and shows the improved plan.
+
+### Changed
+- **Auto mode runs commands in a sandbox by itself** where the system can do it (Linux with Landlock, macOS): they can write in the project, temp folders and package caches, and nowhere else, and can't read credentials such as `~/.ssh`. Programs that need your sign-ins (`git`, `gh`, `docker`, cloud tools) run as before. `sandbox_mode = "off"` turns it off.
+- Commands such as `/bestof`, `/review` and `/plan` show what you typed instead of the long instructions they stand for.
+- Plan mode lets the agent start sub-agents that can only read.
+- `run_background` commands use the sandbox too. Before, `sandbox_mode` covered only normal commands.
+
+### Fixed
+- Starting dcode-ai on a very busy computer could end with "the background session didn't start" or "Connection refused". It now waits.
+- Plan mode and read-only sub-agents no longer refuse the repository map and the sub-agents' note board.
+
+### Security
+- Text that dcode-ai adds below your message (hook output, notes about tools) no longer counts as your words when auto mode checks an action.
+
 ## 1.3.22 — 2026-12-31
 
 ### Added

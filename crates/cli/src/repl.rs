@@ -696,6 +696,8 @@ pub struct Repl {
     runtime: SessionRuntime,
     /// Session whose title was already asked for (once per session).
     titled_session: Option<String>,
+    /// The slash command running now, as typed.
+    typed_command: String,
     prompt: DcodeAiPrompt,
     run_mode: bool,
     safe_mode: bool,
@@ -790,6 +792,7 @@ impl Repl {
             side_snapshots: Vec::new(),
             self_cmd_tx: None,
             titled_session: None,
+            typed_command: String::new(),
             pending_sudo: None,
             loop_task: None,
             turns_done: 0,
@@ -1311,6 +1314,7 @@ impl Repl {
     }
 
     async fn handle_command(&mut self, input: &str, out: ReplOutput<'_>) -> anyhow::Result<bool> {
+        self.typed_command = input.trim().to_string();
         let mut parts = input.split_whitespace();
         let command = parts.next().unwrap_or_default();
         if crate::slash_commands::SLASH_COMMANDS.contains(&command) {
@@ -1395,9 +1399,9 @@ impl Repl {
                 }
             }
             "/verify" | "/second-opinion" | "/security-review" | "/pr-comments" | "/goal"
-            | "/plan" | "/review" | "/fix" | "/test" | "/image" | "/run" | "/web" | "/commit"
-            | "/board" | "/schedule" | "/fleet" | "/bestof" | "/dive" | "/tour" | "/replay"
-            | "/record" | "/video" => {
+            | "/plan" | "/grill" | "/workflows" | "/sidekick" | "/review" | "/fix" | "/test"
+            | "/image" | "/run" | "/web" | "/commit" | "/board" | "/schedule" | "/fleet"
+            | "/bestof" | "/dive" | "/tour" | "/replay" | "/record" | "/video" => {
                 return self.cmd_work(input, command, rest, parts, out).await;
             }
             _ => {
@@ -1441,6 +1445,35 @@ impl Repl {
         });
     }
 
+    /// Start the sidekicks that have changes to look at.
+    fn tick_sidekicks(&mut self, tui_state: &Arc<Mutex<TuiSessionState>>) {
+        let Ok(mut g) = tui_state.lock() else { return };
+        if g.sidekicks.is_empty() {
+            return;
+        }
+        let running = |id: &str| {
+            self.runtime
+                .background_agents()
+                .lock()
+                .is_ok_and(|m| m.get(id).is_none_or(|r| r.status == "running"))
+        };
+        for s in g.sidekicks.iter_mut() {
+            // Stopped from the agents panel: that sends no report.
+            if s.busy && !s.agent.as_deref().is_some_and(running) {
+                s.stopped();
+            }
+            if s.busy || s.waiting.is_empty() {
+                continue;
+            }
+            let files = std::mem::take(&mut s.waiting);
+            let task = s.task(&files, self.runtime.workspace_root());
+            if let Some(id) = self.runtime.start_helper(s.agent.clone(), task) {
+                s.agent = Some(id);
+                s.busy = true;
+            }
+        }
+    }
+
     async fn run_preset(
         &mut self,
         prefix: &str,
@@ -1477,6 +1510,19 @@ impl Repl {
                 return Ok(());
             }
         };
+        // Show what was typed, not the instructions it stands for.
+        let dive = prefix.is_empty()
+            || prefix == dcode_ai_core::dive::DIVE_PROMPT
+            || prefix == dcode_ai_core::dive::GUIDE_PROMPT;
+        if !dive
+            && self.typed_command.starts_with('/')
+            && let ReplOutput::Tui(st) = &out
+            && let Ok(mut g) = st.lock()
+        {
+            g.push_block(DisplayBlock::User(self.typed_command.clone()));
+            g.suppress_next_user_block = true;
+            g.touch_transcript();
+        }
         match self.runtime.run_turn(&prompt).await {
             Ok(output) => {
                 if matches!(out, ReplOutput::Stdio) {
@@ -2108,6 +2154,7 @@ impl Repl {
         let steer_inbox = self.runtime.steer_handle();
         if let Ok(mut g) = tui_state.lock() {
             g.agents_registry = Some(self.runtime.background_agents());
+            g.workflow_runs = Some(self.runtime.workflow_runs());
             g.parent_session = self.runtime.snapshot().parent_session_id;
             g.steer_inbox = Some(steer_inbox.clone());
         }
@@ -2143,6 +2190,8 @@ impl Repl {
         }
         let mut pending_cmds: VecDeque<TuiCmd> = VecDeque::new();
         let mut idle_compacted = false;
+        // Turns other sessions started since the user last wrote.
+        let mut peer_turns = 0;
         let mut said_cold = false;
         if let Some(p) = self.startup_prompt.take() {
             pending_cmds.push_back(TuiCmd::Submit(p));
@@ -2181,13 +2230,9 @@ impl Repl {
                 && g.active_approval.is_none()
                 && g.active_question.is_none()
             {
-                let leftover = g.steering_pending();
+                g.keep_unread_peers();
+                let leftover = g.take_steering();
                 if !leftover.is_empty() {
-                    if let Some(inbox) = &g.steer_inbox
-                        && let Ok(mut inbox) = inbox.lock()
-                    {
-                        inbox.clear();
-                    }
                     pending_cmds.push_back(TuiCmd::Submit(leftover.join("\n\n")));
                 } else if let Some(line) = g.followup_queue.pop_front() {
                     pending_cmds.push_back(TuiCmd::Submit(line));
@@ -2242,6 +2287,21 @@ impl Repl {
                     pending_cmds.push_back(TuiCmd::Submit(notes.join("\n\n")));
                 }
             }
+            // Another session wrote: answer it, but not forever without the
+            // user (two agents could go on writing to each other).
+            if pending_cmds.is_empty()
+                && peer_turns < dcode_ai_runtime::peers::MAX_TURNS
+                && let Ok(mut g) = tui_state.lock()
+                && g.active_approval.is_none()
+                && g.active_question.is_none()
+                && !g.peer_messages.is_empty()
+            {
+                peer_turns += 1;
+                g.suppress_next_user_block = true;
+                let text = std::mem::take(&mut g.peer_messages).join("\n\n");
+                pending_cmds.push_back(TuiCmd::Submit(text));
+            }
+            self.tick_sidekicks(&tui_state);
             // An active `/goal` continues once everything else is done.
             if pending_cmds.is_empty() {
                 let idle = tui_state.lock().is_ok_and(|g| {
@@ -3100,6 +3160,7 @@ impl Repl {
                                     }
                                     g.parent_session = parent;
                                     g.agents_registry = Some(registry);
+                                    g.workflow_runs = Some(self.runtime.workflow_runs());
                                     g.transcript_follow_tail = true;
                                     g.touch_transcript();
                                     g.set_busy(false);
@@ -3417,6 +3478,20 @@ impl Repl {
                     if line.is_empty() {
                         continue;
                     }
+                    let from_peer = dcode_ai_common::peer_message::is_peer_message(&line);
+                    if let Ok(mut g) = tui_state.lock()
+                        && !g.suppress_next_user_block
+                        && !line.starts_with('/')
+                    {
+                        peer_turns = 0;
+                        dcode_ai_runtime::peers::user_wrote();
+                        // What waited for the user's next message.
+                        let mut notes = std::mem::take(&mut g.sidekick_notes);
+                        notes.append(&mut g.peer_messages);
+                        for n in notes {
+                            self.runtime.add_turn_note(n);
+                        }
+                    }
                     // `# note` saves a memory note (recalled in future sessions).
                     if let Some(note) = memory_shortcut(&line) {
                         let msg = match self
@@ -3491,23 +3566,31 @@ impl Repl {
                         }
                         continue;
                     }
-                    let expanded =
-                        match expand_at_file_mentions_default(&line, self.runtime.workspace_root())
-                        {
-                            Ok(s) => s,
-                            Err(e) => {
-                                if let Ok(mut g) = tui_state.lock() {
-                                    g.push_error(format!("file mentions: {e}"));
-                                }
-                                continue;
+                    // Another session's text names no files of this one.
+                    let expanded = if from_peer {
+                        Ok(line.clone())
+                    } else {
+                        expand_at_file_mentions_default(&line, self.runtime.workspace_root())
+                    };
+                    let expanded = match expanded {
+                        Ok(s) => s,
+                        Err(e) => {
+                            if let Ok(mut g) = tui_state.lock() {
+                                g.push_error(format!("file mentions: {e}"));
                             }
-                        };
+                            continue;
+                        }
+                    };
                     // /dive on: the prompt looks at the screen and acts.
                     if dcode_ai_core::dive::mode() != dcode_ai_core::dive::Mode::Off {
                         self.runtime.activate_tool("browser");
                         self.runtime.activate_tool("desktop");
                     }
-                    let expanded = dcode_ai_core::dive::wrap(&expanded);
+                    let expanded = if from_peer {
+                        expanded
+                    } else {
+                        dcode_ai_core::dive::wrap(&expanded)
+                    };
                     // Prepend any pending context blocks (from /web or /run).
                     let expanded = if let Ok(mut g) = tui_state.lock()
                         && !g.pending_context.is_empty()
@@ -3531,40 +3614,45 @@ impl Repl {
                         Vec::new()
                     };
                     // `think hard` / `ultrathink`: raise effort for this turn.
-                    let effort_restore = match thinking_keyword_effort(&expanded) {
-                        Some(level) => {
-                            let current = self
-                                .runtime
-                                .config()
-                                .provider
-                                .anthropic
-                                .effort
-                                .clone()
-                                .unwrap_or_else(|| "high".into());
-                            if effort_rank(level) > effort_rank(&current) {
-                                let saved = self.runtime.config().clone();
-                                let mut cfg = saved.clone();
-                                cfg.provider.anthropic.effort = Some(level.into());
-                                cfg.provider.copilot.reasoning_effort = Some(level.into());
-                                cfg.model.enable_thinking = true;
-                                if self.runtime.apply_dcode_ai_config(cfg).is_ok() {
-                                    if let Ok(mut g) = tui_state.lock() {
-                                        g.show_toast(
-                                            format!("Thinking effort {level} for this turn"),
-                                            crate::tui::state::ToastKind::Info,
-                                        );
+                    let effort_restore =
+                        match thinking_keyword_effort(&expanded).filter(|_| !from_peer) {
+                            Some(level) => {
+                                let current = self
+                                    .runtime
+                                    .config()
+                                    .provider
+                                    .anthropic
+                                    .effort
+                                    .clone()
+                                    .unwrap_or_else(|| "high".into());
+                                if effort_rank(level) > effort_rank(&current) {
+                                    let saved = self.runtime.config().clone();
+                                    let mut cfg = saved.clone();
+                                    cfg.provider.anthropic.effort = Some(level.into());
+                                    cfg.provider.copilot.reasoning_effort = Some(level.into());
+                                    cfg.model.enable_thinking = true;
+                                    if self.runtime.apply_dcode_ai_config(cfg).is_ok() {
+                                        if let Ok(mut g) = tui_state.lock() {
+                                            g.show_toast(
+                                                format!("Thinking effort {level} for this turn"),
+                                                crate::tui::state::ToastKind::Info,
+                                            );
+                                        }
+                                        Some(saved)
+                                    } else {
+                                        None
                                     }
-                                    Some(saved)
                                 } else {
                                     None
                                 }
-                            } else {
-                                None
                             }
-                        }
-                        None => None,
-                    };
+                            None => None,
+                        };
                     let before = git_change_snapshot(self.runtime.workspace_root());
+                    let since = tui_state
+                        .lock()
+                        .is_ok_and(|g| !g.sidekicks.is_empty())
+                        .then(|| dcode_ai_cli::sidekick::Since::now(self.runtime.workspace_root()));
                     let turn_started = std::time::Instant::now();
                     let tokens_at_start = self.runtime.tokens_processed();
                     let blocks_at_start =
@@ -3664,6 +3752,14 @@ impl Repl {
                         {
                             g.push_block(DisplayBlock::TurnSummary { text, end });
                             g.touch_transcript();
+                        }
+                    }
+                    if turn_ok && let Some(since) = since {
+                        let files = since.changed(self.runtime.workspace_root());
+                        if let Ok(mut g) = tui_state.lock() {
+                            for s in g.sidekicks.iter_mut() {
+                                s.look_at(&files);
+                            }
                         }
                     }
                     self.turns_done += 1;
@@ -3933,6 +4029,7 @@ fn attach_runtime_to_tui(
             question,
             tui_state.clone(),
             runtime.event_tx(),
+            runtime.config().session.peer_messages,
         ),
         None => tokio::spawn(async {}),
     }
