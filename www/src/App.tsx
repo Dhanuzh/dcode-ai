@@ -4,10 +4,10 @@ import { Terminal } from './components/Terminal'
 import { DESKTOP_DOWNLOADS, DESKTOP_FEATURES, DESKTOP_REPO, FEATURES, INSTALL, PROVIDERS, REPO } from './data'
 
 const NAV = [
-  { href: '#desktop', label: 'Desktop' },
   { href: '#features', label: 'Features' },
   { href: '#providers', label: 'Providers' },
   { href: '#install', label: 'Install' },
+  { href: '#desktop', label: 'Desktop' },
 ]
 
 function Nav() {
@@ -48,23 +48,18 @@ function Hero() {
         <div className="mx-auto max-w-3xl text-center">
           <span className="inline-flex items-center gap-2 rounded-full border border-line bg-surface/80 px-3.5 py-1.5 font-mono text-xs text-muted">
             <span className="h-1.5 w-1.5 rounded-full bg-green" />
-            Written in Rust · single static binary
+            Open source · MIT · one Rust binary
           </span>
 
           <h1 className="mt-7 text-balance text-4xl font-semibold leading-[1.1] tracking-tight sm:text-6xl">
-            <span className="text-gradient">The coding agent</span>
+            <span className="text-gradient">Three agents race on your task.</span>
             <br />
-            that lives in your terminal
+            You keep the best diff.
           </h1>
 
           <p className="mx-auto mt-6 max-w-xl text-pretty text-lg leading-relaxed text-muted">
-            No Electron. No browser shell. No JavaScript wrapper. Just a fast, local-first
-            agent with streaming reasoning, visible tool calls and resumable sessions —
-            right where your code already is. Prefer a window instead? There's also{' '}
-            <a href="#desktop" className="text-accent underline underline-offset-2 hover:text-fg">
-              DCode Desktop
-            </a>
-            .
+            A coding agent for your terminal. Sign in with Claude, GitHub Copilot, ChatGPT or
+            OpenRouter, or run a free local model. No API keys, no Electron, no Node.
           </p>
 
           <div className="mx-auto mt-9 max-w-xl">
@@ -111,10 +106,10 @@ function Features() {
       <div className="max-w-2xl">
         <p className="font-mono text-sm text-accent">Features</p>
         <h2 className="mt-3 text-3xl font-semibold tracking-tight sm:text-4xl">
-          Everything you expect from an agent — in a terminal
+          What you get
         </h2>
         <p className="mt-4 text-pretty leading-relaxed text-muted">
-          Built for developers who want their tools fast, local and scriptable.
+          In your terminal, on your own account, open source.
         </p>
       </div>
 
@@ -144,15 +139,15 @@ function Providers() {
           <div>
             <p className="font-mono text-sm text-accent">Providers</p>
             <h2 className="mt-3 text-3xl font-semibold tracking-tight sm:text-4xl">
-              Bring your own model
+              Use the plan you already have
             </h2>
             <p className="mt-4 text-pretty leading-relaxed text-muted">
-              Switch provider or model inline, mid-session, without losing context.
-              Log in with OAuth or drop in an API key — dcode-ai stores credentials
-              locally and never proxies your traffic through a third party.
+              Sign in through the browser. Your sign-in stays on your computer, and requests
+              go straight to the provider you chose. Switch provider or model in the middle of
+              a session with /provider and /model.
             </p>
             <div className="mt-7 max-w-md">
-              <CopyCommand command="/model claude-sonnet-4-6" prompt="›" />
+              <CopyCommand command="/bestof 3 fix the flaky test" prompt="›" />
             </div>
           </div>
 
@@ -194,7 +189,7 @@ function Install() {
           One command. No runtime.
         </h2>
         <p className="mt-4 text-pretty leading-relaxed text-muted">
-          Ships as a single static binary. Nothing to configure before your first prompt.
+          One file. The first start asks which account to use.
         </p>
       </div>
 
@@ -290,7 +285,7 @@ function Footer() {
   return (
     <footer className="border-t border-line">
       <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-4 px-6 py-10 text-sm text-muted sm:flex-row">
-        <span className="font-mono">▚ dcode-ai</span>
+        <span className="font-mono">dcode-ai</span>
         <div className="flex items-center gap-6">
           <a
             href={DESKTOP_DOWNLOADS.releases}
@@ -331,10 +326,10 @@ export default function App() {
       <Nav />
       <main>
         <Hero />
-        <Desktop />
         <Features />
         <Providers />
         <Install />
+        <Desktop />
       </main>
       <Footer />
     </>

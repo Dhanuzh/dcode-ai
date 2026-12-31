@@ -26,49 +26,49 @@ export type Feature = {
 
 export const FEATURES: Feature[] = [
   {
-    glyph: '◍',
-    title: 'Streaming reasoning',
-    body: 'Watch the model think in real time, not just the final answer. Reasoning tokens stream separately and collapse when the turn ends.',
+    glyph: '⑃',
+    title: 'Three agents race',
+    body: '/bestof 3 <task> has three agents do the same task in separate git worktrees, on different models if you like. See the diffs and test results side by side and keep the best one.',
   },
   {
-    glyph: '⚡',
-    title: 'Visible tool execution',
-    body: 'Every tool call renders with its arguments, live status and duration — plus a per-turn summary of exactly which files changed.',
-  },
-  {
-    glyph: '▤',
-    title: 'Session persistence',
-    body: 'Every conversation is saved to disk. Resume, replay, or attach to any past session across restarts.',
-  },
-  {
-    glyph: '⑂',
-    title: 'Sub-agents & worktrees',
-    body: 'Spawn child agents with parent/child lineage, each isolated in its own git worktree so parallel work never collides.',
+    glyph: '◆',
+    title: 'The plan you already pay for',
+    body: 'Sign in with Claude, GitHub Copilot, ChatGPT or OpenRouter in the browser, or run a free local model in Ollama or LM Studio. No API keys to paste.',
   },
   {
     glyph: '⌘',
-    title: 'Full-featured TUI',
-    body: 'Command palette, themes, mouse support, image paste, @file mentions with workspace completion, and searchable history.',
-  },
-  {
-    glyph: '⇄',
-    title: 'Multi-provider',
-    body: 'Anthropic, OpenAI, Gemini, OpenRouter, MiniMax and OpenAI-compatible endpoints. Switch provider or model inline, mid-session.',
+    title: 'Your Claude Code setup works',
+    body: 'Plugins, marketplaces, .mcp.json, skills, commands, agents and hooks work unchanged.',
   },
   {
     glyph: '⛨',
-    title: 'Permission modes',
-    body: 'Default, Plan, AcceptEdits, DontAsk or Bypass. Decide exactly how much autonomy the agent gets, per session.',
+    title: 'Asks when it matters',
+    body: 'Auto mode runs ordinary steps on its own and compares risky ones with what you asked for. Pushing, publishing and sudo always ask, and the prompt shows what will change.',
+  },
+  {
+    glyph: '◍',
+    title: 'It can use your screen',
+    body: '/dive looks at your browser or desktop and clicks through it while you watch, type or talk.',
+  },
+  {
+    glyph: '⚡',
+    title: 'Fast and small at start',
+    body: 'One Rust binary: about 5 ms to start and 13 MB of memory at start. No Electron, no Node.',
+  },
+  {
+    glyph: '▤',
+    title: 'Nothing gets lost',
+    body: 'Every session is saved. Resume it, rewind files and conversation to an earlier message, or replay it as a GIF.',
+  },
+  {
+    glyph: '⇄',
+    title: 'Work together',
+    body: '/invite prints one line to send. A teammate joins your live session from any network.',
   },
   {
     glyph: '⌁',
-    title: 'Headless automation',
-    body: 'One-shot prompts, NDJSON streaming and JSON output make it pipe- and CI-friendly. Control detached sessions over IPC.',
-  },
-  {
-    glyph: '◇',
-    title: 'Skills & profiles',
-    body: 'Auto-loads skills from AGENTS.md and skill directories. Role profiles like @build, @plan, @review shape agent behaviour.',
+    title: 'Scripts and CI',
+    body: 'One-shot prompts, NDJSON and JSON output, scheduled runs, detached sessions, and Zed through ACP.',
   },
 ]
 
@@ -102,27 +102,27 @@ export const DESKTOP_FEATURES: DesktopFeature[] = [
 ]
 
 export const PROVIDERS = [
-  'Anthropic',
-  'OpenAI',
-  'Google Gemini',
-  'OpenRouter',
-  'MiniMax',
+  'Claude',
   'GitHub Copilot',
-  'Vertex AI',
-  'OpenAI-compatible',
+  'ChatGPT plan',
+  'OpenRouter',
+  'Ollama (local)',
+  'LM Studio (local)',
 ]
 
-/** Frames for the hero terminal — mirrors a real dcode-ai session. */
+/** Frames for the hero terminal: an example of a `/bestof` run. */
 export type Frame = { kind: 'user' | 'think' | 'tool' | 'out' | 'text' | 'rule'; text: string }
 
 export const DEMO: Frame[] = [
-  { kind: 'user', text: 'add a retry with backoff to the fetch client' },
-  { kind: 'think', text: 'thinking  Locating the client and its error paths…' },
-  { kind: 'tool', text: 'search_code  pattern: "async fn fetch"' },
-  { kind: 'out', text: 'src/net/client.rs:42' },
-  { kind: 'tool', text: 'edit_file  src/net/client.rs' },
-  { kind: 'out', text: '+34  -6' },
-  { kind: 'text', text: 'Added exponential backoff (250ms → 8s, 5 attempts) with' },
-  { kind: 'text', text: 'jitter. Transient failures now retry; 4xx still fail fast.' },
-  { kind: 'rule', text: '2 tool calls · 1.4s' },
+  { kind: 'user', text: '/bestof 3 add a retry with backoff to the fetch client' },
+  { kind: 'tool', text: 'Attempt 1  retry loop in the client' },
+  { kind: 'out', text: '1 file  +34 -6   tests passed' },
+  { kind: 'tool', text: 'Attempt 2  small wrapper type' },
+  { kind: 'out', text: '3 files  +88 -12   tests passed' },
+  { kind: 'tool', text: 'Attempt 3  middleware' },
+  { kind: 'out', text: '4 files  +120 -9   1 test failed' },
+  { kind: 'text', text: 'Attempt 1 is the smallest change and 4xx still fail fast.' },
+  { kind: 'user', text: 'keep 1' },
+  { kind: 'text', text: 'Merged attempt 1 into main.' },
+  { kind: 'rule', text: '3 agents · 1 merged' },
 ]

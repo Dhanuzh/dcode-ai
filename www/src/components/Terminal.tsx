@@ -92,7 +92,7 @@ export function Terminal() {
         <span className="text-violet">@build</span>
         <span className="text-line">·</span>
         <span>ctx 12%</span>
-        <span className="ml-auto text-accent">claude-sonnet-4-6</span>
+        <span className="ml-auto text-accent">claude-opus-5-5</span>
       </div>
     </div>
   )
