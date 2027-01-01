@@ -694,7 +694,6 @@ impl TuiSessionState {
             Modal::Approval => self.active_approval.is_some(),
             Modal::AnthropicOauth => self.anthropic_oauth_modal_open,
             Modal::CommandPalette => self.command_palette_open,
-            Modal::VideoTimeline => self.video_timeline.is_some(),
             Modal::Info => self.info_modal_open,
             Modal::ModelPicker => self.model_picker_open,
             Modal::Connect => self.connect_modal_open,

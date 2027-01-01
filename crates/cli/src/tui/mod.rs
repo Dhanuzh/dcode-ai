@@ -73,7 +73,6 @@ pub mod transcript;
 pub mod transcript_overlay;
 pub mod tui_viewport;
 pub mod turn_recap;
-pub mod video_timeline;
 pub mod widgets;
 pub mod workflows_overlay;
 

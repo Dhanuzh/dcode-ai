@@ -18,6 +18,40 @@ use super::{Provider, ProviderCapabilities, ProviderError, StreamChunk, retry};
 /// bearer token instead of an API key.
 const OAUTH_BETA: &str = "oauth-2025-04-20";
 
+/// Beta header for `thinking.block_binding`.
+const BINDING_BETA: &str = "thinking-binding-controls-2026-08-01";
+
+/// From Opus 5.6 on, a request whose earlier history changed (compaction,
+/// a trimmed tool result, a new tool) is refused when it carries thinking
+/// from before the change. Ask for that thinking to be dropped instead.
+/// Only Anthropic's own endpoint is known to take the field: a gateway may
+/// not. These models think by default, so naming `adaptive` changes nothing.
+fn allow_changed_history(body: &mut serde_json::Value, base_url: &str) -> bool {
+    const CHECKED: &[&str] = &[
+        "opus-5-5",
+        "opus-5-6",
+        "sonnet-5-5",
+        "sonnet-5-6",
+        "haiku-5-5",
+        "fable-5-1",
+        "fable-5-2",
+        "mythos-5-1",
+        "mythos-5-2",
+    ];
+    let model = body["model"].as_str().unwrap_or_default();
+    if !base_url.starts_with("https://api.anthropic.com")
+        || !CHECKED.iter().any(|m| model.contains(m))
+    {
+        return false;
+    }
+    if body.get("thinking").is_none() {
+        body["thinking"] = serde_json::json!({ "type": "adaptive" });
+    }
+    body["thinking"]["block_binding"] =
+        serde_json::json!({ "prefix_mismatch_behavior": "drop_block" });
+    true
+}
+
 /// How long a token printed by `ant` is reused before asking again.
 /// `ant auth print-credentials` refreshes the token itself when needed, so a
 /// short reuse window keeps long sessions alive without a subprocess per call.
@@ -181,17 +215,30 @@ impl AnthropicProvider {
         &self,
         request: reqwest::RequestBuilder,
         force_refresh: bool,
+        binding: bool,
     ) -> Result<reqwest::RequestBuilder, ProviderError> {
+        let oauth_beta = if binding {
+            format!("{OAUTH_BETA},{BINDING_BETA}")
+        } else {
+            OAUTH_BETA.to_string()
+        };
         Ok(match &self.credential {
-            AnthropicCredential::ApiKey(key) => request.header("x-api-key", key),
+            AnthropicCredential::ApiKey(key) => {
+                let request = request.header("x-api-key", key);
+                if binding {
+                    request.header("anthropic-beta", BINDING_BETA)
+                } else {
+                    request
+                }
+            }
             AnthropicCredential::Bearer(token) => request
                 .bearer_auth(token)
-                .header("anthropic-beta", OAUTH_BETA),
+                .header("anthropic-beta", oauth_beta),
             AnthropicCredential::AntOAuth(source) => {
                 let token = source.token(force_refresh).await?;
                 request
                     .bearer_auth(token)
-                    .header("anthropic-beta", OAUTH_BETA)
+                    .header("anthropic-beta", oauth_beta)
             }
         })
     }
@@ -234,7 +281,7 @@ impl Provider for AnthropicProvider {
         } else {
             self.max_tokens
         };
-        let body = anthropic_request_body_with(
+        let mut body = anthropic_request_body_with(
             messages,
             tools,
             &model,
@@ -243,6 +290,7 @@ impl Provider for AnthropicProvider {
             workspace_root,
             &options,
         )?;
+        let binding = allow_changed_history(&mut body, &self.config.base_url);
 
         // Retry the initial request on transient rate limits (honoring the
         // server's retry-after) before streaming begins. An OAuth 401 forces
@@ -254,7 +302,7 @@ impl Provider for AnthropicProvider {
             async move {
                 retry::with_retry(retry::DEFAULT_MAX_ATTEMPTS, || async {
                     let request = self
-                        .authorize(self.client.post(&endpoint), force_refresh)
+                        .authorize(self.client.post(&endpoint), force_refresh, binding)
                         .await?;
                     let resp = request
                         .json(body)
@@ -313,6 +361,7 @@ impl Provider for AnthropicProvider {
             workspace_root,
             &options,
         )?;
+        let binding = allow_changed_history(&mut body, &self.config.base_url);
         let body = keep_warm_body(&mut body);
         let endpoint = self.endpoint();
         let send = |force_refresh: bool| {
@@ -320,7 +369,7 @@ impl Provider for AnthropicProvider {
             let body = body.clone();
             async move {
                 let resp = self
-                    .authorize(self.client.post(&endpoint), force_refresh)
+                    .authorize(self.client.post(&endpoint), force_refresh, binding)
                     .await?
                     .json(&body)
                     .send()
@@ -379,6 +428,36 @@ fn keep_warm_body(body: &mut serde_json::Value) -> serde_json::Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_history_drops_old_thinking_instead_of_failing() {
+        let api = "https://api.anthropic.com";
+        let mut body = serde_json::json!({"model": "claude-opus-5-6"});
+        assert!(allow_changed_history(&mut body, api));
+        assert_eq!(
+            body["thinking"],
+            serde_json::json!({
+                "type": "adaptive",
+                "block_binding": {"prefix_mismatch_behavior": "drop_block"}
+            })
+        );
+        // A summary that was asked for stays.
+        let mut body = serde_json::json!({
+            "model": "claude-sonnet-5-6",
+            "thinking": {"type": "adaptive", "display": "summarized"}
+        });
+        assert!(allow_changed_history(&mut body, api));
+        assert_eq!(body["thinking"]["display"], "summarized");
+        // Older models and other endpoints get the request as it was.
+        for (model, url) in [
+            ("claude-opus-4-8", api),
+            ("claude-opus-5-6", "https://gateway.example.com"),
+        ] {
+            let mut body = serde_json::json!({ "model": model });
+            assert!(!allow_changed_history(&mut body, url));
+            assert!(body.get("thinking").is_none());
+        }
+    }
 
     #[test]
     fn a_keep_warm_is_the_same_request_without_a_reply() {

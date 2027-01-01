@@ -86,7 +86,6 @@ fn open(g: &mut TuiSessionState, m: Modal) -> Result<(), &'static str> {
         Modal::Setup => return Err("reads the providers config"),
         Modal::McpPanel => return Err("reads .mcp.json from disk"),
         Modal::PluginBrowser => return Err("reads the plugin marketplace"),
-        Modal::VideoTimeline => return Err("needs a recorded video"),
         Modal::Approval => {
             g.active_approval = Some(ApprovalRequest {
                 call_id: "c1".into(),
@@ -230,7 +229,6 @@ fn drawn_elsewhere(m: Modal) -> bool {
             | Modal::Setup
             | Modal::McpPanel
             | Modal::PluginBrowser
-            | Modal::VideoTimeline
             | Modal::CommandPalette
             | Modal::Info
             | Modal::ModelPicker

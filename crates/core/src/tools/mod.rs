@@ -167,16 +167,11 @@ impl ToolRegistry {
 
     /// Built-in tools used rarely enough to load only on demand: their
     /// schemas would otherwise be sent with every request.
-    pub const RARELY_USED: [&'static str; 15] = [
+    pub const RARELY_USED: [&'static str; 10] = [
         "browser",
         "desktop",
         "wait_for_port",
-        "record_start",
-        "record_stop",
-        "record_note",
-        "record_pause",
-        "record_resume",
-        "video_render",
+        "render_video",
         "notebook_edit",
         "inspect_binary",
         "copy_path",
@@ -279,14 +274,7 @@ impl ToolRegistry {
         registry.register(Box::new(crate::desktop::DesktopTool::new(
             workspace_root.clone(),
         )));
-        registry.register(Box::new(video::RecordStartTool {
-            workspace_root: workspace_root.clone(),
-        }));
-        registry.register(Box::new(video::RecordStopTool));
-        registry.register(Box::new(video::RecordNoteTool));
-        registry.register(Box::new(video::RecordPauseTool { resume: false }));
-        registry.register(Box::new(video::RecordPauseTool { resume: true }));
-        registry.register(Box::new(video::VideoRenderTool {
+        registry.register(Box::new(video::RenderVideoTool {
             workspace_root: workspace_root.clone(),
         }));
         registry.register(Box::new(rename_path::RenamePathTool::new(

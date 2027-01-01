@@ -35,7 +35,7 @@ pub type JobRun = std::pin::Pin<
     Box<dyn std::future::Future<Output = (BackgroundJobStatus, Option<i32>, String)> + Send>,
 >;
 
-/// A snapshot of one job, for listings (`/bashes`).
+/// A snapshot of one job, for listings (`/tasks`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct JobInfo {
     pub id: u32,
@@ -221,7 +221,7 @@ impl BackgroundExecTool {
         self
     }
 
-    /// The shared job list, for `/bashes`.
+    /// The shared job list, for `/tasks`.
     pub fn handle(&self) -> BackgroundJobs {
         self.jobs.clone()
     }
@@ -429,7 +429,7 @@ For commands you need the result of right now, use the normal blocking shell too
                 Self::ok(
                     call,
                     format!(
-                        "Running in the background (job {id} · /bashes to manage): {cmd}\n\
+                        "Running in the background (job {id} · /tasks to manage): {cmd}\n\
 You will get a <task-notification> when it finishes."
                     ),
                 )

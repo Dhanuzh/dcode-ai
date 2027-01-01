@@ -17,121 +17,7 @@ type Options = &'static [(&'static str, bool, &'static str)];
 /// The options of commands that take them, for the dropdown after
 /// `/command `: (command, [(option, needs more text after it, what it does)]).
 pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
-    (
-        "/video",
-        &[
-            ("list", false, "your recordings"),
-            (
-                "open",
-                false,
-                "play the newest (or `open <id> contact|preview|short`)",
-            ),
-            (
-                "preview",
-                false,
-                "a quick low-resolution draft to check timing",
-            ),
-            ("render", false, "render again from the edit list"),
-            (
-                "render all",
-                false,
-                "re-render every recording (after a style change)",
-            ),
-            (
-                "edit",
-                true,
-                "change it in plain words — \"under 30 s, no music\"",
-            ),
-            ("short", false, "add a 9:16 version (Shorts, Reels, Status)"),
-            (
-                "script",
-                false,
-                "the narration lines and which have your voice",
-            ),
-            ("voice", false, "record your own narration, line by line"),
-            (
-                "hear",
-                false,
-                "check your takes against the script (Whisper)",
-            ),
-            ("note", true, "a review note: <line> <what to change>"),
-            ("notes", false, "the open review notes"),
-            ("fix", false, "the agent fixes what /video check found"),
-            ("apply", false, "the agent applies the review notes"),
-            ("translate", true, "another language: <language>"),
-            ("status", false, "takes, renders, approval"),
-            ("approve", false, "sign off on what's rendered"),
-            ("publish", false, "upload folders per platform"),
-            ("setup", false, "download ffmpeg (MP4 and music)"),
-            (
-                "setup voice",
-                false,
-                "download Piper, a natural draft voice (or `setup voice <name>`)",
-            ),
-            (
-                "voices",
-                false,
-                "Piper voices: installed, to download, in use",
-            ),
-            ("voices try", true, "hear a voice: <name> [text]"),
-            ("voices use", true, "draft voice from now on: <name> [id]"),
-            ("steps", false, "the recording's steps, numbered"),
-            (
-                "check",
-                false,
-                "edit report: length, long narration, cut-away lines, merged zooms",
-            ),
-            (
-                "timeline",
-                false,
-                "the edit as a time bar: kept parts, zooms, lines",
-            ),
-            (
-                "timeline edit",
-                false,
-                "move lines and zooms with the arrow keys",
-            ),
-            ("nudge", true, "<line|zoom-N> <±seconds>: move one"),
-            (
-                "autoedit",
-                false,
-                "cut and zoom by where the screen changes (screen recordings)",
-            ),
-            (
-                "doc",
-                false,
-                "a step-by-step how-to guide (Markdown + HTML)",
-            ),
-            (
-                "brand",
-                false,
-                "the brand kit: logo, colours, font, intro/outro (`brand init`)",
-            ),
-            ("redo", true, "re-record one step: <step>"),
-            ("frames", false, "the stills, drawn in the terminal"),
-            (
-                "show",
-                false,
-                "the contact sheet (or `show <id> <frame>`) in the terminal",
-            ),
-        ],
-    ),
-    (
-        "/record",
-        &[
-            (
-                "--stills",
-                true,
-                "one sharp still per step (dashboards, reports)",
-            ),
-            (
-                "--screen",
-                true,
-                "the whole screen: desktop apps, the terminal",
-            ),
-            ("--webcam", true, "your camera in a corner bubble too"),
-        ],
-    ),
+    ("/video", &[("setup", false, "download ffmpeg")]),
     (
         "/dive",
         &[
@@ -187,6 +73,11 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
                 false,
                 "the voice replies are read in (Piper or Windows)",
             ),
+            (
+                "voice add",
+                false,
+                "natural voices to download (or `add <name>`)",
+            ),
             ("persona", false, "how replies sound: calm, brief, cheerful"),
             (
                 "call",
@@ -206,14 +97,6 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
         ],
     ),
     ("/standup", &[("voice", false, "talk through your day")]),
-    (
-        "/slack",
-        &[("on", false, "start answering"), ("off", false, "stop")],
-    ),
-    (
-        "/teams",
-        &[("on", false, "start answering"), ("off", false, "stop")],
-    ),
     (
         "/sounds",
         &[("on", false, "turn on"), ("off", false, "turn off")],
@@ -402,11 +285,12 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
         ],
     ),
     (
-        "/cost",
+        "/usage",
         &[
             ("today", false, "today's spend"),
             ("week", false, "this week"),
             ("month", false, "this month"),
+            ("stats", false, "session details, the last 14 days"),
         ],
     ),
     ("/replay", &[("--gif", false, "as a GIF too")]),
@@ -436,7 +320,6 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
             ("month", false, "this month"),
         ],
     ),
-    ("/bashes", &[("kill", true, "stop one: <id>")]),
     (
         "/tasks",
         &[("stop", true, "stop one: sh<N> · job<N> · #<N> · goal")],
@@ -491,7 +374,14 @@ pub(crate) const SUBCOMMANDS: &[(&str, Options)] = &[
     ),
     ("/export", &[("copy", false, "to the clipboard")]),
     ("/share", &[("copy", false, "to the clipboard")]),
-    ("/side", &[("end", false, "back to the main conversation")]),
+    (
+        "/btw",
+        &[
+            ("chat", false, "a side conversation, forgotten afterwards"),
+            ("end", false, "back to the main conversation"),
+            ("--task", true, "a background agent does <task>"),
+        ],
+    ),
     ("/stop", &[("all", false, "every background job")]),
     (
         "/provider",
@@ -583,7 +473,7 @@ pub(crate) fn slash_panel_height(filtered_len: usize, extra: usize) -> u16 {
 #[derive(Clone)]
 pub enum SlashEntry {
     Command(&'static str),
-    /// One option of a command (`/video render`).
+    /// One option of a command (`/memory tidy`).
     Option {
         command: &'static str,
         option: &'static str,
@@ -912,11 +802,9 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
                 "/delete",
                 "/export",
                 "/replay",
-                "/record",
                 "/video",
                 "/share",
                 "/handoff",
-                "/side",
                 "/btw",
                 "/retry",
                 "/stop",
@@ -933,9 +821,7 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
             &[
                 "/context",
                 "/compact",
-                "/cost",
                 "/usage",
-                "/stats",
                 "/insights",
                 "/memory",
                 "/effort",
@@ -976,7 +862,6 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
                 "/sidekick",
                 "/dive",
                 "/loop",
-                "/subtask",
                 "/autofix-pr",
                 "/advisor",
                 "/auto-mode-setup",
@@ -985,17 +870,12 @@ pub(crate) fn command_group(cmd: &str) -> (u8, &'static str) {
                 "/focus",
                 "/brief",
                 "/color",
-                "/motion",
                 "/tour",
-                "/bashes",
                 "/tasks",
-                "/ps",
                 "/diff",
                 "/diagram",
                 "/talk",
                 "/standup",
-                "/slack",
-                "/teams",
                 "/review",
                 "/verify",
                 "/second-opinion",
@@ -1164,7 +1044,7 @@ mod tests {
     #[test]
     fn grouped_recent_first_and_found_by_description() {
         let all = cmds(&[
-            "/theme", "/compact", "/board", "/context", "/resume", "/cost",
+            "/compact", "/board", "/context", "/resume", "/config", "/theme",
         ]);
         // Grouped: Session, then Context & cost, then Board, then Settings.
         let by_group = names(filter_slash_entries(&all, "/"));
@@ -1173,14 +1053,14 @@ mod tests {
         // Prefix first.
         assert_eq!(
             names(filter_slash_entries(&all, "/co")),
-            ["/compact", "/context", "/cost"]
+            ["/compact", "/context", "/config"]
         );
         // A word from a description finds the command (`/board` mentions Jira).
         assert!(names(filter_slash_entries(&all, "/jira")).contains(&"/board".to_string()));
         // Just used: on top.
-        record_recent_command("/cost");
-        assert_eq!(names(filter_slash_entries(&all, "/co"))[0], "/cost");
-        assert_eq!(names(filter_slash_entries(&all, "/"))[0], "/cost");
+        record_recent_command("/config");
+        assert_eq!(names(filter_slash_entries(&all, "/co"))[0], "/config");
+        assert_eq!(names(filter_slash_entries(&all, "/"))[0], "/config");
         // Not a slash panel: nothing.
         assert!(filter_slash_entries(&all, "/co x").is_empty());
     }
@@ -1264,44 +1144,44 @@ mod tests {
         let names = |v: Vec<&SlashEntry>| v.iter().map(|e| e.command_str()).collect::<Vec<_>>();
         // Options never crowd the root list.
         assert!(
-            !names(filter_slash_entries(&all, "/vid"))
+            !names(filter_slash_entries(&all, "/mem"))
                 .iter()
                 .any(|n| n.contains(' '))
         );
-        // `/video ` lists every option, in order.
-        let opts = names(filter_slash_entries(&all, "/video "));
+        // `/memory ` lists every option, in order.
+        let opts = names(filter_slash_entries(&all, "/memory "));
         assert_eq!(
             opts.first().map(String::as_str),
-            Some("/video"),
+            Some("/memory"),
             "on its own first"
         );
-        assert_eq!(opts.get(1).map(String::as_str), Some("/video list"));
+        assert_eq!(opts.get(1).map(String::as_str), Some("/memory forget"));
         // Options listed as commands (`/project add`) drop down too.
         let project = names(filter_slash_entries(&all, "/project "));
         assert!(project.contains(&"/project add".to_string()), "{project:?}");
-        assert!(opts.contains(&"/video translate".to_string()));
-        assert!(opts.len() >= 15, "{opts:?}");
+        assert!(opts.contains(&"/memory auto off".to_string()));
+        assert!(opts.len() >= 6, "{opts:?}");
         // Typing narrows them; a two-word option still matches.
         assert_eq!(
-            names(filter_slash_entries(&all, "/video tr")),
-            ["/video translate"]
+            names(filter_slash_entries(&all, "/memory fo")),
+            ["/memory forget"]
         );
         assert_eq!(
-            names(filter_slash_entries(&all, "/video setup v")),
-            ["/video setup voice"]
+            names(filter_slash_entries(&all, "/memory tidy a")),
+            ["/memory tidy apply"]
         );
         // Picking: a command with options opens them; an option needing
         // text waits for it.
-        let video = all.iter().find(|e| e.command_str() == "/video").unwrap();
-        assert_eq!(video.completion(), "/video ");
-        let tr = all
+        let memory = all.iter().find(|e| e.command_str() == "/memory").unwrap();
+        assert_eq!(memory.completion(), "/memory ");
+        let forget = all
             .iter()
-            .find(|e| e.command_str() == "/video translate")
+            .find(|e| e.command_str() == "/memory forget")
             .unwrap();
-        assert!(tr.needs_more());
-        assert_eq!(tr.completion(), "/video translate ");
+        assert!(forget.needs_more());
+        assert_eq!(forget.completion(), "/memory forget ");
         // Free text after an option: the panel closes.
-        assert!(!slash_panel_visible("/video translate german"));
+        assert!(!slash_panel_visible("/memory forget 3"));
         assert!(!slash_panel_visible("/help me"), "no options: no panel");
         // Free text after a command with options isn't turned into one.
         assert!(names(filter_slash_entries(&all, "/memory the")).is_empty());

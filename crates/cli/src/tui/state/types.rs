@@ -27,7 +27,6 @@ pub enum Modal {
     Approval,
     AnthropicOauth,
     CommandPalette,
-    VideoTimeline,
     Info,
     ModelPicker,
     Connect,
@@ -51,7 +50,7 @@ pub enum Modal {
 
 impl Modal {
     /// Every variant, in priority order (for tests).
-    pub const ALL: [Modal; 27] = [
+    pub const ALL: [Modal; 26] = [
         Modal::Sudo,
         Modal::Setup,
         Modal::McpPanel,
@@ -59,7 +58,6 @@ impl Modal {
         Modal::Approval,
         Modal::AnthropicOauth,
         Modal::CommandPalette,
-        Modal::VideoTimeline,
         Modal::Info,
         Modal::ModelPicker,
         Modal::Connect,
@@ -656,8 +654,6 @@ pub struct TuiSessionState {
     pub anthropic_oauth_code_verifier: String,
     pub anthropic_oauth_code_input: String,
     /// Generic info popup (read-only scrollable lines).
-    /// `/video timeline edit`: moving lines and zooms with the keys.
-    pub video_timeline: Option<crate::tui::video_timeline::VideoTimelineEditor>,
     pub info_modal_open: bool,
     pub info_modal_title: String,
     pub info_modal_lines: Vec<String>,

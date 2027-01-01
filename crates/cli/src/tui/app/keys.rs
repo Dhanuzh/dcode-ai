@@ -534,7 +534,6 @@ pub(super) fn handle_key_event(
     match modal {
         Some(Modal::AnthropicOauth) => return prompts::anthropic_oauth(key, g, cmd_tx),
         Some(Modal::CommandPalette) => return prompts::command_palette(key, g, cmd_tx),
-        Some(Modal::VideoTimeline) => return prompts::video_timeline(key, g),
         Some(Modal::Info) => return pickers::info(key, g),
         Some(Modal::ModelPicker) => return pickers::model_picker(key, g, cmd_tx),
         Some(Modal::Connect) => return pickers::connect(key, g, cmd_tx),
@@ -1008,8 +1007,8 @@ pub(super) fn handle_key_event(
             g.command_palette_query.clear();
             g.palette_index = 0;
             // It searches slash commands, recent prompts and files too.
-            // It searches commands, prompts, files, sessions, checkpoints,
-            // videos and settings too.
+            // It searches commands, prompts, files, sessions, checkpoints
+            // and settings too.
             g.palette_sources = crate::tui::palette::gather_sources(
                 &g.workspace_root.clone(),
                 composer_history.clone(),
@@ -1439,6 +1438,7 @@ pub(super) fn handle_key_event(
             // `/btw <question>` is answered on the side, even mid-turn.
             if let Some(rest) = g.input_buffer.trim_start().strip_prefix("/btw")
                 && (rest.is_empty() || rest.starts_with(char::is_whitespace))
+                && crate::tui::btw::is_question(rest)
             {
                 let question = rest.to_string();
                 g.take_input_text();
@@ -1467,14 +1467,17 @@ pub(super) fn handle_key_event(
             // so `/age` + Enter runs `/agent`, not an unknown command.
             if slash_panel_visible(&g.input_buffer) {
                 let typed = g.input_buffer.trim().to_string();
-                // `/video ` (options showing) is not a finished command:
+                // `/talk ` (options showing) is not a finished command:
                 // Enter picks the highlighted option.
+                // An old name of a merged command (`/side`) is one too: the
+                // menu doesn't list it and would pick a similar name.
                 let is_exact = !g.input_buffer.ends_with(' ')
-                    && slash_entries.iter().any(|e| e.command_str() == typed);
+                    && (slash_entries.iter().any(|e| e.command_str() == typed)
+                        || crate::slash_commands::current_name(&typed, "").is_some());
                 if !is_exact {
                     let filtered = filter_slash_entries(slash_entries, &g.input_buffer);
                     // An option is only completed from its own beginning
-                    // (`/video tr` → translate); other words after a
+                    // (`/memory fo` → forget); other words after a
                     // command are its text (`/memory the build is slow`).
                     let typed_raw = g.input_buffer.clone();
                     let filtered: Vec<_> = filtered

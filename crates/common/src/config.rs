@@ -160,7 +160,8 @@ impl DcodeAiConfig {
         if let Some(path) = global_config_path()
             && path.exists()
         {
-            let partial = load_partial(&path)?;
+            let mut partial = load_partial(&path)?;
+            upgrade_saved_model(&mut partial);
             config.merge(partial);
         }
 
@@ -190,7 +191,8 @@ impl DcodeAiConfig {
 
         let local_path = workspace_config_path(workspace_root);
         if local_path.exists() {
-            let partial = load_folder_file(&local_path)?;
+            let mut partial = load_folder_file(&local_path)?;
+            upgrade_saved_model(&mut partial);
             config.merge(partial);
         }
 
@@ -263,7 +265,8 @@ impl DcodeAiConfig {
         if let Some(path) = global_config_path()
             && path.exists()
         {
-            let partial = load_partial(&path)?;
+            let mut partial = load_partial(&path)?;
+            upgrade_saved_model(&mut partial);
             config.merge(partial);
         }
         Ok(config)
@@ -274,7 +277,8 @@ impl DcodeAiConfig {
         let mut config = Self::default();
         let local_path = workspace_config_path(workspace_root);
         if local_path.exists() {
-            let partial = load_partial(&local_path)?;
+            let mut partial = load_partial(&local_path)?;
+            upgrade_saved_model(&mut partial);
             config.merge(partial);
         }
         Ok(config)
@@ -1788,7 +1792,7 @@ impl Default for AnthropicConfig {
             api_key_env: "ANTHROPIC_API_KEY".into(),
             api_key: None,
             base_url: "https://api.anthropic.com".into(),
-            model: "claude-opus-5-5".into(),
+            model: DEFAULT_CLAUDE_MODEL.into(),
             temperature: 1.0,
             effort: default_anthropic_effort(),
             oauth_profile: None,
@@ -1833,6 +1837,9 @@ impl AnthropicConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModelConfig {
     pub default_model: String,
+    /// See [`MODEL_GENERATION`]; written by dcode-ai.
+    #[serde(default)]
+    pub generation: u32,
     pub max_tokens: u32,
     pub enable_thinking: bool,
     pub thinking_budget: u32,
@@ -1883,16 +1890,74 @@ impl ModelRouting {
 /// User-defined aliases in config override these.
 pub const BUILTIN_MODEL_ALIASES: &[(&str, &str)] = &[
     // Anthropic
-    ("opus", "claude-opus-5-5"),
-    ("sonnet", "claude-sonnet-5-5"),
+    ("opus", DEFAULT_CLAUDE_MODEL),
+    ("sonnet", "claude-sonnet-5-6"),
     ("haiku", "claude-haiku-5-5"),
-    ("fable", "claude-fable-5-1"),
+    ("fable", "claude-fable-5-2"),
 ];
+
+/// The Claude model a new install uses.
+pub const DEFAULT_CLAUDE_MODEL: &str = "claude-opus-5-6";
+
+/// Counts up when new Claude models replace the ones a config may name
+/// (`[model] generation`). A file with a lower number, or none, was saved
+/// before them: its model moves to the successor once.
+pub const MODEL_GENERATION: u32 = 1;
+
+/// The model that replaced `model` in this generation, at the same price or
+/// less.
+fn successor(model: &str) -> Option<&'static str> {
+    match model.trim() {
+        "claude-opus-5-5" => Some("claude-opus-5-6"),
+        "claude-sonnet-5-5" => Some("claude-sonnet-5-6"),
+        "claude-fable-5-1" => Some("claude-fable-5-2"),
+        _ => None,
+    }
+}
+
+/// Move an older file's Claude model to its successor: `(from, to)` when it
+/// did. Other providers' models are left alone.
+fn upgrade_saved_model(partial: &mut PartialDcodeAiConfig) -> Option<(String, &'static str)> {
+    let model = partial.model.as_mut();
+    if model.as_ref().and_then(|m| m.generation).unwrap_or(0) >= MODEL_GENERATION {
+        return None;
+    }
+    let on_claude = partial
+        .provider
+        .as_ref()
+        .and_then(|p| p.default.as_deref())
+        .is_none_or(|p| ProviderKind::from_cli_name(p) == Some(ProviderKind::Anthropic));
+    let saved = partial
+        .provider
+        .as_mut()
+        .and_then(|p| p.anthropic.as_mut())
+        .and_then(|a| a.model.as_mut());
+    let default = model
+        .and_then(|m| m.default_model.as_mut())
+        .filter(|_| on_claude);
+    let mut moved = None;
+    for id in [saved, default].into_iter().flatten() {
+        if let Some(to) = successor(id) {
+            moved = Some((std::mem::replace(id, to.to_string()), to));
+        }
+    }
+    moved
+}
+
+/// The user's saved Claude model was replaced by a newer one: `(from, to)`,
+/// once. Recorded in the config, so that picking the older one again sticks.
+pub fn take_model_upgrade() -> Option<(String, &'static str)> {
+    let path = global_config_path().filter(|p| p.exists())?;
+    let moved = upgrade_saved_model(&mut load_partial(&path).ok()?)?;
+    DcodeAiConfig::update_global(|_| {}).ok()?;
+    Some(moved)
+}
 
 impl Default for ModelConfig {
     fn default() -> Self {
         Self {
-            default_model: "claude-opus-5-5".into(),
+            default_model: DEFAULT_CLAUDE_MODEL.into(),
+            generation: MODEL_GENERATION,
             // Room for a whole file in one tool call; a reply only costs
             // what it uses.
             max_tokens: 16_384,
@@ -3038,6 +3103,7 @@ struct PartialAnthropicConfig {
 #[derive(Debug, Clone, Deserialize, Default)]
 struct PartialModelConfig {
     default_model: Option<String>,
+    generation: Option<u32>,
     max_tokens: Option<u32>,
     enable_thinking: Option<bool>,
     thinking_budget: Option<u32>,
@@ -3673,6 +3739,33 @@ mod routing_tests {
         assert_eq!(config.model.subagent_model.as_deref(), Some("sonnet"));
         assert_eq!(config.session.max_cost_usd, 2.5);
         assert_eq!(config.model.resolve_alias("haiku"), "claude-haiku-5-5");
+    }
+
+    #[test]
+    fn a_saved_model_moves_to_its_successor_once() {
+        let upgraded = |text: &str| {
+            let mut partial: PartialDcodeAiConfig = toml::from_str(text).unwrap();
+            let moved = upgrade_saved_model(&mut partial);
+            let mut config = DcodeAiConfig::default();
+            config.merge(partial);
+            (moved.is_some(), config)
+        };
+        let old = "[provider]\ndefault = \"anthropic\"\n[provider.anthropic]\nmodel = \"claude-opus-5-5\"\n[model]\ndefault_model = \"claude-opus-5-5\"\n";
+        let (moved, config) = upgraded(old);
+        assert!(moved);
+        assert_eq!(config.model.default_model, "claude-opus-5-6");
+        // Saved again, then 5.5 picked on purpose: it stays.
+        let mut picked = config.clone();
+        picked.apply_model_override("claude-opus-5-5");
+        let (moved, config) = upgraded(&toml::to_string(&picked).unwrap());
+        assert!(!moved);
+        assert_eq!(config.model.default_model, "claude-opus-5-5");
+        // Another provider's model is not ours to change.
+        let (_, config) = upgraded(
+            "[provider]\ndefault = \"copilot\"\n[provider.copilot]\nmodel = \"claude-sonnet-5-5\"\n[model]\ndefault_model = \"claude-sonnet-5-5\"\n",
+        );
+        assert_eq!(config.provider.copilot.model, "claude-sonnet-5-5");
+        assert_eq!(config.model.default_model, "claude-sonnet-5-5");
     }
 }
 

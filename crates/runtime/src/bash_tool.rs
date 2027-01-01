@@ -214,7 +214,7 @@ files with this tool (no `echo … >> file` or heredocs) — use write_file / ed
                             success: true,
                             output: format!(
                                 "The user moved this command to the background (job {id} · \
-                /bashes to manage). It is still running; you will get a <task-notification> when it finishes. \
+                /tasks to manage). It is still running; you will get a <task-notification> when it finishes. \
                 Do not wait for it — continue with other work or end your turn."
                             ),
                             error: None,

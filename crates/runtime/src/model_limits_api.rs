@@ -267,9 +267,12 @@ async fn fetch_claude_model_ids(config: &DcodeAiConfig) -> Result<Vec<String>, M
     };
     match via_ant {
         Ok(ids) if !ids.is_empty() => Ok(ids),
-        // Claude Code resolves these aliases to its current models itself.
+        // Claude Code has no list to ask for: the current models.
         _ if anthropic.backend == AnthropicBackend::ClaudeCode => {
-            Ok(vec!["opus".into(), "sonnet".into(), "haiku".into()])
+            Ok(dcode_ai_common::config::BUILTIN_MODEL_ALIASES
+                .iter()
+                .map(|(_, id)| id.to_string())
+                .collect())
         }
         Ok(_) => Err(ModelCatalogError::InvalidResponse {
             provider: "Claude",
@@ -353,7 +356,8 @@ fn finish_catalog(
 // ── Disk cache for model id catalogs ──────────────────────────────────────────
 
 fn disk_cache_dir() -> PathBuf {
-    std::env::temp_dir().join("dcode-ai-model-cache-v3")
+    // One per version: a new release may know newer models.
+    std::env::temp_dir().join(concat!("dcode-ai-models-", env!("CARGO_PKG_VERSION")))
 }
 
 fn disk_cache_tag(config: &DcodeAiConfig) -> String {

@@ -20,7 +20,7 @@ default = "anthropic"   # anthropic | copilot | codex | openrouter | local
 [provider.anthropic]
 backend       = "api"               # api (Console OAuth via `ant`, default) | claude-code (opt-in, unofficial)
 base_url      = "https://api.anthropic.com"
-model         = "claude-opus-5-5"   # aliases: opus, sonnet, haiku, fable
+model         = "claude-opus-5-6"   # aliases: opus, sonnet, haiku, fable
 effort        = "high"              # low | medium | high | xhigh | max
 oauth_profile = ""                  # `ant` profile; empty = active profile
 temperature   = 1.0                 # only sent to models that still accept it
@@ -127,7 +127,7 @@ thinking blocks are replayed with their signatures. Prompt caching is automatic.
 
 ```toml
 [model]
-default_model   = "claude-sonnet-4-6"
+default_model   = "claude-opus-5-6"
 max_tokens      = 8192
 enable_thinking = true        # stream extended-thinking tokens
 thinking_budget = 4096
@@ -142,9 +142,9 @@ up to the strong model. Each request reports its pick ("auto → … (a quick on
 Costs are estimated at the strong model's prices.
 
 ```toml
-[model.routing]               # defaults: haiku-5-5 / opus-5-5 (Claude),
+[model.routing]               # defaults: haiku-5-5 / opus-5-6 (Claude),
 cheap  = "claude-haiku-5-5"   # gpt-5-mini / claude-sonnet-5 (Copilot),
-strong = "claude-opus-5-5"    # the one model (local)
+strong = "claude-opus-5-6"    # the one model (local)
 ```
 
 Aliases and configured defaults are user-owned configuration. Available model
@@ -348,6 +348,6 @@ code_line_numbers = true
 scroll_speed      = 3
 hide_tips         = false
 prompt_suggestions = true     # after a turn, a cheap model guesses your next message (dimmed; Tab takes it)
-animations        = true      # spinners, shimmer, replies line by line; false = reduced motion (/motion; auto with a screen reader)
+animations        = true      # spinners, shimmer, replies line by line; false = reduced motion (automatic with a screen reader)
 hyperlinks        = true      # clickable URLs and file paths in the scrollback (OSC 8)
 ```

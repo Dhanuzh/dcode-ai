@@ -140,9 +140,8 @@ type Pending = Arc<std::sync::Mutex<HashMap<u64, oneshot::Sender<Result<Value, S
 pub struct Page {
     out: mpsc::UnboundedSender<String>,
     pending: Pending,
-    /// CDP command ids; shared with the screencast acker so its acks get
-    /// unique ids too.
-    next_id: Arc<AtomicU64>,
+    /// CDP command ids.
+    next_id: AtomicU64,
     console: Arc<std::sync::Mutex<VecDeque<String>>>,
     /// Debug port, for status and new tabs.
     pub port: u16,
@@ -151,8 +150,6 @@ pub struct Page {
     alive: Arc<std::sync::atomic::AtomicBool>,
     /// The last snapshot sent to the model, to report only what changed.
     last: std::sync::Mutex<Option<Value>>,
-    /// While recording: where screencast frames go.
-    screencast: ScreencastSink,
     /// Set when this page is a dsurf tab (reached through dsurf's control
     /// socket rather than a debug port).
     dsurf: Option<Arc<crate::dsurf_link::DsurfLink>>,
@@ -160,7 +157,12 @@ pub struct Page {
     route: Option<(u64, u64)>,
     /// Loading frames, for `wait_loaded`.
     nav: Arc<NavState>,
+    /// Where requests held back by `Fetch.enable` go, to be let through or
+    /// refused (see [`crate::video`]).
+    pub(crate) gate: Gate,
 }
+
+pub(crate) type Gate = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Value>>>>;
 
 impl Drop for Page {
     fn drop(&mut self) {
@@ -169,8 +171,6 @@ impl Drop for Page {
         }
     }
 }
-
-type ScreencastSink = Arc<std::sync::Mutex<Option<mpsc::UnboundedSender<Value>>>>;
 
 /// Which frames are loading, from the page's CDP events.
 #[derive(Default)]
@@ -222,248 +222,6 @@ impl NavState {
     }
 }
 
-/// Acknowledges screencast frames (the browser sends the next one only
-/// after an ack).
-pub struct ScreencastAcker {
-    out: mpsc::UnboundedSender<String>,
-    next_id: Arc<AtomicU64>,
-    pending: Pending,
-    /// The page's CSS width, looked up now and then (not every frame).
-    css_w: std::sync::Mutex<(f64, Option<std::time::Instant>)>,
-}
-
-impl ScreencastAcker {
-    pub fn ack(&self, session: u64) {
-        // Takes the next command id, so it never clashes with a command;
-        // nothing waits on it, so its reply is ignored.
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let _ = self.out.send(screencast_ack_message(id, session));
-    }
-
-    /// A CDP call on the recorded page without taking the shared browser
-    /// lock (the agent's own actions hold it while they run).
-    async fn call(&self, method: &str, params: Value) -> Result<Value, String> {
-        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        let (tx, rx) = oneshot::channel();
-        self.pending
-            .lock()
-            .map_err(|_| "lock".to_string())?
-            .insert(id, tx);
-        let msg = json!({"id": id, "method": method, "params": params}).to_string();
-        self.out
-            .send(msg)
-            .map_err(|_| "the browser connection closed".to_string())?;
-        match tokio::time::timeout(Duration::from_secs(3), rx).await {
-            Ok(Ok(r)) => r,
-            Ok(Err(_)) => Err("the browser connection closed".into()),
-            Err(_) => {
-                if let Ok(mut p) = self.pending.lock() {
-                    p.remove(&id);
-                }
-                Err(format!("the browser did not answer {method}"))
-            }
-        }
-    }
-
-    /// One frame of the page as JPEG, and the page's width in CSS pixels —
-    /// for when the screencast goes quiet (Chrome sends no screencast frames
-    /// for a tab it thinks is hidden, e.g. a window Windows counts as
-    /// covered).
-    pub async fn capture(&self) -> Result<(Vec<u8>, f64), String> {
-        let shot = self
-            .call(
-                "Page.captureScreenshot",
-                json!({"format": "jpeg", "quality": 80}),
-            )
-            .await?;
-        let data = shot["data"].as_str().ok_or("no screenshot data")?;
-        use base64::Engine;
-        let bytes = base64::engine::general_purpose::STANDARD
-            .decode(data)
-            .map_err(|e| e.to_string())?;
-        let cached = self.css_w.lock().map(|c| *c).unwrap_or((0.0, None));
-        let css_w = match cached {
-            (w, Some(at)) if at.elapsed() < Duration::from_secs(3) => w,
-            (old, _) => {
-                let w = self
-                    .call("Page.getLayoutMetrics", json!({}))
-                    .await
-                    .ok()
-                    .and_then(|m| {
-                        m["cssVisualViewport"]["clientWidth"]
-                            .as_f64()
-                            .or_else(|| m["layoutViewport"]["clientWidth"].as_f64())
-                    })
-                    .unwrap_or(old);
-                if let Ok(mut c) = self.css_w.lock() {
-                    *c = (w, Some(std::time::Instant::now()));
-                }
-                w
-            }
-        };
-        Ok((bytes, css_w))
-    }
-}
-
-/// The `Page.screencastFrameAck` message. CDP message ids must fit in a
-/// 32-bit int: Chrome drops a message with a bigger id, and an unacked
-/// screencast stops after two frames.
-fn screencast_ack_message(id: u64, session: u64) -> String {
-    json!({
-        "id": id,
-        "method": "Page.screencastFrameAck",
-        "params": {"sessionId": session}
-    })
-    .to_string()
-}
-
-/// Starts the screencast of the page the agent drives (launching the
-/// browser if needed); frames go to `tx`.
-pub async fn start_screencast(
-    tx: mpsc::UnboundedSender<Value>,
-) -> Result<(ScreencastAcker, bool), String> {
-    let mut slot = shared().lock().await;
-    let (page, _) = ensure_page(&mut slot, true).await?;
-    // Bring the tab forward and keep it "focused": Chrome only paints (and
-    // screencasts) a tab it considers visible.
-    let _ = page.call("Page.bringToFront", json!({})).await;
-    let _ = page
-        .call(
-            "Emulation.setFocusEmulationEnabled",
-            json!({"enabled": true}),
-        )
-        .await;
-    let visible = page
-        .eval("document.visibilityState")
-        .await
-        .map(|v| v.as_str() != Some("hidden"))
-        .unwrap_or(true);
-    if let Ok(mut s) = page.screencast.lock() {
-        *s = Some(tx);
-    }
-    page.call(
-        "Page.startScreencast",
-        json!({"format": "jpeg", "quality": 80, "maxWidth": 1920, "maxHeight": 1080, "everyNthFrame": 1}),
-    )
-    .await?;
-    Ok((
-        ScreencastAcker {
-            out: page.out.clone(),
-            next_id: page.next_id.clone(),
-            pending: page.pending.clone(),
-            css_w: std::sync::Mutex::new((0.0, None)),
-        },
-        visible,
-    ))
-}
-
-/// Stops the screencast.
-pub async fn stop_screencast() -> Result<(), String> {
-    let slot = shared().lock().await;
-    let page = slot.as_ref().ok_or("no browser")?;
-    let r = page.call("Page.stopScreencast", json!({})).await;
-    if let Ok(mut s) = page.screencast.lock() {
-        *s = None;
-    }
-    r.map(|_| ())
-}
-
-/// Where the last click or typing happened (CSS pixels), for the recording.
-static LAST_XY: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
-/// The size of that element (CSS pixels).
-static LAST_BOX: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
-
-/// Finds what must not be shown in a recording: emails, ticket ids
-/// (`ABC-123`), API keys and tokens, password and email fields, and the
-/// `extra` words. Boxes in CSS pixels of the viewport.
-const PRIVATE_JS: &str = r#"((extra) => {
-  const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const pats = [
-    /[\w.+-]+@[\w-]+(\.[\w-]+)+/g,
-    /\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b/g,
-    /\b(?:sk|pk|rk|ghp|gho|ghs|github_pat|xox[abps]|AKIA)[-_A-Za-z0-9]{12,}\b/g,
-    /\beyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]{5,}/g,
-  ];
-  for (const w of extra) if (w && w.trim()) pats.push(new RegExp(esc(w.trim()), 'gi'));
-  const out = [], vw = innerWidth, vh = innerHeight;
-  const add = r => { if (r.width > 0 && r.height > 0 && r.bottom > 0 && r.right > 0 &&
-    r.top < vh && r.left < vw && out.length < 400) out.push([r.left, r.top, r.width, r.height]); };
-  if (!document.body) return out;
-  const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  let n;
-  while ((n = tw.nextNode()) && out.length < 400) {
-    const t = n.nodeValue; if (!t || t.length < 3) continue;
-    for (const p of pats) { p.lastIndex = 0; let m;
-      while ((m = p.exec(t)) && out.length < 400) {
-        const rg = document.createRange(); rg.setStart(n, m.index); rg.setEnd(n, m.index + m[0].length);
-        for (const r of rg.getClientRects()) add(r);
-        if (!p.global) break; } }
-  }
-  for (const el of document.querySelectorAll('input[type=password],input[type=email],input[autocomplete*=email]'))
-    add(el.getBoundingClientRect());
-  for (const el of document.querySelectorAll('input,textarea')) {
-    const v = el.value || ''; if (v && pats.some(p => { p.lastIndex = 0; return p.test(v); })) add(el.getBoundingClientRect());
-  }
-  return out;
-})"#;
-
-/// Where the page's main content is (CSS pixels of the viewport: x, y, w,
-/// h): the area-weighted 3–97 % extent of visible text and images, leaving
-/// out fixed and sticky bars, navigation, headers and footers — so a page
-/// with wide empty margins can be framed on what matters.
-const FOCUS_JS: &str = r#"(() => {
-  const vw = innerWidth, vh = innerHeight, B = 8;
-  const nx = Math.ceil(vw / B) + 1, ny = Math.ceil(vh / B) + 1;
-  const cx = new Float64Array(nx), cy = new Float64Array(ny);
-  let total = 0;
-  const chrome = new Map();
-  const isChrome = el => {
-    const path = [];
-    for (let e = el; e && e !== document.body && e !== document.documentElement; e = e.parentElement) {
-      if (chrome.has(e)) { const v = chrome.get(e); path.forEach(p => chrome.set(p, v)); return v; }
-      path.push(e);
-      const s = getComputedStyle(e), t = e.tagName, r = e.getAttribute('role');
-      if (s.position === 'fixed' || s.position === 'sticky' || t === 'NAV' || t === 'HEADER' ||
-          t === 'FOOTER' || t === 'ASIDE' || r === 'navigation' || r === 'banner' || r === 'contentinfo') {
-        path.forEach(p => chrome.set(p, true)); return true; }
-    }
-    path.forEach(p => chrome.set(p, false)); return false;
-  };
-  const add = r => {
-    const l = Math.max(0, r.left), t = Math.max(0, r.top), rr = Math.min(vw, r.right), b = Math.min(vh, r.bottom);
-    if (rr - l < 2 || b - t < 2) return;
-    const a = (rr - l) * (b - t); total += a;
-    const h = b - t, w = rr - l;
-    for (let i = Math.floor(l / B); i <= Math.floor(rr / B); i++) cx[i] += h * B;
-    for (let j = Math.floor(t / B); j <= Math.floor(b / B); j++) cy[j] += w * B;
-  };
-  if (!document.body) return null;
-  const tw = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
-  let n, seen = 0;
-  while ((n = tw.nextNode()) && seen < 4000) {
-    if (!n.nodeValue || n.nodeValue.trim().length < 2 || !n.parentElement) continue;
-    seen++;
-    if (isChrome(n.parentElement)) continue;
-    const rg = document.createRange(); rg.selectNodeContents(n);
-    for (const r of rg.getClientRects()) add(r);
-  }
-  for (const el of document.querySelectorAll('img,svg,canvas,video')) {
-    const r = el.getBoundingClientRect();
-    if (r.width < 24 || r.height < 24 || isChrome(el)) continue;
-    add(r);
-  }
-  if (total < vw * vh * 0.01) return null;
-  const span = (arr, B) => {
-    const sum = arr.reduce((a, b) => a + b, 0); let acc = 0, lo = 0, hi = arr.length - 1;
-    for (let i = 0; i < arr.length; i++) { acc += arr[i]; if (acc >= sum * 0.03) { lo = i; break; } }
-    acc = 0;
-    for (let i = arr.length - 1; i >= 0; i--) { acc += arr[i]; if (acc >= sum * 0.03) { hi = i; break; } }
-    return [lo * B, (hi + 1) * B];
-  };
-  const [x0, x1] = span(cx, B), [y0, y1] = span(cy, B);
-  return [x0, y0, Math.min(vw, x1) - x0, Math.min(vh, y1) - y0];
-})()"#;
-
 /// Waits until the page has settled after an action: loaded, then two
 /// screenshots a quarter second apart identical (at most `max`).
 async fn settle(page: &Page, max: Duration) {
@@ -493,137 +251,14 @@ async fn settle(page: &Page, max: Duration) {
     }
 }
 
-/// What a recording needs from the page after an action: it settles, its
-/// private parts are found, and in stills mode a still is taken.
-async fn observe_for_recording(page: &Page) {
-    observe_settled(page, Duration::from_secs(4)).await;
-}
-
-/// Stills mode, just before a click or typing (after the element was
-/// scrolled into view): a still of the page as it is, so the marker and the
-/// zoom land on the element — not on the page the click opens.
-async fn still_before_action(page: &Page) {
-    if crate::video::record::mode() == Some(crate::video::record::Mode::Stills) {
-        observe_settled(page, Duration::from_millis(1500)).await;
-    }
-}
-
-async fn observe_settled(page: &Page, max: Duration) {
-    use crate::video::record;
-    let Some(mode) = record::mode() else { return };
-    settle(page, max).await;
-    // The visible text, for narration anchored to "where this shows".
-    if let Ok(Value::String(t)) = page
-        .eval("(document.body ? document.body.innerText : '').slice(0, 20000)")
-        .await
-    {
-        record::add_text(t);
-    }
-    if let Ok(Value::Array(b)) = page.eval(FOCUS_JS).await
-        && let [Some(x), Some(y), Some(w), Some(h)] =
-            [0, 1, 2, 3].map(|i| b.get(i).and_then(Value::as_f64))
-    {
-        record::add_focus([x, y, w, h]);
-    }
-    let words = serde_json::to_string(&record::redact_words()).unwrap_or("[]".into());
-    if let Ok(Value::Array(boxes)) = page.eval(&format!("{PRIVATE_JS}({words})")).await {
-        let boxes: Vec<[f64; 4]> = boxes
-            .iter()
-            .filter_map(|b| {
-                let a = b.as_array()?;
-                Some([
-                    a.first()?.as_f64()?,
-                    a.get(1)?.as_f64()?,
-                    a.get(2)?.as_f64()?,
-                    a.get(3)?.as_f64()?,
-                ])
-            })
-            .collect();
-        record::add_privacy(boxes);
-    }
-    if mode == record::Mode::Stills
-        && let Ok(shot) = page
-            .call(
-                "Page.captureScreenshot",
-                json!({"format": "jpeg", "quality": 88}),
-            )
-            .await
-        && let Some(data) = shot["data"].as_str()
-    {
-        use base64::Engine;
-        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(data) {
-            let css_w = page
-                .eval("innerWidth")
-                .await
-                .ok()
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0);
-            record::add_still(&bytes, css_w);
-        }
-    }
-}
-
-/// The viewport a recording is made at: 1440×810 CSS pixels drawn at
-/// 1920×1080, whatever the window size or browser zoom — so a page in a
-/// wide or zoomed-out window does not come out as a small strip of tiny
-/// text in the middle of the frame.
-const RECORD_CSS: (f64, f64) = (1440.0, 810.0);
-const RECORD_PX: f64 = 1920.0;
-
-/// Sets the recording viewport on the page the agent drives.
-pub async fn fit_recording_viewport() -> Result<(), String> {
-    let mut slot = shared().lock().await;
-    let (page, _) = ensure_page(&mut slot, true).await?;
-    let set = |w: f64, h: f64| {
-        page.call(
-            "Emulation.setDeviceMetricsOverride",
-            json!({"width": w.round() as u64, "height": h.round() as u64,
-                   "deviceScaleFactor": RECORD_PX / w, "mobile": false}),
-        )
-    };
-    let (cw, ch) = RECORD_CSS;
-    set(cw, ch).await?;
-    // Browser zoom makes CSS pixels differ from window pixels: measure and
-    // correct once.
-    if let Some(iw) = page.eval("innerWidth").await.ok().and_then(|v| v.as_f64())
-        && iw > 0.0
-        && (iw - cw).abs() > 2.0
-    {
-        let k = cw / iw;
-        set(cw * k, ch * k).await?;
-    }
-    tokio::time::sleep(Duration::from_millis(300)).await;
-    Ok(())
-}
-
-/// Back to the window's own viewport after a recording.
-pub async fn restore_viewport() {
-    let slot = shared().lock().await;
-    if let Some(page) = slot.as_ref() {
-        let _ = page
-            .call("Emulation.clearDeviceMetricsOverride", json!({}))
-            .await;
-    }
-}
-
-/// [`observe_for_recording`] on the page the agent drives (at the start of
-/// a recording).
-pub async fn observe_now() -> Result<(), String> {
-    let mut slot = shared().lock().await;
-    let (page, _) = ensure_page(&mut slot, true).await?;
-    let _ = page.call("Page.bringToFront", json!({})).await;
-    observe_for_recording(page).await;
-    Ok(())
-}
-
-/// Route one incoming CDP message: a reply to its waiter, a screencast
-/// frame to the recorder, console output to the log.
+/// Route one incoming CDP message: a reply to its waiter, console
+/// output to the log.
 fn dispatch_incoming(
     v: Value,
     pending: &Pending,
     console: &Arc<std::sync::Mutex<VecDeque<String>>>,
-    screencast: &ScreencastSink,
     nav: &NavState,
+    gate: &Gate,
 ) {
     if nav.on_event(&v) {
         return;
@@ -637,9 +272,9 @@ fn dispatch_incoming(
             };
             let _ = tx.send(r);
         }
-    } else if v["method"] == "Page.screencastFrame" {
-        if let Ok(s) = screencast.lock()
-            && let Some(tx) = s.as_ref()
+    } else if v["method"] == "Fetch.requestPaused" {
+        if let Ok(g) = gate.lock()
+            && let Some(tx) = g.as_ref()
         {
             let _ = tx.send(v);
         }
@@ -663,10 +298,10 @@ impl Page {
         link.request("cdp.attach", json!({"tab": tab})).await?;
         let (generation, mut events) = link.route(tab);
         let nav: Arc<NavState> = Default::default();
+        let gate: Gate = Default::default();
         let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
         let pending: Pending = Default::default();
         let console: Arc<std::sync::Mutex<VecDeque<String>>> = Default::default();
-        let screencast: ScreencastSink = Default::default();
         let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
         {
             let link = Arc::clone(&link);
@@ -704,16 +339,16 @@ impl Page {
             });
         }
         {
-            let (pending, console, screencast, alive, nav) = (
+            let (pending, console, alive, nav, gate) = (
                 pending.clone(),
                 console.clone(),
-                screencast.clone(),
                 alive.clone(),
                 nav.clone(),
+                gate.clone(),
             );
             tokio::spawn(async move {
                 while let Some(v) = events.recv().await {
-                    dispatch_incoming(v, &pending, &console, &screencast, &nav);
+                    dispatch_incoming(v, &pending, &console, &nav, &gate);
                 }
                 // The tab closed (`tab.closed`) or the link died.
                 alive.store(false, Ordering::Relaxed);
@@ -727,16 +362,16 @@ impl Page {
         let page = Self {
             out,
             pending,
-            next_id: Arc::new(AtomicU64::new(1)),
+            next_id: AtomicU64::new(1),
             console,
             port: crate::dsurf_link::DSURF_PORT,
             target_id: tab.to_string(),
             alive,
             last: std::sync::Mutex::new(None),
-            screencast,
             dsurf: Some(link),
             route: Some((tab, generation)),
             nav,
+            gate,
         };
         for domain in ["Page.enable", "Runtime.enable", "Log.enable"] {
             page.call(domain, json!({})).await?;
@@ -745,7 +380,7 @@ impl Page {
     }
 
     /// Connect to a page's WebSocket debugger URL (or a dsurf tab address).
-    async fn connect(ws_url: &str, port: u16) -> Result<Self, String> {
+    pub(crate) async fn connect(ws_url: &str, port: u16) -> Result<Self, String> {
         if let Some(tab) = crate::dsurf_link::tab_of(ws_url) {
             return Self::connect_dsurf(tab).await;
         }
@@ -753,11 +388,11 @@ impl Page {
             .await
             .map_err(|e| format!("could not connect to the browser: {e}"))?;
         let nav: Arc<NavState> = Default::default();
+        let gate: Gate = Default::default();
         let (mut sink, mut stream) = ws.split();
         let (out, mut out_rx) = mpsc::unbounded_channel::<String>();
         let pending: Pending = Default::default();
         let console: Arc<std::sync::Mutex<VecDeque<String>>> = Default::default();
-        let screencast: ScreencastSink = Default::default();
         let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
         tokio::spawn(async move {
             while let Some(text) = out_rx.recv().await {
@@ -770,8 +405,8 @@ impl Page {
             let pending = pending.clone();
             let console = console.clone();
             let alive = alive.clone();
-            let screencast = screencast.clone();
             let nav = nav.clone();
+            let gate = gate.clone();
             tokio::spawn(async move {
                 while let Some(Ok(msg)) = stream.next().await {
                     let WsMessage::Text(text) = msg else {
@@ -780,7 +415,7 @@ impl Page {
                     let Ok(v) = serde_json::from_str::<Value>(&text) else {
                         continue;
                     };
-                    dispatch_incoming(v, &pending, &console, &screencast, &nav);
+                    dispatch_incoming(v, &pending, &console, &nav, &gate);
                 }
                 alive.store(false, Ordering::Relaxed);
                 // Fail anything still waiting.
@@ -794,16 +429,16 @@ impl Page {
         let page = Self {
             out,
             pending,
-            next_id: Arc::new(AtomicU64::new(1)),
+            next_id: AtomicU64::new(1),
             console,
             port,
             target_id: ws_url.rsplit('/').next().unwrap_or_default().to_string(),
             alive,
             last: std::sync::Mutex::new(None),
-            screencast,
             dsurf: None,
             route: None,
             nav,
+            gate,
         };
         for domain in ["Page.enable", "Runtime.enable", "Log.enable"] {
             page.call(domain, json!({})).await?;
@@ -849,9 +484,17 @@ impl Page {
         }
     }
 
+    /// Send a CDP command without waiting for its answer.
+    pub(crate) fn tell(&self, method: &str, params: Value) {
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        let _ = self
+            .out
+            .send(json!({"id": id, "method": method, "params": params}).to_string());
+    }
+
     /// A picture of the page. A tab in the background may never paint one:
     /// brought to the front and tried once more.
-    async fn screenshot(&self, params: Value) -> Result<Vec<u8>, String> {
+    pub(crate) async fn screenshot(&self, params: Value) -> Result<Vec<u8>, String> {
         const METHOD: &str = "Page.captureScreenshot";
         let shot = match self.call_for(METHOD, params.clone(), 10).await {
             Ok(shot) => shot,
@@ -888,7 +531,7 @@ impl Page {
     /// When the page reports its loading (CDP frame events), waits on those
     /// instead of polling `readyState` — each poll is a round trip, slower
     /// still through dsurf's relay.
-    async fn wait_loaded(&self) {
+    pub(crate) async fn wait_loaded(&self) {
         let start = std::time::Instant::now();
         // Give a click or submit a moment to start its navigation.
         tokio::time::sleep(Duration::from_millis(180)).await;
@@ -937,7 +580,7 @@ impl Page {
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
 
-    fn console_lines(&self) -> Vec<String> {
+    pub(crate) fn console_lines(&self) -> Vec<String> {
         self.console
             .lock()
             .map(|c| c.iter().cloned().collect())
@@ -1056,7 +699,7 @@ pub fn shared() -> &'static Mutex<Option<Page>> {
     PAGE.get_or_init(|| Mutex::new(None))
 }
 
-fn is_wsl() -> bool {
+pub(crate) fn is_wsl() -> bool {
     std::env::var_os("WSL_DISTRO_NAME").is_some()
 }
 
@@ -1112,7 +755,7 @@ pub fn find_browser() -> Option<PathBuf> {
 }
 
 /// Run a command and return its trimmed stdout.
-fn output_of(cmd: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn output_of(cmd: &str, args: &[&str]) -> Option<String> {
     let out = std::process::Command::new(cmd)
         .args(args)
         .stderr(std::process::Stdio::null())
@@ -1124,18 +767,18 @@ fn output_of(cmd: &str, args: &[&str]) -> Option<String> {
 
 /// The profile folder for dcode-ai's browser, as the browser expects it
 /// (a Windows path for a Windows browser started from WSL).
-fn profile_dir(browser: &Path) -> Option<String> {
+pub(crate) fn profile_dir(browser: &Path, name: &str) -> Option<String> {
     let windows_exe = browser
         .extension()
         .is_some_and(|e| e.eq_ignore_ascii_case("exe"));
     if is_wsl() && windows_exe {
         let local = output_of("cmd.exe", &["/c", "echo %LOCALAPPDATA%"])?;
         let unix = output_of("wslpath", &["-u", &local])?;
-        let dir = Path::new(&unix).join("dcode-ai").join("browser-profile");
+        let dir = Path::new(&unix).join("dcode-ai").join(name);
         std::fs::create_dir_all(&dir).ok()?;
         return output_of("wslpath", &["-w", &dir.to_string_lossy()]);
     }
-    let dir = dcode_ai_common::config::dcode_ai_home_dir()?.join("browser-profile");
+    let dir = dcode_ai_common::config::dcode_ai_home_dir()?.join(name);
     std::fs::create_dir_all(&dir).ok()?;
     Some(dir.to_string_lossy().to_string())
 }
@@ -1161,18 +804,19 @@ pub async fn launch(port: u16, url: Option<&str>) -> Result<String, String> {
     let exe = find_browser().ok_or(
         "no Chrome, Edge, Chromium or Brave found — install one, or set DCODE_AI_BROWSER to its path",
     )?;
-    let profile = profile_dir(&exe).ok_or("could not create the browser profile folder")?;
+    let profile = profile_dir(&exe, "browser-profile")
+        .ok_or("could not create the browser profile folder")?;
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg(format!("--remote-debugging-port={port}"))
         .arg(format!("--user-data-dir={profile}"))
         .args(["--no-first-run", "--no-default-browser-check"])
         // Keep painting when the window is covered or in the background:
-        // otherwise Windows' occlusion tracking hides the tab and screen
-        // recordings get no frames.
+        // otherwise Windows' occlusion tracking hides the tab and
+        // screenshots fail.
         .args([
             "--disable-features=CalculateNativeWinOcclusion",
             // Screenshots from a fresh surface: they work even while the
-            // window is covered (the recorder's fallback uses them).
+            // window is covered.
             "--enable-features=CDPScreenshotNewSurface",
             "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
@@ -1211,7 +855,7 @@ pub struct Tab {
     pub id: String,
     pub title: String,
     pub url: String,
-    ws: String,
+    pub(crate) ws: String,
 }
 
 /// The browser's own pages (omnibox popup, devtools, settings).
@@ -1743,36 +1387,23 @@ fn format_snapshot(v: &Value) -> String {
 }
 
 /// Scroll element `r` into view; returns its centre and whether it is a
-/// password field (its size goes to [`LAST_BOX`], for recordings).
+/// password field.
 async fn locate(page: &Page, r: u64) -> Result<(f64, f64, bool), String> {
     let js = format!(
         r#"(() => {{ const el = document.querySelector('[data-dcode-ref="{r}"]');
   if (!el) return null;
   el.scrollIntoView({{block: 'center', inline: 'center', behavior: 'instant'}});
   const b = el.getBoundingClientRect();
-  return [b.left + b.width / 2, b.top + b.height / 2, el.type === 'password', b.width, b.height];
+  return [b.left + b.width / 2, b.top + b.height / 2, el.type === 'password'];
 }})()"#
     );
     let found = page.eval(&js).await?;
-    if matches!(&found, Value::Array(a) if a.len() >= 3) {
-        still_before_action(page).await;
-        crate::video::record::mark_action(true);
-    }
     match found {
-        Value::Array(a) if a.len() >= 3 => {
-            if let (Some(w), Some(h)) = (
-                a.get(3).and_then(Value::as_f64),
-                a.get(4).and_then(Value::as_f64),
-            ) && let Ok(mut b) = LAST_BOX.lock()
-            {
-                *b = Some((w, h));
-            }
-            Ok((
-                a[0].as_f64().unwrap_or(0.0),
-                a[1].as_f64().unwrap_or(0.0),
-                a[2].as_bool().unwrap_or(false),
-            ))
-        }
+        Value::Array(a) if a.len() >= 3 => Ok((
+            a[0].as_f64().unwrap_or(0.0),
+            a[1].as_f64().unwrap_or(0.0),
+            a[2].as_bool().unwrap_or(false),
+        )),
         _ => Err(format!(
             "no element [{r}] on the page now — take a snapshot to get current numbers"
         )),
@@ -2061,60 +1692,10 @@ async fn run_on(
     } else {
         None
     };
-    if let Ok(mut l) = LAST_XY.lock() {
-        *l = None;
-    }
-    if let Ok(mut l) = LAST_BOX.lock() {
-        *l = None;
-    }
-    crate::video::record::mark_action(false);
-    // While recording, a click that opens another tab must not lose the
-    // recording: note the tabs before it.
-    let recording = crate::video::record::is_recording();
-    let tabs_before: Vec<String> = if recording && action == "click" {
-        list_tabs(page.port)
-            .await
-            .map(|t| t.into_iter().map(|t| t.id).collect())
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let mut result = run_page_action(action, input, page, workspace_root).await;
-    if recording
-        && action == "click"
-        && result.is_ok()
-        && let Some(note) = follow_new_tab(page, &tabs_before).await
-    {
-        result = result.map(|r| format!("{note}\n\n{r}"));
-    }
-    if result.is_ok() && crate::video::record::is_recording() {
-        // The event track of a screen recording.
-        let xy = LAST_XY.lock().ok().and_then(|l| *l);
-        let size = LAST_BOX.lock().ok().and_then(|l| *l);
-        let s = |k: &str| input[k].as_str().unwrap_or("").to_string();
-        let (kind, label) = match action {
-            "click" => ("click", target.clone().unwrap_or_default()),
-            "type" | "fill" => ("type", target.clone().unwrap_or_default()),
-            "navigate" | "open" | "goto" => ("navigate", s("url")),
-            "press" | "key" => ("press", s("key")),
-            "scroll" => ("scroll", s("direction")),
-            "wait_for" | "wait" => ("wait", s("text")),
-            "back" => ("navigate", "back".into()),
-            _ => ("", String::new()),
-        };
-        if !kind.is_empty() {
-            crate::video::record::note(kind, xy, size, &label);
-            observe_for_recording(page).await;
-        }
-    }
+    let result = run_page_action(action, input, page, workspace_root).await;
     if result.is_ok() {
         record(action, input, target);
     }
-    // Near the recording's cap: say so where the agent will see it.
-    let result = match (result, crate::video::record::cap_warning()) {
-        (Ok(r), Some(w)) => Ok(format!("{w}\n\n{r}")),
-        (r, _) => r,
-    };
     match (note, result) {
         (Some(n), Ok(text)) => Ok(format!("{n}\n\n{text}")),
         (_, r) => r,
@@ -2325,8 +1906,8 @@ pub async fn smoke_test(workspace: &Path, name: &str, save: bool) -> Result<Stri
                 }
             }
         }
-        // A link that opens another tab is followed in this one (as in a
-        // recording): the screenshots stay of the page being tested.
+        // A link that opens another tab is followed in this one: the
+        // screenshots stay of the page being tested.
         let before: Vec<String> = if action == "click" {
             list_tabs(page.port)
                 .await
@@ -2406,8 +1987,8 @@ fn finish_report(
     body
 }
 
-/// While recording: when a click opened a new tab, bring its page into the
-/// recorded tab (and close the new one), so the recording follows it.
+/// When a click opened a new tab, brings its page into the tab the agent
+/// drives (and closes the new one).
 async fn follow_new_tab(page: &Page, before: &[String]) -> Option<String> {
     if before.is_empty() {
         return None;
@@ -2465,7 +2046,7 @@ async fn follow_new_tab(page: &Page, before: &[String]) -> Option<String> {
     page.call("Page.navigate", json!({"url": url})).await.ok()?;
     page.wait_loaded().await;
     Some(format!(
-        "(It opened a new tab; the recording follows it: {url} is now open in the recorded tab.)"
+        "(It opened a new tab: {url} is now open in this one.)"
     ))
 }
 
@@ -2545,9 +2126,6 @@ async fn run_page_action(
         }
         "click" => {
             let (x, y, _) = locate(page, r()?).await?;
-            if let Ok(mut l) = LAST_XY.lock() {
-                *l = Some((x, y));
-            }
             click_at(page, x, y).await?;
             page.wait_loaded().await;
             Ok(format!("Clicked.\n\n{}", changes(page).await?))
@@ -2556,9 +2134,6 @@ async fn run_page_action(
             let n = r()?;
             let text = input["text"].as_str().unwrap_or("");
             let (x, y, password) = locate(page, n).await?;
-            if let Ok(mut l) = LAST_XY.lock() {
-                *l = Some((x, y));
-            }
             if password {
                 return Err(
                     "that is a password field — dcode-ai does not type passwords; ask the user to sign in in the browser window".into(),
@@ -3453,17 +3028,6 @@ mod tests {
         only_load.on_event(&json!({"method": "Page.loadEventFired", "params": {}}));
         assert!(!only_load.seen());
         assert!(!nav.on_event(&json!({"method": "Runtime.consoleAPICalled"})));
-    }
-
-    #[test]
-    fn screencast_ack_uses_a_32_bit_id() {
-        // Chrome drops messages whose id doesn't fit in an i32; the
-        // screencast then stalls after two frames.
-        let v: Value = serde_json::from_str(&screencast_ack_message(42, 7)).unwrap();
-        assert_eq!(v["id"], 42);
-        assert!(v["id"].as_u64().unwrap() <= i32::MAX as u64);
-        assert_eq!(v["method"], "Page.screencastFrameAck");
-        assert_eq!(v["params"]["sessionId"], 7);
     }
 
     #[test]

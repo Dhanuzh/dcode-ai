@@ -47,15 +47,8 @@ fn hint(name: &str) -> Option<&'static str> {
         "desktop" => {
             "see and control the whole desktop: any app's windows (screenshots with numbered controls, clicks, typing, keys)"
         }
-        "record_start" => {
-            "record the browser or an app as a demo video (then record_stop, video_render)"
-        }
-        "record_stop" => "stop a screen recording and get its edit plan",
-        "record_note" => "mark a step reached while recording (screen recordings)",
-        "record_pause" => "pause a recording (sign-ins, waiting) — left out of the video",
-        "record_resume" => "go on recording after record_pause",
-        "video_render" => {
-            "render a recorded demo video: narration, cuts, zooms, cursor, captions, cards, 9:16 short, chapters, thumbnails, music"
+        "render_video" => {
+            "make an MP4 from an animated web page you write (explainers, intros, charts that move)"
         }
         "wait_for_port" => "wait until a local dev server answers on a port (before opening it)",
         "notebook_edit" => "edit Jupyter notebooks",

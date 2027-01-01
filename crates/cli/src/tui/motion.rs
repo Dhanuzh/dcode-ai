@@ -1,6 +1,6 @@
 //! Reduced motion (Codex's `MotionMode`): no spinners, blinking or shimmer,
 //! and streamed replies shown at once. On with `[ui] animations = false`,
-//! `/motion off`, or when a screen reader is found at start — a reader
+//! or when a screen reader is found at start — a reader
 //! re-reads whatever changes on screen, so animation is noise to it.
 
 use std::sync::atomic::{AtomicBool, Ordering};

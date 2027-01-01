@@ -13,6 +13,13 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::tui::state::TuiSessionState;
 
+/// Whether what follows `/btw` is a question (not `chat`, `end` or
+/// `--task …`, which the session handles).
+pub fn is_question(rest: &str) -> bool {
+    let rest = rest.trim();
+    !matches!(rest, "chat" | "end") && !rest.starts_with("--task")
+}
+
 /// What a side question is answered from.
 #[derive(Clone)]
 pub struct BtwContext {

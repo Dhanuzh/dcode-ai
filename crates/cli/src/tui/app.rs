@@ -1653,7 +1653,6 @@ pub fn run_blocking(
             match ev {
                 Event::Mouse(_) if g.command_palette_open => continue,
                 Event::Mouse(_) if g.info_modal_open => continue,
-                Event::Mouse(_) if g.video_timeline.is_some() => continue,
                 Event::Mouse(_) if g.model_picker_open => continue,
                 Event::Mouse(m) if g.connect_modal_open => {
                     let rows = build_connect_rows(&g.connect_search);
@@ -2089,7 +2088,7 @@ fn keybindings_cheatsheet(bindings: &[crate::tui::keymap::KeyBinding]) -> Vec<St
         "  /compact           Summarise and compact context".into(),
         "  /export            Export session to Markdown".into(),
         "  /clear             Clear transcript (keep context)".into(),
-        "  /cost              Show token cost summary".into(),
+        "  /usage             Show tokens and cost".into(),
         "  /thinking          Toggle extended thinking".into(),
         "  /plan              Switch to plan mode".into(),
     ];

@@ -1,4 +1,4 @@
-//! Token use across sessions (`/stats`): one line per finished turn in
+//! Token use across sessions (`/usage stats`): one line per finished turn in
 //! `~/.dcode-ai/usage.jsonl`, kept on this machine only.
 
 use jiff::civil::Date as NaiveDate;
@@ -320,7 +320,7 @@ fn fmt_tokens(n: u64) -> String {
     }
 }
 
-/// `/stats` lines: tokens per day for the last `days` days (today last) and
+/// `/usage stats` lines: tokens per day for the last `days` days (today last) and
 /// per project over the same span, busiest first.
 #[cfg(test)]
 mod code_mode_tests {

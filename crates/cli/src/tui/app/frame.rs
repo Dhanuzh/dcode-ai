@@ -351,14 +351,6 @@ pub(super) fn draw_session_pane(
     } else if modal == Some(Modal::Info) {
         render_info_modal(frame, area, g);
     }
-    if let Some(ed) = g
-        .video_timeline
-        .as_ref()
-        .filter(|_| modal == Some(Modal::VideoTimeline))
-    {
-        crate::tui::video_timeline::render(frame, area, ed);
-    }
-
     if g.toast.as_ref().is_some_and(|t| t.is_expired()) {
         g.toast = None;
     }

@@ -11,7 +11,7 @@ pub(crate) enum PaletteRow {
         shortcut: &'static str,
     },
     /// A search hit: a slash command, a recent prompt, a file, a session, a
-    /// checkpoint, a video, a setting or a line of text. Picking it runs
+    /// checkpoint, a setting or a line of text. Picking it runs
     /// `insert` when `run`, else puts it in the prompt.
     Found {
         label: String,
@@ -49,8 +49,6 @@ pub(crate) struct PaletteSources {
     pub sessions: Vec<(String, String, String)>,
     /// Checkpoints: (number, name, when).
     pub checkpoints: Vec<(usize, String, String)>,
-    /// Recordings: (id, title).
-    pub videos: Vec<(String, String)>,
     /// Settings: (name, current value, command, run it).
     pub settings: Vec<(String, String, String, bool)>,
     /// Lines found by `#text`: (file, line number, the line).
@@ -134,7 +132,7 @@ fn needs_words(cmd: &str) -> bool {
     d.contains(&format!("{cmd} <")) || d.starts_with('<')
 }
 
-/// Recent sessions, checkpoints, recordings and settings for the palette.
+/// Recent sessions, checkpoints and settings for the palette.
 /// Quick: file names, the first lines of logs, one git call.
 pub(crate) fn gather_sources(
     workspace: &std::path::Path,
@@ -198,19 +196,6 @@ pub(crate) fn gather_sources(
     let checkpoints = crate::checkpoints::list(workspace)
         .map(|v| v.into_iter().rev().map(|c| (c.n, c.name, c.when)).collect())
         .unwrap_or_default();
-    // Recordings.
-    let videos = dcode_ai_core::video::record::list(workspace)
-        .into_iter()
-        .take(20)
-        .map(|(id, dir)| {
-            let title = std::fs::read_to_string(dir.join("edl.json"))
-                .ok()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-                .and_then(|v| v["title"].as_str().map(str::to_string))
-                .unwrap_or_default();
-            (id, title)
-        })
-        .collect();
     let persona = dcode_ai_common::config::dcode_ai_home_dir()
         .and_then(|d| std::fs::read_to_string(d.join("voice-persona")).ok())
         .map(|s| s.trim().to_string())
@@ -240,12 +225,6 @@ pub(crate) fn gather_sources(
         ),
         ("Cost budget".into(), String::new(), "/budget".into(), true),
         ("Pinned facts".into(), String::new(), "/pins".into(), true),
-        (
-            "Video voice".into(),
-            String::new(),
-            "/video voices".into(),
-            true,
-        ),
         ("Sounds".into(), String::new(), "/sounds ".into(), false),
     ];
     PaletteSources {
@@ -253,7 +232,6 @@ pub(crate) fn gather_sources(
         files,
         sessions,
         checkpoints,
-        videos,
         settings,
         text_hits: Vec::new(),
         frecency: load_frecency(),
@@ -506,7 +484,7 @@ fn session_ref(query: &str) -> Option<&str> {
 
 pub(crate) fn filter_palette_rows(query: &str, src: &PaletteSources) -> Vec<PaletteRow> {
     // Prefix modes, as in editors: > commands, @ files, # text in files,
-    // : settings, ! history (sessions, checkpoints, videos).
+    // : settings, ! history (sessions, checkpoints).
     let q = query.trim_start();
     let (mode, rest) = match q.chars().next() {
         Some(c @ ('>' | '@' | '#' | ':' | '!' | '?')) => (Some(c), &q[c.len_utf8()..]),
@@ -548,7 +526,7 @@ pub(crate) fn filter_palette_rows(query: &str, src: &PaletteSources) -> Vec<Pale
             })
             .collect();
         result.push(PaletteRow::Section(
-            "> commands  @ files  # text  : settings  ! sessions, checkpoints, videos  ? this conversation",
+            "> commands  @ files  # text  : settings  ! sessions, checkpoints  ? this conversation",
         ));
         section("Recent", rows, &mut result);
         result.extend(PALETTE_CATALOG.iter().cloned());
@@ -661,21 +639,6 @@ pub(crate) fn filter_palette_rows(query: &str, src: &PaletteSources) -> Vec<Pale
             })
             .collect();
         section("Checkpoints", rows, &mut result);
-        let rows = src
-            .videos
-            .iter()
-            .filter(|(id, t)| hit(id) || hit(t))
-            .take(6)
-            .map(|(id, t)| {
-                PaletteRow::found(
-                    if t.is_empty() { id.clone() } else { t.clone() },
-                    format!("video {id} · Enter opens it"),
-                    format!("/video open {id}"),
-                    true,
-                )
-            })
-            .collect();
-        section("Videos", rows, &mut result);
     }
     // This conversation: messages that mention it, newest first; Enter
     // jumps there in the transcript.
@@ -840,7 +803,6 @@ mod search_tests {
                 "2h ago".into(),
             )],
             checkpoints: vec![(3, "before payments".into(), "1h ago".into())],
-            videos: vec![("rec-1".into(), "Tour of the shop".into())],
             settings: vec![(
                 "Model".into(),
                 "claude-opus-5-5".into(),
@@ -911,11 +873,6 @@ mod search_tests {
         assert!(
             hist.iter()
                 .any(|(_, i, run)| i == "/checkpoint restore 3" && !*run)
-        );
-        assert!(
-            found("!tour")
-                .iter()
-                .any(|(_, i, _)| i == "/video open rec-1")
         );
     }
 }

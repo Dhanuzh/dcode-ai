@@ -1,7 +1,6 @@
 //! `/video setup`: downloads a static `ffmpeg` build into
-//! `~/.dcode-ai/bin` (for MP4 videos with music) — only when you ask.
-//! `/video setup voice`: Piper and an English voice, for a natural draft
-//! narration.
+//! `~/.dcode-ai/bin` — only when you ask.
+//! `/talk voice add <name>`: Piper and a voice for reading replies aloud.
 
 use std::path::{Path, PathBuf};
 
@@ -168,27 +167,9 @@ fn voice_base(name: &str) -> Result<String, String> {
 }
 
 fn bad_voice(name: &str) -> String {
-    format!("`{name}` isn't a Piper voice name — like en_US-amy-medium (/video voices lists some)")
-}
-
-/// The Piper voices installed in `~/.dcode-ai/voices`.
-pub fn installed_voices() -> Vec<String> {
-    let Some(home) = dcode_ai_common::config::home_dir() else {
-        return Vec::new();
-    };
-    let mut v: Vec<String> = std::fs::read_dir(home.join(".dcode-ai/voices"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            e.file_name()
-                .to_str()?
-                .strip_suffix(".onnx")
-                .map(str::to_string)
-        })
-        .collect();
-    v.sort();
-    v
+    format!(
+        "`{name}` isn't a Piper voice name — like en_US-amy-medium (/talk voice add lists some)"
+    )
 }
 
 async fn fetch(url: &str) -> Result<Vec<u8>, String> {
@@ -278,8 +259,7 @@ pub async fn install_piper_voice(
     // A word, to be sure it runs here.
     progress("trying it…".into());
     let probe = voices.join("probe.wav");
-    let r =
-        dcode_ai_core::video::voice::speak("piper", &model.display().to_string(), "Hello.", &probe);
+    let r = dcode_ai_core::piper::speak(&model.display().to_string(), "Hello.", &probe);
     let _ = std::fs::remove_file(&probe);
     if let Err(e) = r {
         // A voice that doesn't run here: remove it, so trying again
@@ -296,7 +276,7 @@ pub async fn install_piper_voice(
 /// A command started fully on its own: no terminal input or output, and
 /// its own process group. A Windows program started from WSL with the
 /// terminal's stdin otherwise takes the keyboard — dcode-ai's input box
-/// stopped answering after `/video open`.
+/// stopped answering after a file was opened.
 pub fn detached(mut cmd: std::process::Command) -> std::io::Result<()> {
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -365,8 +345,7 @@ mod voice_names {
             .unwrap();
         assert!(model.ends_with("de_DE-thorsten-medium.onnx"));
         let out = std::env::temp_dir().join("dcode-ai-de.wav");
-        dcode_ai_core::video::voice::speak(
-            "piper",
+        dcode_ai_core::piper::speak(
             "de_DE-thorsten-medium",
             "Wie spät ist es heute in Berlin?",
             &out,

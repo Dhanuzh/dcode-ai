@@ -17,7 +17,7 @@ pub fn runs_mid_turn(line: &str) -> bool {
     match cmd {
         "/term" | "/terminal" => rest.is_empty(),
         "/split" => rest.len() == 1 && crate::tui::split::SplitAction::parse(rest[0]).is_some(),
-        "/btw" => !rest.is_empty(),
+        "/btw" => !rest.is_empty() && crate::tui::btw::is_question(&rest.join(" ")),
         "/agents" => rest == ["running"],
         "/workflows" => rest.is_empty(),
         "/browser" => matches!(rest.as_slice(), [] | ["status"] | ["use", _]),
@@ -225,6 +225,9 @@ mod tests {
         assert!(!runs_mid_turn("/browser open"));
         assert!(!runs_mid_turn("/split nowhere"));
         assert!(!runs_mid_turn("/btw"));
+        assert!(!runs_mid_turn("/btw chat"));
+        assert!(!runs_mid_turn("/btw --task tidy the docs"));
+        assert!(runs_mid_turn("/btw chat rooms: who keeps them?"));
         assert!(!runs_mid_turn("/queue drop x"));
         assert!(!runs_mid_turn("hello"));
     }

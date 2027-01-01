@@ -1,10 +1,8 @@
-//! `/recap`: a card (and a few-second video) of what you and the agent did
-//! today — sessions, commits, lines changed, tokens and cost — and the
-//! achievements behind it: day streaks, commits, bugs closed. New ones are
-//! announced once.
+//! `/recap`: what you and the agent did today (sessions, commits, lines
+//! changed, tokens and cost) and all-time numbers.
 
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 
 /// Today's numbers.
@@ -20,7 +18,7 @@ pub struct Day {
     pub cost: f64,
 }
 
-/// All-time numbers behind the achievements.
+/// All-time numbers.
 #[derive(Debug, Default, Clone, PartialEq)]
 pub struct Totals {
     /// Days in a row (up to today) with dcode-ai used.
@@ -131,7 +129,8 @@ pub fn today(ws: &Path) -> Day {
         removed,
         files: files.len(),
         tokens: entries.iter().map(|e| e.1).sum(),
-        cost: entries.iter().map(|e| e.2).sum(),
+        // An empty sum is -0.
+        cost: entries.iter().map(|e| e.2).sum::<f64>() + 0.0,
     }
 }
 
@@ -156,78 +155,6 @@ pub fn totals(ws: &Path) -> Totals {
     }
 }
 
-/// Achievements earned for these totals: (id, what it says).
-pub fn earned(t: &Totals) -> Vec<(String, String)> {
-    let mut v = Vec::new();
-    for (n, name) in [
-        (3, "3-day streak"),
-        (7, "Week streak"),
-        (30, "Month streak"),
-    ] {
-        if t.streak >= n {
-            v.push((format!("streak-{n}"), format!("🔥 {name}")));
-        }
-    }
-    for n in [10, 100, 500, 1000] {
-        if t.commits >= n {
-            v.push((format!("commits-{n}"), format!("📦 {n} commits")));
-        }
-    }
-    for n in [1, 10, 50, 100] {
-        if t.fixes >= n {
-            v.push((
-                format!("fixes-{n}"),
-                if n == 1 {
-                    "🐛 First bug closed".to_string()
-                } else {
-                    format!("🐛 {n} bugs closed")
-                },
-            ));
-        }
-    }
-    for n in [10, 100] {
-        if t.days >= n {
-            v.push((format!("days-{n}"), format!("📅 {n} days with dcode-ai")));
-        }
-    }
-    v
-}
-
-/// The highest achievement of each kind (streak, commits, bugs, days).
-pub fn best(t: &Totals) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    earned(t)
-        .into_iter()
-        .rev()
-        .filter(|(id, _)| seen.insert(id.split('-').next().unwrap_or("").to_string()))
-        .map(|(_, text)| text)
-        .collect()
-}
-
-fn seen_file() -> Option<PathBuf> {
-    dcode_ai_common::config::dcode_ai_home_dir().map(|d| d.join("achievements.json"))
-}
-
-/// Achievements not announced before (and remembers them as announced).
-pub fn new_achievements(ws: &Path) -> Vec<String> {
-    let Some(file) = seen_file() else {
-        return Vec::new();
-    };
-    let mut seen: BTreeSet<String> = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok())
-        .unwrap_or_default();
-    let first_time = !file.exists();
-    let mut fresh = Vec::new();
-    for (id, text) in earned(&totals(ws)) {
-        if seen.insert(id) && !first_time {
-            fresh.push(text);
-        }
-    }
-    let _ = std::fs::write(&file, serde_json::to_string(&seen).unwrap_or_default());
-    fresh
-}
-
 fn compact(n: u64) -> String {
     match n {
         n if n >= 1_000_000 => format!("{:.1}M", n as f64 / 1e6),
@@ -238,7 +165,7 @@ fn compact(n: u64) -> String {
 
 /// Lines for the transcript.
 pub fn lines(d: &Day, t: &Totals) -> Vec<String> {
-    let mut v = vec![
+    vec![
         format!(
             "today: {} session(s), {} request(s), {} commit(s), +{} −{} lines in {} file(s), {} tokens, ${:.2}",
             d.sessions,
@@ -254,85 +181,7 @@ pub fn lines(d: &Day, t: &Totals) -> Vec<String> {
             "all time: {}-day streak, {} commits, {} bugs closed, {} days with dcode-ai",
             t.streak, t.commits, t.fixes, t.days
         ),
-    ];
-    let badges = best(t);
-    if !badges.is_empty() {
-        v.push(format!("achievements: {}", badges.join(" · ")));
-    }
-    v
-}
-
-/// The card (PNG) and, with ffmpeg, a 6-second video with a slow zoom, in
-/// `.dcode-ai/recaps/`.
-pub fn write_card(ws: &Path, d: &Day, t: &Totals) -> Result<Vec<PathBuf>, String> {
-    let project = ws
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let stats = vec![
-        (d.commits.to_string(), "commits".to_string()),
-        (
-            format!("+{}", d.added),
-            format!("lines added (−{})", d.removed),
-        ),
-        (d.files.to_string(), "files changed".to_string()),
-        (d.sessions.to_string(), "sessions".to_string()),
-        (compact(d.tokens), "tokens".to_string()),
-        (format!("{} 🔥", t.streak), "day streak".to_string()),
-    ];
-    // The card's font has no emoji: plain badges.
-    let badges: Vec<String> = best(t)
-        .into_iter()
-        .map(|b| {
-            b.chars()
-                .skip_while(|c| !c.is_ascii_alphanumeric())
-                .collect()
-        })
-        .collect();
-    let stats: Vec<(String, String)> = stats
-        .into_iter()
-        .map(|(a, b)| (a.replace(" 🔥", ""), b))
-        .collect();
-    let img = dcode_ai_core::video::render::recap_card(
-        &format!("Today in {project}"),
-        &jiff::ZonedDateTime::now()
-            .strftime("%A, %e %B %Y")
-            .to_string(),
-        &stats,
-        &badges,
-    );
-    let dir = ws.join(".dcode-ai/recaps");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let stem = jiff::ZonedDateTime::now()
-        .strftime("recap-%Y-%m-%d")
-        .to_string();
-    let png = dir.join(format!("{stem}.png"));
-    img.save(&png).map_err(|e| e.to_string())?;
-    let mut out = vec![png.clone()];
-    if let Some(bin) = dcode_ai_core::video::ffmpeg() {
-        let mp4 = dir.join(format!("{stem}.mp4"));
-        let ok = Command::new(bin)
-            .args(["-loglevel", "error", "-y", "-loop", "1", "-i"])
-            .arg(&png)
-            .args([
-                "-vf",
-                "scale=2400:-2,zoompan=z='min(zoom+0.0006,1.06)':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=180:s=1200x676:fps=30,fade=t=in:d=0.5,fade=t=out:st=5.5:d=0.5",
-                "-t",
-                "6",
-                "-c:v",
-                "libx264",
-                "-pix_fmt",
-                "yuv420p",
-            ])
-            .arg(&mp4)
-            .stdin(std::process::Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if ok {
-            out.push(mp4);
-        }
-    }
-    Ok(out)
+    ]
 }
 
 #[cfg(test)]
@@ -350,42 +199,5 @@ mod tests {
         // Nothing yet today: yesterday's streak still counts.
         assert_eq!(streak(&days, d("2026-11-18")), 3);
         assert_eq!(streak(&days, d("2026-11-20")), 0);
-    }
-
-    #[test]
-    fn achievements_follow_the_totals() {
-        let t = Totals {
-            streak: 7,
-            commits: 120,
-            fixes: 1,
-            days: 12,
-        };
-        let ids: Vec<String> = earned(&t).into_iter().map(|e| e.0).collect();
-        assert!(ids.contains(&"streak-7".into()) && ids.contains(&"streak-3".into()));
-        assert!(!ids.contains(&"streak-30".into()));
-        assert!(ids.contains(&"commits-100".into()) && !ids.contains(&"commits-500".into()));
-        assert!(ids.contains(&"fixes-1".into()));
-        assert!(ids.contains(&"days-10".into()));
-    }
-
-    #[test]
-    fn a_card_is_written() {
-        let d = tempfile::tempdir().unwrap();
-        let files = write_card(
-            d.path(),
-            &Day {
-                commits: 3,
-                added: 120,
-                ..Default::default()
-            },
-            &Totals {
-                streak: 4,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        assert!(files[0].is_file());
-        let img = image::open(&files[0]).unwrap();
-        assert_eq!((img.width(), img.height()), (1200, 675));
     }
 }

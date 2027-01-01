@@ -90,57 +90,6 @@ pub(super) fn command_palette(
     KeyFlow::Continue
 }
 
-/// `/video timeline edit`.
-pub(super) fn video_timeline(key: KeyEvent, g: &mut TuiSessionState) -> KeyFlow {
-    let Some(ed) = g.video_timeline.as_mut() else {
-        return KeyFlow::Continue;
-    };
-    use crate::tui::video_timeline::{TimelineKey, TimelineOutcome};
-    let step = if key.modifiers.contains(KeyModifiers::SHIFT) {
-        1.0
-    } else {
-        0.1
-    };
-    let mapped = match key.code {
-        KeyCode::Up | KeyCode::Char('k') => Some(TimelineKey::Up),
-        KeyCode::Down | KeyCode::Char('j') => Some(TimelineKey::Down),
-        KeyCode::Left | KeyCode::Char('h') => Some(TimelineKey::Move(-step)),
-        KeyCode::Right | KeyCode::Char('l') => Some(TimelineKey::Move(step)),
-        KeyCode::Char('H') => Some(TimelineKey::Move(-1.0)),
-        KeyCode::Char('L') => Some(TimelineKey::Move(1.0)),
-        KeyCode::Enter => Some(TimelineKey::Save),
-        KeyCode::Esc | KeyCode::Char('q') => Some(TimelineKey::Cancel),
-        _ => None,
-    };
-    if let Some(k) = mapped {
-        match ed.key(k) {
-            TimelineOutcome::Stay => {}
-            TimelineOutcome::Cancel => {
-                g.video_timeline = None;
-                g.push_block(DisplayBlock::System("[video] timeline unchanged".into()));
-            }
-            TimelineOutcome::Save(moves) => {
-                let (id, dir) = (ed.id.clone(), ed.dir.clone());
-                g.video_timeline = None;
-                let msg = if moves.is_empty() {
-                    "[video] timeline unchanged".to_string()
-                } else {
-                    match dcode_ai_core::video::render::set_times(&dir, &moves) {
-                        Ok(done) => format!(
-                            "[video] {id}: {} — /video render {id} to see it",
-                            done.join(", ")
-                        ),
-                        Err(e) => format!("[video] couldn't save: {e}"),
-                    }
-                };
-                g.push_block(DisplayBlock::System(msg));
-            }
-        }
-        g.touch_transcript();
-    }
-    KeyFlow::Continue
-}
-
 /// Backtrack picker keyboard handling (Esc while idle).
 pub(super) fn backtrack(
     key: KeyEvent,

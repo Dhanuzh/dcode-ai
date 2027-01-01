@@ -23,7 +23,7 @@ impl Repl {
                         );
                     } else {
                         out.println(&format!(
-                            "[stop] {} background job(s) running — /stop <id> or /stop all (see /ps)",
+                            "[stop] {} background job(s) running — /stop <id> or /stop all (see /tasks)",
                             self.background_jobs.len()
                         ));
                     }
@@ -52,7 +52,7 @@ impl Repl {
                 } else {
                     let id = self.start_background_job(cmd);
                     out.println(&format!(
-                        "[run-bg] started job {id}: {cmd}  — /ps to view, /stop {id} to kill"
+                        "[run-bg] started job {id}: {cmd}  — /tasks shows it, /stop {id} ends it"
                     ));
                 }
             }
@@ -145,6 +145,7 @@ impl Repl {
                             (_, None) => "failed".to_string(),
                         };
                         lines.push(format!("  sh{:<4} {status:<10} $ {}", job.id, job.command));
+                        lines.extend(latest(&job.output));
                     }
                 }
                 if !self.background_jobs.is_empty() {
@@ -158,6 +159,9 @@ impl Repl {
                             if live { "running" } else { "done" },
                             job.cmd
                         ));
+                        if let Ok(buf) = job.output.lock() {
+                            lines.extend(latest(&buf));
+                        }
                     }
                 }
                 if let ReplOutput::Tui(st) = &out
@@ -222,101 +226,6 @@ impl Repl {
                 } else {
                     for l in &lines {
                         out.println(l);
-                    }
-                }
-            }
-            "/bashes" => {
-                use dcode_ai_common::event::BackgroundJobStatus as S;
-                let jobs = self.runtime.background_jobs();
-                let arg = rest.trim();
-                if let Some(id) = arg
-                    .strip_prefix("kill")
-                    .map(str::trim)
-                    .and_then(|n| n.parse::<u32>().ok())
-                {
-                    if jobs.stop(id) {
-                        if let ReplOutput::Tui(st) = &out
-                            && let Ok(mut g) = st.lock()
-                        {
-                            g.background_shells.remove(&id);
-                        }
-                        out.println(&format!("[bashes] stopped job {id}"));
-                    } else {
-                        out.eprintln(&format!("[bashes] no background job {id}"));
-                    }
-                    return Ok(true);
-                }
-                let list = jobs.list();
-                if list.is_empty() {
-                    out.println(
-                        "[bashes] no background shells. The agent starts them with run_background.",
-                    );
-                    return Ok(true);
-                }
-                let mut lines = Vec::new();
-                for job in &list {
-                    let status = match (job.status, job.exit_code) {
-                        (S::Running, _) => "running".to_string(),
-                        (S::Completed, c) | (S::Failed, c) => match c {
-                            Some(c) => format!("exited {c}"),
-                            None => "failed".to_string(),
-                        },
-                        (S::Stopped, _) => "stopped".to_string(),
-                    };
-                    lines.push(format!("[{}] {status}  $ {}", job.id, job.command));
-                    for l in dcode_ai_core::tools::background_exec::output_tail(&job.output)
-                        .lines()
-                        .rev()
-                        .take(6)
-                        .collect::<Vec<_>>()
-                        .into_iter()
-                        .rev()
-                    {
-                        lines.push(format!("    {l}"));
-                    }
-                    lines.push(String::new());
-                }
-                lines.push("/bashes kill <id> stops a job".into());
-                if let ReplOutput::Tui(st) = &out {
-                    if let Ok(mut g) = st.lock() {
-                        g.open_info_modal("Background shells", lines);
-                    }
-                } else {
-                    for l in lines {
-                        out.println(&l);
-                    }
-                }
-            }
-            "/ps" => {
-                // Drop finished+empty handles; report status.
-                if self.background_jobs.is_empty() {
-                    out.println("[ps] no background jobs. Start one with /run-bg <cmd>");
-                } else {
-                    let mut lines = vec!["Background jobs:".to_string(), String::new()];
-                    for job in &self.background_jobs {
-                        let running = !job.done.load(std::sync::atomic::Ordering::SeqCst);
-                        let status = if running { "running" } else { "done" };
-                        lines.push(format!("[{}] {status}  $ {}", job.id, job.cmd));
-                        // Show the latest output (tail) for both running and
-                        // finished jobs, so re-running /ps tracks live progress.
-                        if let Ok(buf) = job.output.lock() {
-                            let all: Vec<&str> = buf.lines().collect();
-                            let start = all.len().saturating_sub(8);
-                            for l in &all[start..] {
-                                lines.push(format!("    {l}"));
-                            }
-                        }
-                    }
-                    lines.push(String::new());
-                    lines.push("/stop <id> to kill · /stop all to clear".into());
-                    if let ReplOutput::Tui(st) = &out {
-                        if let Ok(mut g) = st.lock() {
-                            g.open_info_modal("background jobs", lines.clone());
-                        }
-                    } else {
-                        for l in &lines {
-                            out.println(l);
-                        }
                     }
                 }
             }
@@ -476,54 +385,6 @@ impl Repl {
                         },
                         Err(_) => out.eprintln("[input] usage: /input <id> <text>"),
                     }
-                }
-            }
-            "/side" => {
-                // Ephemeral aside: snapshot the conversation context, let the
-                // user have a throwaway exchange, then `/side end` restores the
-                // main thread's context (the aside is discarded from the model's
-                // memory). The aside stays visible in the transcript for
-                // reference. Supports nesting.
-                let sub = rest.trim().to_ascii_lowercase();
-                if sub == "end" || sub == "return" || sub == "back" {
-                    match self.side_snapshots.pop() {
-                        Some(saved) => {
-                            self.runtime.restore_messages(saved);
-                            let depth = self.side_snapshots.len();
-                            if let ReplOutput::Tui(st) = &out
-                                && let Ok(mut g) = st.lock()
-                            {
-                                g.push_block(DisplayBlock::System(
-                                    "↩ returned from side conversation — main context restored."
-                                        .into(),
-                                ));
-                                g.touch_transcript();
-                            }
-                            out.println(&format!(
-                                "[side] returned to main thread{}",
-                                if depth > 0 {
-                                    format!(" ({depth} aside(s) still open)")
-                                } else {
-                                    String::new()
-                                }
-                            ));
-                        }
-                        None => {
-                            out.eprintln("[side] not in a side conversation (start one with /side)")
-                        }
-                    }
-                } else {
-                    self.side_snapshots.push(self.runtime.snapshot_messages());
-                    if let ReplOutput::Tui(st) = &out
-                        && let Ok(mut g) = st.lock()
-                    {
-                        g.push_block(DisplayBlock::System(
-                            "⤷ side conversation started (ephemeral) — use /side end to return; the aside won't affect the main thread."
-                                .into(),
-                        ));
-                        g.touch_transcript();
-                    }
-                    out.println("[side] side conversation started — /side end to return");
                 }
             }
             "/delete" => {
@@ -1171,6 +1032,16 @@ fn is_app_generated_prompt(text: &str) -> bool {
     ];
     let t = text.trim_start();
     PREFIXES.iter().any(|p| t.starts_with(p))
+}
+
+/// The last lines a job printed, set in under it.
+fn latest(output: &str) -> Vec<String> {
+    let tail = dcode_ai_core::tools::background_exec::output_tail(output);
+    let all: Vec<&str> = tail.lines().collect();
+    all[all.len().saturating_sub(6)..]
+        .iter()
+        .map(|l| format!("         {l}"))
+        .collect()
 }
 
 #[cfg(test)]

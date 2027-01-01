@@ -642,7 +642,7 @@ fn doctor_json_reports_provider_readiness_for_all_backends() {
 default = "anthropic"
 
 [provider.anthropic]
-model = "claude-sonnet-5-5"
+model = "claude-sonnet-5-6"
 "#,
     );
 
@@ -669,7 +669,7 @@ model = "claude-sonnet-5-5"
             .contains("dcode-ai")
     );
     assert_eq!(payload["provider"], "Claude");
-    assert_eq!(payload["default_model"], "claude-sonnet-5-5");
+    assert_eq!(payload["default_model"], "claude-sonnet-5-6");
     let providers = payload["providers"].as_array().expect("providers array");
     // Claude, Copilot, the local model server, Codex (ChatGPT) and OpenRouter.
     assert_eq!(providers.len(), 5);

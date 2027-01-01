@@ -1,10 +1,10 @@
 //! Commands from Claude Code's set: `/focus` (`/brief`), `/color`,
-//! `/subtask`, `/advisor`, `/autofix-pr`, `/auto-mode-setup`,
+//! `/advisor`, `/autofix-pr`, `/auto-mode-setup`,
 //! `/team-onboarding`, `/skill-doctor`.
 
 use super::*;
 
-/// `/subtask`: a background sub-agent with the whole conversation.
+/// `/btw --task`: a background sub-agent with the whole conversation.
 pub(crate) const SUBTASK_PROMPT: &str = "Hand the task below to a background sub-agent and don't do it yourself: call `spawn_subagent` with `fork: true` (it gets this whole conversation), `run_in_background: true`, and the task written out so it stands on its own (what to do, where, what done looks like). Then say in one line that it started and end your turn — its result comes back as a notification; when it does, tell me what it found or changed.
 
 The task: ";
@@ -158,22 +158,6 @@ impl Repl {
                     g.touch_transcript();
                 }
             }
-            "/motion" => {
-                let on = match rest.trim() {
-                    "on" => true,
-                    "off" => false,
-                    _ => crate::tui::motion::reduced(),
-                };
-                crate::tui::motion::set_reduced(!on);
-                say(
-                    &out,
-                    if on {
-                        "Animations on: spinners, and replies line by line".into()
-                    } else {
-                        "Animations off (reduced motion): still markers, replies shown at once · keep it with [ui] animations = false".into()
-                    },
-                );
-            }
             "/color" => {
                 let ReplOutput::Tui(st) = &out else {
                     out.eprintln("/color needs the interactive TUI");
@@ -199,13 +183,6 @@ impl Repl {
                     },
                 };
                 say(&out, line);
-            }
-            "/subtask" => {
-                if rest.trim().is_empty() {
-                    out.println("usage: /subtask <task> — a background agent with this conversation does it; you keep working");
-                    return Ok(true);
-                }
-                self.run_preset(SUBTASK_PROMPT, rest, out).await?;
             }
             "/advisor" => {
                 let arg = rest.trim();

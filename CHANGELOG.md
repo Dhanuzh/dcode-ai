@@ -1,5 +1,30 @@
 # Changelog
 
+## 1.3.25 — 2027-01-01
+
+### Added
+- **`/video <what it should show>`:** the agent writes an animated web page about your project, looks at stills of it, and renders it to an MP4. This is how coding agents make videos; here it needs no Node. A hidden browser shows the page at the exact time of each frame, so motion is smooth on any machine. The page has no network and can read only the project's files. `/video setup` downloads ffmpeg.
+- `/talk voice add <name>` downloads a natural Piper voice; `/talk voice add` lists them.
+
+### Removed
+- **The screen recorder and video editor** (`/record` and the old `/video` commands), replaced by the new `/video`. Videos you already made stay in `.dcode-ai/videos/`.
+- **The Slack and Teams bots** (`dcode-ai slack`, `dcode-ai teams`, `/slack`, `/teams`). The agent can still drive the Slack and Teams apps.
+- **Achievements**, and the card `/recap` drew: it is two lines of text now.
+- `/motion`: `[ui] animations = false` turns animations off, and a screen reader still does so by itself.
+
+### Changed
+- **Fewer commands that overlap.** The old names still work when typed:
+  - `/tasks` is also `/ps` and `/bashes`, and shows each job's latest output.
+  - `/usage` is also `/cost` and `/stats` (`/usage today|week|month`, `/usage stats`).
+  - `/btw` is also `/side` (`/btw chat`, `/btw end`) and `/subtask` (`/btw --task <task>`).
+- **The current Claude models:** Opus 5.6 is the default, and `opus`, `sonnet` and `fable` mean Opus 5.6, Sonnet 5.6 and Fable 5.2. If your config still names the model before, it moves to the new one once and dcode-ai tells you. The price is the same or lower. `/models claude-opus-5-5` goes back, and that choice stays.
+- Opus 5.6 and Fable 5.2 need 30-day data retention on Anthropic's side. An organization with zero data retention can stay on `claude-opus-5-5`.
+- `/models` lists the full names and versions when Claude runs through Claude Code, instead of only `opus`, `sonnet` and `haiku`.
+
+### Fixed
+- With the direct Claude API, the 5.6 models refuse a conversation whose earlier part changed, as it does after compaction. dcode-ai now asks for the old thinking to be dropped instead.
+- Cost estimates count cached input at the newer models' lower price.
+
 ## 1.3.24 — 2027-01-01
 
 ### Added

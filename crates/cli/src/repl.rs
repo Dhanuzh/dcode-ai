@@ -708,14 +708,10 @@ pub struct Repl {
     /// Scheduled runs going right now: schedule id, session id, process.
     /// (schedule id, session, process, worktree branch).
     schedule_runs: Vec<(u32, String, std::process::Child, Option<String>)>,
-    /// `/slack on`: answering Slack mentions.
-    slack: Option<tokio::task::JoinHandle<()>>,
-    /// `/teams on`: answering Teams mentions.
-    teams: Option<tokio::task::JoinHandle<()>>,
     /// When the schedules were last looked at.
     schedules_checked: Option<std::time::Instant>,
     next_job_id: u32,
-    /// Stack of message snapshots for ephemeral `/side` asides (supports nesting).
+    /// Stack of message snapshots for ephemeral `/btw chat` asides (supports nesting).
     side_snapshots: Vec<Vec<dcode_ai_common::message::Message>>,
     /// Sender into the TUI command loop (background tasks queue follow-ups).
     self_cmd_tx: Option<tokio::sync::mpsc::UnboundedSender<TuiCmd>>,
@@ -785,8 +781,6 @@ impl Repl {
             current_agent_label,
             background_jobs: Vec::new(),
             schedule_runs: Vec::new(),
-            slack: None,
-            teams: None,
             schedules_checked: None,
             next_job_id: 1,
             side_snapshots: Vec::new(),
@@ -1324,6 +1318,15 @@ impl Repl {
             .strip_prefix(command)
             .map(str::trim)
             .unwrap_or_default();
+        // Merged commands still answer to their old names.
+        let merged = crate::slash_commands::current_name(command, rest);
+        let (command, rest) = match &merged {
+            Some((c, r)) => {
+                parts = r.split_whitespace();
+                (*c, r.as_str())
+            }
+            None => (command, rest),
+        };
 
         match command {
             "/q" | "/quit" | "/exit" => return Ok(false),
@@ -1341,18 +1344,16 @@ impl Repl {
                 );
                 return Ok(false);
             }
-            "/stop" | "/run-bg" | "/bashes" | "/tasks" | "/ps" | "/session-name" | "/rename"
-            | "/rewind" | "/clear" | "/undo" | "/redo" | "/fork" | "/approve" | "/input"
-            | "/side" | "/delete" | "/compact" | "/logs" | "/attach" | "/sessions"
-            | "/sessions-clean" | "/new" | "/export" | "/share" | "/retry" | "/cd" | "/project"
-            | "/import" | "/history" => {
+            "/stop" | "/run-bg" | "/tasks" | "/session-name" | "/rename" | "/rewind" | "/clear"
+            | "/undo" | "/redo" | "/fork" | "/approve" | "/input" | "/delete" | "/compact"
+            | "/logs" | "/attach" | "/sessions" | "/sessions-clean" | "/new" | "/export"
+            | "/share" | "/retry" | "/cd" | "/project" | "/import" | "/history" => {
                 return self.cmd_session(input, command, rest, parts, out).await;
             }
             "/help" | "/keymaps" | "/status" | "/context" | "/diff" | "/copy" | "/dashboard"
-            | "/split" | "/term" | "/terminal" | "/dash" | "/transcript" | "/cost" | "/usage"
-            | "/release-notes" | "/goals" | "/todos" | "/stats" | "/insights" | "/doctor"
-            | "/map" | "/feedback" | "/bugreport" | "/budget" | "/pin" | "/pins" | "/unpin"
-            | "/recap" => {
+            | "/split" | "/term" | "/terminal" | "/dash" | "/transcript" | "/usage"
+            | "/release-notes" | "/goals" | "/todos" | "/insights" | "/doctor" | "/map"
+            | "/feedback" | "/bugreport" | "/budget" | "/pin" | "/pins" | "/unpin" | "/recap" => {
                 return self.cmd_info(input, command, rest, parts, out).await;
             }
             "/agent" | "/update" | "/vim" | "/permissions" | "/permission-bypass" | "/models"
@@ -1368,16 +1369,24 @@ impl Repl {
             | "/hooks" | "/init" | "/ide" => {
                 return self.cmd_ext(input, command, rest, parts, out).await;
             }
-            "/office" | "/timeline" | "/auto" | "/diagram" | "/talk" | "/standup" | "/slack"
-            | "/teams" | "/detach" | "/files" | "/sounds" | "/speak" | "/watch" | "/handoff"
-            | "/invite" | "/chat" | "/todo" | "/people" | "/kick" | "/call" | "/mute"
-            | "/hangup" => {
+            "/office" | "/timeline" | "/auto" | "/diagram" | "/talk" | "/standup" | "/detach"
+            | "/files" | "/sounds" | "/speak" | "/watch" | "/handoff" | "/invite" | "/chat"
+            | "/todo" | "/people" | "/kick" | "/call" | "/mute" | "/hangup" => {
                 return self.cmd_team(input, command, rest, parts, out).await;
             }
             "/loop" => self.cmd_loop(rest, &out),
-            "/focus" | "/brief" | "/color" | "/motion" | "/subtask" | "/advisor"
-            | "/autofix-pr" | "/auto-mode-setup" | "/team-onboarding" | "/skill-doctor" => {
+            "/focus" | "/brief" | "/color" | "/advisor" | "/autofix-pr" | "/auto-mode-setup"
+            | "/team-onboarding" | "/skill-doctor" => {
                 return self.cmd_more(command, rest, out).await;
+            }
+            "/btw" if matches!(rest, "chat" | "end") => self.side_chat(rest == "end", &out),
+            "/btw" if rest.starts_with("--task") => {
+                let task = rest.trim_start_matches("--task").trim();
+                if task.is_empty() {
+                    out.println("usage: /btw --task <task> — a background agent with this conversation does it; you keep working");
+                } else {
+                    self.run_preset(cmd_more::SUBTASK_PROMPT, task, out).await?;
+                }
             }
             "/btw" => {
                 if let ReplOutput::Tui(st) = &out {
@@ -1401,7 +1410,7 @@ impl Repl {
             "/verify" | "/second-opinion" | "/security-review" | "/pr-comments" | "/goal"
             | "/plan" | "/grill" | "/workflows" | "/sidekick" | "/review" | "/fix" | "/test"
             | "/image" | "/run" | "/web" | "/commit" | "/board" | "/schedule" | "/fleet"
-            | "/bestof" | "/dive" | "/tour" | "/replay" | "/record" | "/video" => {
+            | "/bestof" | "/dive" | "/tour" | "/replay" | "/video" => {
                 return self.cmd_work(input, command, rest, parts, out).await;
             }
             _ => {
@@ -1417,6 +1426,52 @@ impl Repl {
         }
 
         Ok(true)
+    }
+
+    /// `/btw chat` starts a conversation on the side, `/btw end` goes back.
+    fn side_chat(&mut self, end: bool, out: &ReplOutput<'_>) {
+        // Ephemeral aside: snapshot the conversation context, let the
+        // user have a throwaway exchange, then `/btw end` restores the
+        // main thread's context (the aside is discarded from the model's
+        // memory). The aside stays visible in the transcript for
+        // reference. Supports nesting.
+        if end {
+            match self.side_snapshots.pop() {
+                Some(saved) => {
+                    self.runtime.restore_messages(saved);
+                    let depth = self.side_snapshots.len();
+                    if let ReplOutput::Tui(st) = out
+                        && let Ok(mut g) = st.lock()
+                    {
+                        g.push_block(DisplayBlock::System(
+                            "↩ returned from side conversation — main context restored.".into(),
+                        ));
+                        g.touch_transcript();
+                    }
+                    out.println(&format!(
+                        "[btw] returned to main thread{}",
+                        if depth > 0 {
+                            format!(" ({depth} aside(s) still open)")
+                        } else {
+                            String::new()
+                        }
+                    ));
+                }
+                None => out.eprintln("[btw] not in a side conversation (start one with /btw chat)"),
+            }
+        } else {
+            self.side_snapshots.push(self.runtime.snapshot_messages());
+            if let ReplOutput::Tui(st) = &out
+                && let Ok(mut g) = st.lock()
+            {
+                g.push_block(DisplayBlock::System(
+                    "⤷ side conversation started (ephemeral) — use /btw end to return; the aside won't affect the main thread."
+                        .into(),
+                ));
+                g.touch_transcript();
+            }
+            out.println("[btw] side conversation started — /btw end to return");
+        }
     }
 
     /// Opens the Dive panel (TUI only, unless `/dive panel off`), or shows it
@@ -1806,6 +1861,14 @@ impl Repl {
             text.push_str("\n  /release-notes for everything");
             g.push_block(crate::tui::state::DisplayBlock::System(text));
         }
+        // A newer Claude model took the saved one's place: said once.
+        if let Some((from, to)) = dcode_ai_common::config::take_model_upgrade()
+            && let Ok(mut g) = tui_state.lock()
+        {
+            g.push_block(crate::tui::state::DisplayBlock::System(format!(
+                "✓ Your Claude model is now {to} (it replaces {from}) · to go back: /models {from}"
+            )));
+        }
         // sudo in agent / `!` commands asks through the TUI's password popup.
         crate::askpass::start(tui_state.clone());
         // A sign-in about to lapse (checked once a day, in the background).
@@ -1848,7 +1911,7 @@ impl Repl {
                         crate::tui::motion::set_reduced(true);
                         if let Ok(mut g) = st.lock() {
                             g.push_block(DisplayBlock::System(
-                                "Screen reader found: animations are off (/motion on turns them back on)".into(),
+                                "Screen reader found: animations are off ([ui] animations = false keeps them off)".into(),
                             ));
                             g.touch_transcript();
                         }
@@ -1862,27 +1925,6 @@ impl Repl {
         // `dcode-ai join <id>` on this machine: a private local invite (full
         // interface, calls; no knock — only this user can read its key).
         self.start_local_invite().await;
-        // Achievements earned since last time: a quiet toast, once each.
-        {
-            let (ws, st) = (
-                self.runtime.workspace_root().to_path_buf(),
-                tui_state.clone(),
-            );
-            tokio::spawn(async move {
-                let fresh =
-                    tokio::task::spawn_blocking(move || dcode_ai_cli::recap::new_achievements(&ws))
-                        .await
-                        .unwrap_or_default();
-                if !fresh.is_empty()
-                    && let Ok(mut g) = st.lock()
-                {
-                    g.show_toast(
-                        format!("Achievement: {} (/recap)", fresh.join(" · ")),
-                        crate::tui::state::ToastKind::Success,
-                    );
-                }
-            });
-        }
         // The team chat box sends straight away, even mid-turn.
         if let (Some(tx), Ok(mut g)) = (self.runtime.event_tx(), tui_state.lock()) {
             let name = dcode_ai_cli::people::my_name(self.runtime.workspace_root());

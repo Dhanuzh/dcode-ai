@@ -1290,53 +1290,6 @@ impl Repl {
                     if on { "on" } else { "off" }
                 ));
             }
-            "/slack" => match rest.trim() {
-                "off" | "stop" => {
-                    if let Some(h) = self.slack.take() {
-                        h.abort();
-                        out.println("[slack] stopped answering");
-                    } else {
-                        out.println("[slack] not running");
-                    }
-                }
-                "on" | "" => {
-                    if self.slack.as_ref().is_some_and(|h| !h.is_finished()) {
-                        out.println("[slack] already answering — /slack off stops it");
-                        return Ok(true);
-                    }
-                    let Some(cfg) = dcode_ai_cli::slack::SlackConfig::load() else {
-                        out.println(
-                            "[slack] not set up — run `dcode-ai slack setup` in a terminal first",
-                        );
-                        return Ok(true);
-                    };
-                    let report: dcode_ai_cli::slack::Report = match &out {
-                        ReplOutput::Tui(st) => {
-                            let st = (*st).clone();
-                            std::sync::Arc::new(move |s: String| {
-                                if let Ok(mut g) = st.lock() {
-                                    g.push_block(crate::tui::state::DisplayBlock::System(format!(
-                                        "[slack] {s}"
-                                    )));
-                                    g.touch_transcript();
-                                }
-                            })
-                        }
-                        ReplOutput::Stdio => {
-                            std::sync::Arc::new(|s: String| eprintln!("[slack] {s}"))
-                        }
-                    };
-                    let ws = self.runtime.workspace_root().to_path_buf();
-                    let r2 = report.clone();
-                    self.slack = Some(tokio::spawn(async move {
-                        if let Err(e) = dcode_ai_cli::slack::serve(cfg, ws, r2.clone()).await {
-                            r2(format!("stopped: {e}"));
-                        }
-                    }));
-                    out.println("[slack] answering @dcode-ai mentions about this project (read-only) for the people you allowed · /slack off stops");
-                }
-                _ => out.println("usage: /slack on|off — set up once with `dcode-ai slack setup`"),
-            },
             "/detach" => {
                 if std::env::var_os(dcode_ai_cli::host::HOSTED_ENV).is_some() {
                     use std::io::Write;
@@ -1347,53 +1300,6 @@ impl Repl {
                     out.println("[detach] this session isn't running in the background, so closing the terminal ends it — `[session] keep_running = true` (Linux/macOS) makes new sessions outlive the terminal");
                 }
             }
-            "/teams" => match rest.trim() {
-                "off" | "stop" => {
-                    if let Some(h) = self.teams.take() {
-                        h.abort();
-                        out.println("[teams] stopped answering");
-                    } else {
-                        out.println("[teams] not running");
-                    }
-                }
-                "on" | "" => {
-                    if self.teams.as_ref().is_some_and(|h| !h.is_finished()) {
-                        out.println("[teams] already answering — /teams off stops it");
-                        return Ok(true);
-                    }
-                    let Some(cfg) = dcode_ai_cli::teams::TeamsConfig::load() else {
-                        out.println(
-                            "[teams] not set up — run `dcode-ai teams setup` in a terminal first",
-                        );
-                        return Ok(true);
-                    };
-                    let report: dcode_ai_cli::slack::Report = match &out {
-                        ReplOutput::Tui(st) => {
-                            let st = (*st).clone();
-                            std::sync::Arc::new(move |s: String| {
-                                if let Ok(mut g) = st.lock() {
-                                    g.push_block(crate::tui::state::DisplayBlock::System(format!(
-                                        "[teams] {s}"
-                                    )));
-                                    g.touch_transcript();
-                                }
-                            })
-                        }
-                        ReplOutput::Stdio => {
-                            std::sync::Arc::new(|s: String| eprintln!("[teams] {s}"))
-                        }
-                    };
-                    let ws = self.runtime.workspace_root().to_path_buf();
-                    let r2 = report.clone();
-                    self.teams = Some(tokio::spawn(async move {
-                        if let Err(e) = dcode_ai_cli::teams::serve(cfg, ws, r2.clone()).await {
-                            r2(format!("stopped: {e}"));
-                        }
-                    }));
-                    out.println("[teams] answering @dcode-ai mentions about this project (read-only) for the people you allowed — keep your tunnel running · /teams off stops");
-                }
-                _ => out.println("usage: /teams on|off — set up once with `dcode-ai teams setup`"),
-            },
             "/talk" | "/standup" => {
                 let mut model = self
                     .runtime
@@ -1407,6 +1313,24 @@ impl Repl {
                 if command == "/talk" && (sub == "voice" || sub.starts_with("voice ")) {
                     let want = sub.trim_start_matches("voice").trim();
                     use crate::tui::notify;
+                    if let Some(name) = want.strip_prefix("add").map(str::trim) {
+                        use dcode_ai_cli::ffmpeg_setup as setup;
+                        if name.is_empty() {
+                            out.println("[talk] natural voices to download (Piper, 20–110 MB) — /talk voice add <name>:");
+                            for (n, what) in setup::VOICES {
+                                out.println(&format!("[talk]   {n:<36} {what}"));
+                            }
+                            return Ok(true);
+                        }
+                        let progress = |s: String| out.println(&format!("[talk] {s}"));
+                        match setup::install_piper_voice(name, progress).await {
+                            Ok(_) => out.println(&format!(
+                                "[talk] {name} is installed — /talk voice {name} uses it"
+                            )),
+                            Err(e) => out.eprintln(&format!("[talk] {e}")),
+                        }
+                        return Ok(true);
+                    }
                     let (piper, windows) = tokio::task::spawn_blocking(|| {
                         (notify::piper_voices(), notify::windows_voices())
                     })
@@ -1423,7 +1347,7 @@ impl Repl {
                         if piper.is_empty() && windows.is_empty() {
                             out.println("[talk]   (only the system voice here)");
                         }
-                        out.println("[talk] other languages get a voice of their own when one is installed (Piper voices: /video voices)");
+                        out.println("[talk] other languages get a voice of their own when one is installed (/talk voice add lists them)");
                         return Ok(true);
                     }
                     let pick = if want == "system" || want == "default" {
@@ -1447,7 +1371,7 @@ impl Repl {
                             Ok(()) => out.println(&format!("[talk] replies are read by {v} from now on")),
                             Err(e) => out.eprintln(&format!("[talk] {e}")),
                         },
-                        None => out.println(&format!("[talk] no voice called {want} here — /talk voice lists them (Piper voices are added with /video setup voice <name>)")),
+                        None => out.println(&format!("[talk] no voice called {want} here — /talk voice lists them (/talk voice add <name> downloads one)")),
                     }
                     return Ok(true);
                 }

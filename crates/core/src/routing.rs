@@ -124,7 +124,7 @@ pub fn defaults_for(provider: &str, current_local_model: &str) -> Routing {
         },
         _ => Routing {
             cheap: "claude-haiku-5-5".into(),
-            strong: "claude-opus-5-5".into(),
+            strong: "claude-opus-5-6".into(),
         },
     }
 }
@@ -160,10 +160,10 @@ mod tests {
 
     #[test]
     fn auto_and_defaults() {
-        assert!(is_auto("Auto") && !is_auto("claude-opus-5-5"));
+        assert!(is_auto("Auto") && !is_auto("claude-opus-5-6"));
         let r = defaults_for("anthropic", "");
         assert_eq!(r.model(Tier::Cheap), "claude-haiku-5-5");
-        assert_eq!(r.model(Tier::Strong), "claude-opus-5-5");
+        assert_eq!(r.model(Tier::Strong), "claude-opus-5-6");
         let l = defaults_for("local", "qwen3-coder");
         assert_eq!(l.cheap, l.strong);
     }

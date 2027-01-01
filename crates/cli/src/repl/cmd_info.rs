@@ -57,8 +57,7 @@ impl Repl {
                     "  /config            Show runtime config".into(),
                     "  /doctor            Run config checks".into(),
                     "  /diff              Show recent file changes".into(),
-                    "  /cost              Show token usage".into(),
-                    "  /stats             Session statistics".into(),
+                    "  /usage             Tokens and cost (today|week|month|stats)".into(),
                     "  /exit              Exit repl".into(),
                     String::new(),
                     "KEYBOARD SHORTCUTS:".into(),
@@ -486,9 +485,7 @@ impl Repl {
                     out.println("[transcript] available in TUI mode");
                 }
             }
-            "/cost" | "/usage"
-                if matches!(rest.trim(), "today" | "day" | "week" | "month" | "7" | "30") =>
-            {
+            "/usage" if matches!(rest.trim(), "today" | "day" | "week" | "month" | "7" | "30") => {
                 let days = match rest.trim() {
                     "today" | "day" => 1,
                     "week" | "7" => 7,
@@ -523,7 +520,45 @@ impl Repl {
                     }
                 }
             }
-            "/cost" | "/usage" => {
+            "/usage" if rest.trim() == "stats" => {
+                let snapshot = self.runtime.snapshot();
+                let session_line = snapshot
+                    .session_name
+                    .as_ref()
+                    .map(|name| format!("Session:     {} ({})", name, snapshot.id))
+                    .unwrap_or_else(|| format!("Session:     {}", snapshot.id));
+                let mut lines = vec![
+                    session_line,
+                    format!("Model:       {}", self.runtime.model()),
+                    format!("Agent:       @{}", self.agent_profile.label()),
+                    format!("Permission:  {:?}", self.runtime.permission_mode()),
+                    format!("Children:    {}", snapshot.child_session_ids.len()),
+                    format!(
+                        "Memory:      {}",
+                        self.runtime.memory_store_path().display()
+                    ),
+                    String::new(),
+                ];
+                // Across sessions and projects, from the local usage log.
+                let history = dcode_ai_runtime::usage_log::log_path()
+                    .map(|p| dcode_ai_runtime::usage_log::load(&p))
+                    .unwrap_or_default();
+                lines.extend(dcode_ai_runtime::usage_log::summary_lines(
+                    &history,
+                    jiff::ZonedDateTime::now().date(),
+                    14,
+                ));
+                if let ReplOutput::Tui(st) = &out {
+                    if let Ok(mut g) = st.lock() {
+                        g.open_info_modal("stats", lines);
+                    }
+                } else {
+                    for l in &lines {
+                        out.println(l);
+                    }
+                }
+            }
+            "/usage" => {
                 let model = self.runtime.model().to_string();
                 let window =
                     dcode_ai_runtime::model_limits::effective_context_window(&model) as u64;
@@ -666,44 +701,6 @@ impl Repl {
                     ),
                 }
             }
-            "/stats" => {
-                let snapshot = self.runtime.snapshot();
-                let session_line = snapshot
-                    .session_name
-                    .as_ref()
-                    .map(|name| format!("Session:     {} ({})", name, snapshot.id))
-                    .unwrap_or_else(|| format!("Session:     {}", snapshot.id));
-                let mut lines = vec![
-                    session_line,
-                    format!("Model:       {}", self.runtime.model()),
-                    format!("Agent:       @{}", self.agent_profile.label()),
-                    format!("Permission:  {:?}", self.runtime.permission_mode()),
-                    format!("Children:    {}", snapshot.child_session_ids.len()),
-                    format!(
-                        "Memory:      {}",
-                        self.runtime.memory_store_path().display()
-                    ),
-                    String::new(),
-                ];
-                // Across sessions and projects, from the local usage log.
-                let history = dcode_ai_runtime::usage_log::log_path()
-                    .map(|p| dcode_ai_runtime::usage_log::load(&p))
-                    .unwrap_or_default();
-                lines.extend(dcode_ai_runtime::usage_log::summary_lines(
-                    &history,
-                    jiff::ZonedDateTime::now().date(),
-                    14,
-                ));
-                if let ReplOutput::Tui(st) = &out {
-                    if let Ok(mut g) = st.lock() {
-                        g.open_info_modal("stats", lines);
-                    }
-                } else {
-                    for l in &lines {
-                        out.println(l);
-                    }
-                }
-            }
             "/insights" => {
                 let this_session = matches!(rest.trim(), "session" | "this");
                 let dir = self
@@ -769,50 +766,13 @@ impl Repl {
             // ── /feedback ─────────────────────────────────────────────────────
             "/recap" => {
                 let ws = self.runtime.workspace_root().to_path_buf();
-                let r = tokio::task::spawn_blocking(move || {
-                    let (d, t) = (
-                        dcode_ai_cli::recap::today(&ws),
-                        dcode_ai_cli::recap::totals(&ws),
-                    );
-                    let files = dcode_ai_cli::recap::write_card(&ws, &d, &t);
-                    (dcode_ai_cli::recap::lines(&d, &t), files)
+                let lines = tokio::task::spawn_blocking(move || {
+                    use dcode_ai_cli::recap;
+                    recap::lines(&recap::today(&ws), &recap::totals(&ws))
                 })
-                .await;
-                match r {
-                    Ok((lines, files)) => {
-                        for l in lines {
-                            out.println(&format!("[recap] {l}"));
-                        }
-                        match files {
-                            Ok(files) => {
-                                for f in &files {
-                                    out.println(&format!("[recap] {}", f.display()));
-                                }
-                                // The card opens sharp in the picture viewer;
-                                // the terminal's half-block preview only when
-                                // it can't (no desktop, over SSH).
-                                let opened = !rest.split_whitespace().any(|w| w == "--inline")
-                                    && files.first().is_some_and(|png| {
-                                        std::env::var_os("SSH_CONNECTION").is_none()
-                                            && dcode_ai_cli::ffmpeg_setup::open(png).is_ok()
-                                    });
-                                if opened {
-                                    out.println("[recap] opened the card in your picture viewer (/recap --inline shows it here)");
-                                } else if let Some(png) = files.first()
-                                    && let ReplOutput::Tui(st) = out
-                                    && let Some(rows) = super::cmd_work::picture_rows(png, 100)
-                                    && let Ok(mut g) = st.lock()
-                                {
-                                    g.push_block(crate::tui::state::DisplayBlock::Picture {
-                                        title: "today".into(),
-                                        rows,
-                                    });
-                                }
-                            }
-                            Err(e) => out.eprintln(&format!("[recap] {e}")),
-                        }
-                    }
-                    Err(e) => out.eprintln(&format!("[recap] {e}")),
+                .await?;
+                for l in lines {
+                    out.println(&format!("[recap] {l}"));
                 }
             }
             "/pin" | "/pins" | "/unpin" => {

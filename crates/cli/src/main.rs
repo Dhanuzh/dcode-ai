@@ -577,17 +577,6 @@ enum Command {
         #[arg(last = true)]
         args: Vec<String>,
     },
-    /// Answer `@dcode-ai` questions about this project in Slack (read-only).
-    Slack {
-        #[command(subcommand)]
-        command: SlackCmd,
-    },
-    /// Answer `@dcode-ai` questions about this project in Microsoft Teams
-    /// (read-only; an outgoing webhook through a tunnel).
-    Teams {
-        #[command(subcommand)]
-        command: SlackCmd,
-    },
     /// A session as a terminal recording (asciinema `.cast`; `--gif` with
     /// agg; `--play` plays it here).
     Replay {
@@ -610,14 +599,6 @@ enum BgCmd {
     Attach { id: Option<String> },
     /// Stop one.
     Kill { id: String },
-}
-
-#[derive(clap::Subcommand, Debug)]
-enum SlackCmd {
-    /// Create the Slack app and save its tokens.
-    Setup,
-    /// Answer mentions in this folder until stopped.
-    Serve,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -1676,19 +1657,6 @@ async fn try_main() -> anyhow::Result<()> {
         Some(Command::Auth) => {
             oauth_login::show_auth_status()?;
         }
-        Some(Command::Teams { command }) => match command {
-            SlackCmd::Setup => dcode_ai_cli::teams::setup().await?,
-            SlackCmd::Serve => {
-                let Some(cfg) = dcode_ai_cli::teams::TeamsConfig::load() else {
-                    anyhow::bail!("run `dcode-ai teams setup` first");
-                };
-                let report: dcode_ai_cli::slack::Report =
-                    std::sync::Arc::new(|s: String| eprintln!("[teams] {s}"));
-                dcode_ai_cli::teams::serve(cfg, workspace_root.clone(), report)
-                    .await
-                    .map_err(|e| anyhow::anyhow!(e))?;
-            }
-        },
         Some(Command::HostRun {
             id,
             cols,
@@ -1763,19 +1731,6 @@ async fn try_main() -> anyhow::Result<()> {
                 println!("Background sessions need Linux or macOS for now.");
             }
         }
-        Some(Command::Slack { command }) => match command {
-            SlackCmd::Setup => dcode_ai_cli::slack::setup().await?,
-            SlackCmd::Serve => {
-                let Some(cfg) = dcode_ai_cli::slack::SlackConfig::load() else {
-                    anyhow::bail!("run `dcode-ai slack setup` first");
-                };
-                let report: dcode_ai_cli::slack::Report =
-                    std::sync::Arc::new(|s: String| eprintln!("[slack] {s}"));
-                dcode_ai_cli::slack::serve(cfg, workspace_root.clone(), report)
-                    .await
-                    .map_err(|e| anyhow::anyhow!(e))?;
-            }
-        },
         Some(Command::Replay {
             session,
             gif,

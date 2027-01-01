@@ -829,6 +829,9 @@ mod tests {
     #[test]
     fn claude_family_detection() {
         for m in [
+            "claude-opus-5-6",
+            "claude-sonnet-5-6",
+            "claude-fable-5-2",
             "claude-opus-5-5",
             "claude-sonnet-5-5",
             "claude-haiku-5-5",

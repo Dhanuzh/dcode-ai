@@ -85,6 +85,26 @@ const PRICING: &[ModelPricing] = &[
         output_per_mtok: 50.0,
     },
     ModelPricing {
+        pattern: "claude-fable-5-2",
+        input_per_mtok: 8.0,
+        output_per_mtok: 40.0,
+    },
+    ModelPricing {
+        pattern: "claude-mythos-5-2",
+        input_per_mtok: 8.0,
+        output_per_mtok: 40.0,
+    },
+    ModelPricing {
+        pattern: "claude-opus-5-6",
+        input_per_mtok: 4.0,
+        output_per_mtok: 20.0,
+    },
+    ModelPricing {
+        pattern: "claude-sonnet-5-6",
+        input_per_mtok: 2.0,
+        output_per_mtok: 10.0,
+    },
+    ModelPricing {
         pattern: "claude-mythos-5",
         input_per_mtok: 10.0,
         output_per_mtok: 50.0,
@@ -259,8 +279,17 @@ fn pricing_for(model: &str) -> ModelPricing {
 }
 
 /// Anthropic prompt-cache multipliers relative to the base input rate:
-/// reads are ~0.1x, writes (cache creation) ~1.25x.
-const CACHE_READ_MULTIPLIER: f64 = 0.1;
+/// reads are ~0.1x (less on the newer models), writes (cache creation) ~1.25x.
+fn cache_read_multiplier(model: &str) -> f64 {
+    let any = |ids: &[&str]| ids.iter().any(|id| model.contains(id));
+    if any(&["fable-5-1", "fable-5-2", "mythos-5-1", "mythos-5-2"]) {
+        0.025
+    } else if any(&["opus-5-5", "opus-5-6", "sonnet-5-5", "sonnet-5-6"]) {
+        0.05
+    } else {
+        0.1
+    }
+}
 const CACHE_WRITE_MULTIPLIER: f64 = 1.25;
 
 /// Tracks token usage and estimates cost for a session.
@@ -347,7 +376,7 @@ fn price(model: &str, input: u64, output: u64, read: u64, write: u64) -> f64 {
     let pricing = pricing_for(model);
     let per_input_tok = pricing.input_per_mtok / 1_000_000.0;
     input as f64 * per_input_tok
-        + read as f64 * per_input_tok * CACHE_READ_MULTIPLIER
+        + read as f64 * per_input_tok * cache_read_multiplier(model)
         + write as f64 * per_input_tok * CACHE_WRITE_MULTIPLIER
         + output as f64 * pricing.output_per_mtok / 1_000_000.0
 }
@@ -413,6 +442,14 @@ mod tests {
         // Same token count, but cache reads are 0.1x.
         assert!(cached.estimated_cost_usd() < fresh.estimated_cost_usd());
         assert!((cached.estimated_cost_usd() - 0.3).abs() < 1e-9);
+    }
+
+    #[test]
+    fn current_claude_prices() {
+        let usd = |m: &str| (price(m, 1_000_000, 0, 0, 0), price(m, 0, 0, 1_000_000, 0));
+        assert_eq!(usd("claude-opus-5-6"), (4.0, 0.2));
+        assert_eq!(usd("claude-sonnet-5-6"), (2.0, 0.1));
+        assert_eq!(usd("claude-fable-5-2"), (8.0, 0.2));
     }
 
     #[test]

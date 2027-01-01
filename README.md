@@ -226,7 +226,7 @@ The agent drives Chrome or Edge — or dsurf; `/browser use chrome|dsurf|auto` p
 </table>
 
 <details>
-<summary><b>✨ Extras: the Agent Office, live pairing, voice, narrated videos and more</b></summary>
+<summary><b>✨ Extras: the Agent Office, live pairing, voice, videos and more</b></summary>
 
 <table>
 <tr>
@@ -252,8 +252,8 @@ Watch your agents work as animated pixel-art people at their desks, typing, read
 <tr>
 <td valign="top">
 
-#### 🎬 Narrated demo videos
-`/record <what to show>`: the agent does it in the browser (or on the whole screen), then edits it like a pro screen recorder — zooms, cursor, captions, narration, chapters, a 9:16 short and a how-to guide.
+#### 🎬 Videos from a sentence
+`/video <what it should show>`: the agent writes an animated page about your project, checks how it looks, and renders it to a smooth MP4. Landscape or vertical, with your music under it.
 
 </td>
 <td valign="top">
@@ -265,7 +265,7 @@ Watch your agents work as animated pixel-art people at their desks, typing, read
 <td valign="top">
 
 #### 📊 Your day, recapped
-`/recap` makes a card and a short video of what you and the agent did today — commits, lines, sessions, tokens — with streaks and achievements.
+`/recap` tells you what you and the agent did today: commits, lines, sessions, tokens and cost.
 
 </td>
 </tr>
@@ -283,22 +283,12 @@ Watch your agents work as animated pixel-art people at their desks, typing, read
 <table>
 <tr>
 <td width="50%" valign="top">
-<img src="docs/assets/slash-options.png" alt="Typing /video in dcode-ai drops down its options — list, open, preview, render, render all, edit, short, script — each with what it does">
-<br><sub>Every <code>/</code> command shows its options as you type.</sub>
+<img src="docs/assets/command-palette.png" alt="The Ctrl+P palette searching for 'check': /checkpoint first among commands, with its full description, then your checkpoints">
+<br><sub><kbd>Ctrl</kbd>+<kbd>P</kbd> searches and runs commands, prompts, files, text (<code>#</code>), settings (<code>:</code>), sessions and checkpoints (<code>!</code>) — what you use most comes first.</sub>
 </td>
 <td width="50%" valign="top">
-<img src="docs/assets/command-palette.png" alt="The Ctrl+P palette searching for 'check': /checkpoint first among commands, with its full description, then your checkpoints">
-<br><sub><kbd>Ctrl</kbd>+<kbd>P</kbd> searches and runs commands, prompts, files, text (<code>#</code>), settings (<code>:</code>), sessions, checkpoints and videos (<code>!</code>) — what you use most comes first.</sub>
-</td>
-</tr>
-<tr>
-<td valign="top">
 <img src="docs/assets/sessions.png" alt="The line that ends a task (time, files changed, tests passed), then a checkpoint taken, a $5 budget set, a fact pinned and the checkpoint list">
 <br><sub><code>/checkpoint</code>, <code>/budget</code> and <code>/pin</code>: snapshots, a cost limit that asks, facts that survive compaction.</sub>
-</td>
-<td valign="top">
-<img src="docs/assets/recap.png" alt="The /recap card: today's commits, lines added, files changed, sessions, tokens and day streak, with achievement badges">
-<br><sub><code>/recap</code>: your day as a card and a short video, with streaks and achievements.</sub>
 </td>
 </tr>
 <tr>
@@ -316,7 +306,7 @@ Watch your agents work as animated pixel-art people at their desks, typing, read
 | | |
 | --- | --- |
 | **Permission modes** | `Shift+Tab` cycles default → ⏵⏵ accept edits → ⏸ plan → ⏵⏵ **auto** (does what you asked for; asks before pushing, publishing, paying, or anything you didn't ask for) |
-| **Options in the `/` menu** | Type `/video ` (with a space) and its options drop down — the same for every command that has them; Tab or Enter picks one |
+| **Options in the `/` menu** | Type `/talk ` (with a space) and its options drop down — the same for every command that has them; Tab or Enter picks one |
 | **Talk while it works** | `Enter` steers the running turn; `Tab` queues a message for after it. UI-only commands (`/term`, `/split`, `/btw`, `/agents running`, `/browser use …`, `/queue`) act at once instead of queueing; `/queue` lists what's waiting, `/queue drop <n>` / `clear` removes it |
 | **Stop just one thing** | `Esc` stops a running shell command and the agent carries on; `Esc` again stops the turn. Long commands show a spinner, elapsed time and live output |
 | **Find** | `Ctrl+F` searches the whole conversation; `Enter` (or a click, in the dashboard) goes to the match — in place in the dashboard, in the full transcript inline (`/` searches there, `n`/`N` next/previous). `Ctrl+S` takes the search to past sessions, and resuming one lands on the match; `dcode-ai sessions --search "<words>"` does the same from the shell. `Ctrl+R` searches the prompts you sent. In the full transcript, `y` copies the code block in view; paste a session id (or a `dcode-ai://session/<id>` link) into `Ctrl+P` to jump to it |
@@ -324,7 +314,7 @@ Watch your agents work as animated pixel-art people at their desks, typing, read
 | **Context** | `@` fuzzy file search, `[Image #N]` paste (`Ctrl+V`, or `Alt+V` on Windows/WSL) — scaled to what the model uses before sending, `!` shell mode, `# note` memory |
 | **Commands** | The `/` menu puts your recent commands first, groups the rest, and finds a command by a word in its description |
 | **Diffs** | Approvals show a line-numbered diff (the choices always stay on screen); `/diff` or `/diff open` opens a full-screen viewer with hunk revert |
-| **Insight** | `/context` grid with the window and compaction points, `/usage` token breakdown with cache hit rate, `/cost today\|week\|month` history by day, model and sub-agent (and what `model = "auto"` saved), a note when the prompt cache misses and why, `/effort`, `Ctrl+T` thinking |
+| **Insight** | `/context` grid with the window and compaction points, `/usage` token breakdown with cache hit rate, `/usage today\|week\|month` history by day, model and sub-agent (and what `model = "auto"` saved), a note when the prompt cache misses and why, `/effort`, `Ctrl+T` thinking |
 | **Looks** | Claude's dark, light, colorblind-friendly and ANSI themes with a live `/theme` preview, plus `tokyonight`, `catppuccin`, `gruvbox`, `dracula`, `nord` … |
 | **Comfort** | Desktop notifications, `/sounds` and `/speak`, `/terminal-setup` for Shift+Enter, `/vim` keys, `--plain` for screen readers |
 
@@ -402,7 +392,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **The `/resume` picker:** a tree of sessions with their forks and sub-agents, search over titles, content *and the files they changed*, and auto-generated titles.
 - **Checkpoints that last:** `/undo`, `/redo` and `/rewind` keep their snapshots on disk, so they work after a restart or `/resume`, and across compactions.
 - **The whole window, at a sensible cost:** the model's full context window (1M for Claude 5.x; Copilot's own limit per model) with compaction at `compact_at_tokens` (160k) so each turn stays cheap; a tool loop may grow to 400k before compacting mid-work. `/context window full|200k|<n>` changes it for a session.
-- **Keep-warm:** on the Anthropic API backend, a pause of 4½ minutes while you're at the terminal gets a cache-price ping that keeps the prompt cache alive (up to 3 per pause, shown in `/cost` as keep-warm), so the next turn doesn't pay full price.
+- **Keep-warm:** on the Anthropic API backend, a pause of 4½ minutes while you're at the terminal gets a cache-price ping that keeps the prompt cache alive (up to 3 per pause, shown in `/usage` as keep-warm), so the next turn doesn't pay full price.
 - **Idle compaction:** a long conversation left idle after that is compacted once, just before the provider's prompt cache expires, so your next turn starts small.
 - **Small logs:** only what resume needs is stored. `dcode-ai sessions --tidy` shrinks old logs.
 - **Nothing lost to compaction:** huge tool outputs are saved whole for the agent to read in parts, and the `context_archive` tool searches the conversation a compaction summarized.
@@ -426,11 +416,11 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **Workflow fan-out (`run_workflow`):** the agent runs a list of tasks (or one task per item: every file, every module, every failing test) with up to 8 sub-agents at a time, up to 100 tasks, each up to 2 hours, and gets every report back; progress (`12/40 done · 2 failed · ~6 min left`) shows on the swarm board, and cancelling stops them.
 - **Agent files the Claude Code way:** `agents/*.md` with `tools`, `disallowedTools`, `model`, `permissionMode`, `maxTurns`, `effort`, `skills`, `isolation`, `background`.
 - **`/goal <objective>`** keeps working across turns until it's done, within a budget you set. **`/loop 5m <prompt>`** reruns a prompt every interval in the session (watch CI, a deploy); **`/loop <prompt>`** lets the model say when to look again, or that it's done; `/loop stop` ends it. **`/autofix-pr`** is a loop that looks after this branch's PR: fixes failing checks and review comments, pushes, stops when green.
-- **`/subtask <task>`** hands a task to a background agent that has the whole conversation; you keep going. **`/advisor <model>`** lets the agent ask a stronger model for advice before big or hard-to-undo changes.
+- **`/btw`** is for asides: a question (`/btw <question>`, also mid-turn), a side conversation that is forgotten afterwards (`/btw chat`, `/btw end`), or a task for a background agent that has the whole conversation while you keep going (`/btw --task <task>`). **`/advisor <model>`** lets the agent ask a stronger model for advice before big or hard-to-undo changes.
 - **The agent paces itself:** it can wait on a background job until its output shows something (`monitor`), come back later (`schedule_wakeup`, shown as the session's loop) or add a `/schedule` run (`schedule_task`), ping you (`push_notification`: desktop and `[ui] push_url`), and move the session, conversation and all, into a fresh worktree and back (`enter_worktree` / `exit_worktree`).
 - **Smooth and light on the terminal:** a frame is drawn only when something changed (none at all while idle, at most 120 a second while typing); a streamed reply is re-rendered only when a line finishes, and appears line by line, catching up at once when the model sends a burst. Resizing mid-reply reflows the scrollback once more when the reply ends.
 - **Clickable links:** URLs and file paths (`src/main.rs:42`) in the scrollback open on click in terminals with OSC 8 links (`[ui] hyperlinks`).
-- **Screen readers:** a running screen reader is found at start (Narrator/NVDA/JAWS, VoiceOver, Orca) and animation turns off: still markers instead of spinners, replies shown at once. `/motion off` or `[ui] animations = false` does it by hand.
+- **Screen readers:** a running screen reader is found at start (Narrator/NVDA/JAWS, VoiceOver, Orca) and animation turns off: still markers instead of spinners, replies shown at once. `[ui] animations = false` does it by hand.
 - **Type while it starts:** keys typed while the session comes up go into the prompt; Enter sends it as soon as it's ready.
 - **Network allowlist for sandboxed commands:** with `sandbox_bash`, `sandbox_allowed_domains` sends commands through a local proxy that lets only those hosts through; Landlock (Linux 6.7+) or Seatbelt (macOS) blocks going around it.
 - **`/focus`** (or `/brief`) shows only your prompts and the replies; **`/color <name>`** colours this session's prompt box. **`/auto-mode-setup`** proposes permission rules from the project; **`/team-onboarding`** writes a guide for teammates from how dcode-ai is used here; **`/skill-doctor`** shows each skill's prompt cost and use.
@@ -441,22 +431,17 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **Scheduled runs:** `/schedule add "weekdays 09:00" <prompt>` (also `daily`, `mon 18:30`, `every 2h`, cron) runs a prompt in the background while dcode-ai is open in the project — read-only by default, `--auto` for auto mode.
 - **Talk to it:** `/talk` turns speech into text on your machine (Whisper in Rust, nothing uploaded). It runs in the background, so dcode-ai keeps working; it stops when you pause, and **Esc stops it** (listening, a reply being read aloud, the hands-free loop). `/talk ptt` is push-to-talk (Enter sends, pauses don't cut you off); `/talk test` checks your microphone (level, background noise, what it heard); `/talk loop` is a hands-free conversation; `/standup voice` turns your day into board cards and Jira comments.
 - **Diagrams:** Mermaid flowcharts and sequence diagrams from replies, drawn full screen in the terminal (`/diagram`, Ctrl+]).
-- **Away from the desk:** `/invite phone` puts approvals on your phone with Allow / Deny (a phone-friendly live page with chat bubbles, readable replies and a collapsible side panel); `[ui] push_url` pings you when something waits. `/slack on` and `/teams on` answer `@dcode-ai` questions about the project in Slack or Microsoft Teams (read-only, people you allow).
+- **Away from the desk:** `/invite phone` puts approvals on your phone with Allow / Deny (a phone-friendly live page with chat bubbles, readable replies and a collapsible side panel); `[ui] push_url` pings you when something waits.
 - **Show and share:** `/tour` walks a newcomer through the codebase; `/replay` turns a session into a terminal recording (GIF with `agg`).
-- **AI demo videos:** `/record <what to show>` — the agent does it in the browser (through a `browser_task` sub-agent, so it stays cheap) while recording; a covered or background window is still recorded (screenshots when Chrome stops sending frames). It then edits the video itself (speeds up waiting, zooms on clicks, cursor, captions, title and end cards, generated background music) into an MP4 and a GIF. `/video edit "<what to change>"` re-edits in plain words.
-- **Narrated tutorials (the [vidni](https://github.com/dhilipsiva/vidni) way):** the edit list carries a narration script (lines with permanent ids and sections). A draft voice speaks it (Piper, or the system voice: Windows speech, also from WSL; macOS `say`; espeak-ng), and the video waits for each line. `/video voice` records your own voice line by line, checked by Whisper; `/video hear` re-checks every take. One script makes a 16:9 video and a 9:16 short (`/video short`), with captions (SRT/VTT, a clean master too), chapters, thumbnails, and cards (section, bullets, quote). `/video publish` makes upload folders for YouTube, Shorts, Reels and WhatsApp Status with length checks; `/video approve` and `/video status` are your sign-off. Nothing is uploaded.
-- **Video quality:** `/record --stills` takes one sharp, settled still per step with a slow camera move (dashboards, reports; immune to covered windows); every recording waits for the page to settle, outlines what is clicked, and **blurs private data** (emails, ticket ids, tokens, password fields, names you list). `/video setup voice [name]` installs Piper for a natural draft voice and `/video voices` lists, previews (`try`) and picks (`use`) voices, `respell` fixes pronunciation, `/video translate <language>` makes another-language version, `/video preview` is a quick draft, `/video note` / `/video apply` turn review notes into edits, and code and terminal cards show commands and source.
-- **Edited like a pro screen recorder:** the recording sits on a gradient background with padding, rounded corners and a shadow; the camera zooms and pans on a spring (staying in between nearby clicks) with motion blur; a smoothed cursor and click sounds; word-by-word captions in a pill; crossfades between cards and footage; long waits cut, not fast-forwarded. Pages are recorded at a standard 1440×810 viewport in 1920×1080, so text stays sharp and readable however the browser window is sized or zoomed, and each click is marked on a still taken just before it. The camera frames the page's main content, `/video redo <step>` re-records one bad step in place, `/record --screen` records the whole desktop (on WSL, the Windows desktop; it checks for a first screenshot before the take starts) and `--webcam` adds you in a corner bubble; `/video show` draws stills and the contact sheet right in the terminal, and renders show percent done and time left.
+- **Videos:** `/video <what it should show>` has the agent write an animated web page and turn it into an MP4, the way coding agents make videos, without Node: a hidden browser shows the page at the exact time of each frame and ffmpeg joins them (`/video setup` downloads ffmpeg). The agent looks at stills before it renders. The page has no network and can read only your project's files. Ask for changes in plain words: it edits the page and renders again.
 - **Browser flows as smoke tests:** `/browser test save` / `run` replays saved steps and compares screenshots to a baseline; `/browser remember` keeps a site's sign-in for recordings; recordings follow links into new tabs.
-- **Find and jump:** `Ctrl+P` then `?word` searches this conversation and opens the transcript at the message; `path:line` in replies is clickable — in the dashboard it opens in the right panel at that line (`e` takes it to your editor), inline it opens VS Code or your JetBrains IDE there; `@file#7-20` attaches only those lines; `/rewind` lists the files that would come back (`+3 −10`) before you confirm; `/recap` opens its card sharp in your picture viewer.
+- **Find and jump:** `Ctrl+P` then `?word` searches this conversation and opens the transcript at the message; `path:line` in replies is clickable — in the dashboard it opens in the right panel at that line (`e` takes it to your editor), inline it opens VS Code or your JetBrains IDE there; `@file#7-20` attaches only those lines; `/rewind` lists the files that would come back (`+3 −10`) before you confirm.
 - **Comfortable to read:** long tool output shows its start and end, code blocks have labels, copy (`/copy code`) and line numbers, math (`$x^2$`, `\(x^2\)`, `$$\sum$$`, `\[\sum\]`) reads as `x²` and `∑`, prose wraps at a readable width, stray model markup is hidden, and the status line never cuts off the model name.
 - **Small mercies:** after a turn a cheap model guesses your next message, shown dimmed in the empty prompt (`Tab` takes it; `[ui] prompt_suggestions = false` turns it off); `Esc` before the reply starts takes your message (and its images) back into the prompt — it never reaches the conversation; `Tab` after `/models `, `/theme `, `/mcp test|reconnect ` or `/agents ` offers your models, themes, servers and agents (`/agents <name>` shows that agent's file); a compaction that fails or falls back to a plain extract says so.
 - **`/insights`:** what the agent did in this project — calls, failure rate, median and slowest time per tool, the slowest calls, approvals and errors, then cost by model and cache hits; `/insights session` for this conversation only.
 - **Easy to follow:** runs of file reads and searches are one line (`Ctrl+O` opens them), your own messages stand out on a band, and each task ends with what changed: `✓ Done in 32s · 1 file changed +1 −1 · tests passed`. The footer shows how full the context is (`▰▰▰▱▱ 58%`), and the start screen offers to pick up your last session.
 - **A dashboard your way:** resize panels with Alt+←/→ (or drag), hide them with `/dashboard left|right off`, zoom any panel with Alt+Z, side-by-side diffs on wide screens, and `[`/`]` to jump between prompts in the transcript view.
-- **Editing screen recordings:** cuts and zooms come from where the screen changes (`/video autoedit`), `/video check` reports narration that overruns its footage before you render, `/video timeline` draws the edit as a time bar and `/video nudge` moves a line or zoom; narration can be anchored to text on the page. `record_pause` / `record_resume` keep sign-ins and waiting out of the take; WSL screen recording runs at about 15 frames a second; recordings may run 30 minutes.
-- **Video extras:** a brand kit (logo, colours, font, intro/outro), YouTube chapters and a ready description, `/video doc` how-to guides from recordings, `/video render all`, and GPU encoding when available.
-- **Talk extras:** `/talk wake` ("hey dcode"), `/talk lang [code]` (answers in the language you speak — `/talk lang ta` for Tamil), `/talk voice` (Piper or any Windows voice; each language gets a voice that speaks it, never an English one reading it), `/talk persona calm|brief|cheerful`. `/recap` makes a card and short video of your day, with streaks and achievements.
+- **Talk extras:** `/talk wake` ("hey dcode"), `/talk lang [code]` (answers in the language you speak — `/talk lang ta` for Tamil), `/talk voice` (Piper or any Windows voice, `/talk voice add` downloads more; each language gets a voice that speaks it, never an English one reading it), `/talk persona calm|brief|cheerful`.
 - **herdr and terminal tabs:** inside [herdr](https://herdr.dev) dcode-ai reports working / idle / needs-you and its session (so herdr's restore reopens it); every terminal's tab title follows its state.
 - **Reviews:** `/verify` (a read-only reviewer over your diff), `/second-opinion` (a model from another family), `/security-review`, `/pr-comments`.
 - **Headless and CI:**
@@ -505,14 +490,14 @@ default = "anthropic"          # anthropic | copilot | codex | openrouter | loca
 
 [provider.anthropic]
 backend = "api"                # Console sign-in via `ant` (default); "claude-code" = your Claude plan, opt-in, unofficial
-model = "claude-sonnet-5-5"    # or "auto": cheap model for quick ones, strong for real work
+model = "claude-sonnet-5-6"    # or "auto": cheap model for quick ones, strong for real work
 
 # [model]
 # max_tokens = 16384           # longest reply per request (room for a whole file in one tool call)
 
 # [model.routing]              # what "auto" picks between (defaults per provider)
 # cheap = "claude-haiku-5-5"
-# strong = "claude-opus-5-5"
+# strong = "claude-opus-5-6"
 
 # [provider.local]             # free, offline: Ollama or LM Studio (found automatically)
 # model = "qwen3-coder:30b"    # empty = the server's first model; dcode-ai never downloads one
@@ -560,7 +545,7 @@ working_style = "bar"          # bar | dots | plain
 prompt_suggestions = true      # a dimmed guess at your next message after each turn; Tab takes it
 ```
 
-Every option is documented in [docs/configuration.md](docs/configuration.md). Videos also read a brand kit from `.dcode-ai/brand.json` (or `~/.dcode-ai/brand.json`): logo, colours, font, intro and outro — `/video brand init` starts one.
+Every option is documented in [docs/configuration.md](docs/configuration.md).
 
 ## 📚 Documentation
 

@@ -802,9 +802,10 @@ async fn build_current_info(state: &AppState) -> String {
 /// catalog has been fetched (only the active provider gets live models).
 fn fallback_models(kind: ProviderKind) -> Vec<&'static str> {
     match kind {
-        ProviderKind::Anthropic => {
-            vec!["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
-        }
+        ProviderKind::Anthropic => dcode_ai_common::config::BUILTIN_MODEL_ALIASES
+            .iter()
+            .map(|(_, id)| *id)
+            .collect(),
         ProviderKind::Copilot => vec!["gpt-4.1", "claude-sonnet-5", "gpt-5-mini"],
         ProviderKind::Local => vec!["qwen3-coder", "qwen2.5-coder", "llama3.1"],
         ProviderKind::Codex => vec![dcode_ai_common::config::DEFAULT_CODEX_MODEL],

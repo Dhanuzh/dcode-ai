@@ -86,7 +86,7 @@ pub struct Supervisor {
     resumed: bool,
     interactive_handle: crate::interactive_exec::InteractiveExecHandle,
     preview_handle: crate::preview_tool::PreviewHandle,
-    /// The agent's `run_background` jobs (for `/bashes`; stopped on finish).
+    /// The agent's `run_background` jobs (for `/tasks`; stopped on finish).
     background_jobs: dcode_ai_core::tools::background_exec::BackgroundJobs,
     mcp_manager: Arc<McpConnectionManager>,
     /// MCP servers still connecting after startup; their tools are added at

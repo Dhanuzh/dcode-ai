@@ -59,8 +59,6 @@ qrcode = { version = "0.14", default-features = false }
 portable-pty = "0.9"
 libc = "0.2"
 vt100 = "0.15"
-# Slack Socket Mode (`/slack`): a websocket out to Slack, no public URL.
-tokio-tungstenite = { version = "0.27", default-features = false, features = ["connect", "rustls-tls-webpki-roots"] }
 # Speech to text on this machine (`/talk`): Whisper in pure Rust, CPU only.
 candle-core = { version = "0.11", default-features = false, optional = true }
 candle-nn = { version = "0.11", default-features = false, optional = true }

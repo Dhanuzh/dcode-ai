@@ -11,7 +11,6 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/usage",
     "/delete",
     "/fork",
-    "/side",
     "/back",
     "/btw",
     "/office",
@@ -22,8 +21,6 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/diagram",
     "/talk",
     "/standup",
-    "/slack",
-    "/teams",
     "/detach",
     "/files",
     "/watch",
@@ -78,7 +75,6 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/permission-bypass",
     "/sessions",
     "/resume",
-    "/bashes",
     "/tasks",
     "/output-style",
     "/release-notes",
@@ -92,7 +88,6 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/fleet",
     "/tour",
     "/replay",
-    "/record",
     "/video",
     "/second-opinion",
     "/add-dir",
@@ -114,7 +109,6 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/thinking",
     "/stop",
     "/run-bg",
-    "/ps",
     "/input",
     "/exit",
     "/quit",
@@ -142,8 +136,6 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/split",
     "/term",
     "/queue",
-    "/cost",
-    "/stats",
     "/insights",
     "/loop",
     "/bestof",
@@ -151,8 +143,6 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/focus",
     "/brief",
     "/color",
-    "/motion",
-    "/subtask",
     "/advisor",
     "/autofix-pr",
     "/auto-mode-setup",
@@ -173,6 +163,28 @@ pub const SLASH_COMMANDS: &[&str] = &[
     "/project switch",
 ];
 
+/// Commands that became part of another one: what to run for the old name.
+/// They work when typed, but aren't listed.
+pub fn current_name(command: &str, rest: &str) -> Option<(&'static str, String)> {
+    let rest = rest.trim();
+    Some(match command {
+        "/ps" => ("/tasks", String::new()),
+        "/bashes" => (
+            "/tasks",
+            match rest.strip_prefix("kill").map(str::trim) {
+                Some(id) => format!("stop sh{id}"),
+                None => String::new(),
+            },
+        ),
+        "/cost" => ("/usage", rest.to_string()),
+        "/stats" => ("/usage", "stats".into()),
+        "/side" if matches!(rest, "end" | "return" | "back") => ("/btw", "end".into()),
+        "/side" => ("/btw", "chat".into()),
+        "/subtask" => ("/btw", format!("--task {rest}")),
+        _ => return None,
+    })
+}
+
 /// One-line description for a slash command, shown in the popup (Codex-style
 /// `/command - description`). Falls back to empty for unknown commands.
 pub fn slash_command_description(command: &str) -> &'static str {
@@ -184,23 +196,20 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/context" => "session context with recent turns",
         "/session-name" => "show or set the session name",
         "/rename" => "rename the current session",
-        "/usage" => "token usage, cost, and context gauge",
+        "/usage" => {
+            "tokens, cost and context of this session · today|week|month: history · stats: details and the last 14 days"
+        }
         "/delete" => "delete this session and start fresh",
         "/fork" => "fork the conversation into a new session",
-        "/side" => "start an ephemeral side conversation (/side end to return)",
         "/back" => "leave a sub-agent's session: back to the session you switched from",
-        "/btw" => "ask a quick side question without adding it to the conversation",
+        "/btw" => {
+            "aside, without touching the conversation: /btw <question> · chat (a side conversation, /btw end returns) · --task <task> (a background agent does it)"
+        }
         "/talk" => {
             "talk to the agent (runs in the background; Esc stops): /talk (into the prompt) · /talk send · /talk loop (hands-free, it answers aloud) · /talk test (check the microphone)"
         }
         "/detach" => {
             "leave this session running in the background (`dcode-ai` in this folder brings it back)"
-        }
-        "/teams" => {
-            "answer @dcode-ai questions about this project in Microsoft Teams (read-only): /teams on|off · set up with `dcode-ai teams setup`"
-        }
-        "/slack" => {
-            "answer @dcode-ai questions about this project in Slack (read-only): /slack on|off · set up with `dcode-ai slack setup`"
         }
         "/standup" => {
             "turn your day into board cards and Jira comments: /standup voice (talk) · /standup <notes>"
@@ -243,11 +252,8 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/browser" => {
             "the agent's web browser: status, doctor, use <auto|chrome|dsurf> (saved default), open [url], connect <port>, dsurf [tab], save [name] (recorded steps), close"
         }
-        "/record" => {
-            "the agent records itself doing something in the browser, then edits and narrates the video (zooms, highlights, privacy blur, voice, captions, chapters, music): /record [--stills] <what to show>"
-        }
         "/video" => {
-            "narrated videos: list · open [contact|preview|short] · edit <what to change> · preview · render · short (9:16) · script · voice (record your narration) · hear · note/notes/apply (review notes) · translate <language> · status · approve · publish (upload folders) · setup [voice]"
+            "make a video: /video <what it should show> — the agent writes an animated page and renders it to an MP4 · /video setup (ffmpeg)"
         }
         "/replay" => {
             "this session (or another) as a terminal recording to share: /replay [session-id] [--gif] [--speed N]"
@@ -305,9 +311,8 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/permission-bypass" => "toggle bypass-permissions mode",
         "/sessions" => "browse and resume saved sessions",
         "/resume" => "resume a conversation (picker, or /resume <id>)",
-        "/bashes" => "background shells the agent started (/bashes kill <id>)",
         "/tasks" => {
-            "everything running: shells, jobs, sub-agents, schedules, goal (/tasks stop <ref>)"
+            "everything running, with its latest output: shells, jobs, sub-agents, schedules, goal (/tasks stop <ref>)"
         }
         "/output-style" => "how replies are written: default, explanatory, learning, custom",
         "/release-notes" => "what's new in this version",
@@ -325,9 +330,7 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/feedback" => {
             "bug report or feature request (prefilled GitHub issue), rate the last reply good/bad (kept locally), security report; /feedback list"
         }
-        "/recap" => {
-            "today in a card (and a short video): commits, lines, sessions, tokens, streaks and achievements — opens the picture; --inline shows it here"
-        }
+        "/recap" => "today in numbers: commits, lines, sessions, tokens, cost",
         "/pin" => "keep a fact word for word through every compaction: /pin <fact>",
         "/pins" => "the pinned facts",
         "/unpin" => "drop a pinned fact: /unpin <n>",
@@ -343,7 +346,6 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/thinking" => "toggle extended thinking",
         "/stop" => "cancel the turn / stop a background job",
         "/run-bg" => "run a shell command in the background",
-        "/ps" => "list background jobs",
         "/input" => "send a line (e.g. a password) to an interactive session",
         "/exit" | "/quit" | "/q" => "exit dcode-ai",
         "/clear" => "clear the screen and start fresh",
@@ -385,10 +387,6 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/queue" => {
             "messages typed during a turn: list · drop <n> · clear (works while the agent runs)"
         }
-        "/cost" => {
-            "token cost for this session · /cost today|week|month: history with cache hits and sub-agents"
-        }
-        "/stats" => "session statistics",
         "/insights" => {
             "what the agent did here: tool calls, failures, slowest tools, cost by model, cache hits (/insights session: this one)"
         }
@@ -398,11 +396,7 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/focus" | "/brief" => {
             "show only your prompts and the replies (hide tool calls, thinking, notes) · again to show all"
         }
-        "/motion" => "animations on or off (off suits screen readers): /motion [on|off]",
         "/color" => "colour of the prompt box for this session: /color <name|#rrggbb|off>",
-        "/subtask" => {
-            "a background agent with this conversation does a task while you keep going: /subtask <task>"
-        }
         "/advisor" => {
             "let the agent ask a stronger model for advice at hard moments: /advisor <model|off>"
         }
@@ -434,5 +428,29 @@ pub fn slash_command_description(command: &str) -> &'static str {
         "/project" | "/project list" | "/project switch" => "switch between connected projects",
         "/project add" => "add a project directory",
         _ => "",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_names_run_the_merged_command() {
+        let run = |c, r| current_name(c, r).map(|(c, r)| format!("{c} {r}"));
+        assert_eq!(run("/bashes", "kill 3").as_deref(), Some("/tasks stop sh3"));
+        assert_eq!(run("/cost", "week").as_deref(), Some("/usage week"));
+        assert_eq!(run("/side", "end").as_deref(), Some("/btw end"));
+        assert_eq!(run("/side", "").as_deref(), Some("/btw chat"));
+        assert_eq!(
+            run("/subtask", "fix it").as_deref(),
+            Some("/btw --task fix it")
+        );
+        assert_eq!(run("/usage", ""), None);
+        for old in ["/ps", "/bashes", "/cost", "/stats", "/side", "/subtask"] {
+            assert!(!SLASH_COMMANDS.contains(&old), "{old} is still listed");
+            let (new, _) = current_name(old, "").unwrap();
+            assert!(SLASH_COMMANDS.contains(&new));
+        }
     }
 }

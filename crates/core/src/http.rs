@@ -60,23 +60,6 @@ pub fn trust(path: &Path) -> Result<usize, String> {
     Ok(n)
 }
 
-/// TLS for a websocket client, when extra certificates are trusted: the
-/// usual public roots plus those. `None`: the library's own default.
-pub fn websocket_tls() -> Option<std::sync::Arc<rustls::ClientConfig>> {
-    use rustls::pki_types::{CertificateDer, pem::PemObject};
-    let extra = EXTRA.get()?;
-    let mut roots = rustls::RootCertStore {
-        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
-    };
-    let pem = std::fs::read(&extra.path).ok()?;
-    roots.add_parsable_certificates(CertificateDer::pem_slice_iter(&pem).flatten());
-    Some(std::sync::Arc::new(
-        rustls::ClientConfig::builder()
-            .with_root_certificates(roots)
-            .with_no_client_auth(),
-    ))
-}
-
 /// The file given to [`trust`]: for programs that make their own requests.
 pub fn trusted_file() -> Option<&'static Path> {
     EXTRA.get().map(|e| e.path.as_path())

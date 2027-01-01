@@ -22,6 +22,7 @@ pub mod instructions;
 pub mod mcp_label;
 pub mod mcp_oauth;
 pub mod nested_instructions;
+pub mod piper;
 pub mod plugin_installer;
 pub mod provider;
 pub mod repetition;

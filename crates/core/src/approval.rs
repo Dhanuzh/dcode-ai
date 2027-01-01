@@ -485,14 +485,9 @@ in your final answer what is left for the user.",
                 // Each tool a script calls is checked on its own (only what
                 // the mode allows without asking runs).
                 | "run_script"
-                // Screen recordings: read the page, write only under
-                // .dcode-ai/videos.
-                | "record_start"
-                | "record_stop"
-                | "record_note"
-                | "record_pause"
-                | "record_resume"
-                | "video_render"
+                // Reads a page of the project, without network; writes only
+                // under .dcode-ai/videos.
+                | "render_video"
                 | "invalid_tool_call"
                 | "query_symbols"
                 | "repo_map"

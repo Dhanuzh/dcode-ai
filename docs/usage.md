@@ -91,7 +91,7 @@ Type `/` to see them all with descriptions. The most used:
 | `/theme` | Theme picker with live preview |
 | `/output-style` | How replies are written: Default, Explanatory (★ Insight notes), Learning (`TODO(human)`), or custom `output-styles/*.md` |
 | `/permissions` | List rules; `allow`/`ask`/`deny`/`remove <rule>` to edit them; `mode` for the mode picker |
-| `/context`, `/cost`, `/usage`, `/stats` | `/context`: what fills the window (system prompt, skills, tools, MCP tools, summary, conversation, and what the provider counted beyond that); `/usage`: fresh input, cache reads / writes, output, cache hit rate, Claude process restarts and why (history rewritten, prompt or tools changed, process ended), and requests that missed the cache; `/stats`: tokens per day and per project over the last 14 days. Dollar estimates show only on the API backend: on a Claude plan or Copilot they would mislead |
+| `/context`, `/usage` | `/context`: what fills the window (system prompt, skills, tools, MCP tools, summary, conversation, and what the provider counted beyond that); `/usage`: fresh input, cache reads / writes, output, cache hit rate, Claude process restarts and why (history rewritten, prompt or tools changed, process ended), and requests that missed the cache; `/usage today\|week\|month`: history by day, model and sub-agent; `/usage stats`: tokens per day and per project over the last 14 days. Dollar estimates show only on the API backend: on a Claude plan or Copilot they would mislead |
 | `/compact [focus]` | Replace the conversation with a model-written summary to free context (`--preview` shows what is kept). It also happens on its own near the end of the window — see *Context window and compaction* |
 | `/rewind`, `/undo`, `/redo` | Step back through code and conversation (in git workspaces also files changed by shell commands) |
 | `/diff` | Full-screen diff of every changed file (↑↓ file · Tab · `n`/`p` hunk · `r r` revert hunk · `q` close); `/diff <args>` prints a git diff |
@@ -110,14 +110,15 @@ Type `/` to see them all with descriptions. The most used:
 | `/agents`, `/skills`, `/plugins`, `/mcp`, `/reload` | Extensions |
 | `/hooks` | List hooks; `/hooks add <event> [--matcher <tool>] <command>`, `/hooks remove <event> <n>` |
 | `/memory` | Your notes and the project's; `/memory auto on\|off`, `/memory forget <id>`, `/memory tidy` (drop duplicates) |
-| `/btw <question>` | Quick side question about the work, answered in a panel (also mid-turn) and never added to the conversation |
+| `/btw <question>` | Quick side question about the work, answered in a panel (also mid-turn) and never added to the conversation. `/btw chat` starts a side conversation that is forgotten when `/btw end` returns; `/btw --task <task>` gives a task to a background agent that knows this conversation |
+| `/video <what it should show>` | The agent writes an animated page and renders it to an MP4 in `.dcode-ai/videos/` (needs Chrome or Edge, and ffmpeg: `/video setup`) |
 | `/terminal-setup` | Make Shift+Enter insert a newline in this terminal |
 | `/init` | Create project instructions |
 | `/todos` | The agent's current task list |
 | `/release-notes` | What's new in this version |
 | `/image`, `/web`, `/run` | Attach an image, fetch a page, run a command into context |
 | `/diff`, `/commit` | Review and commit changes |
-| `/bashes` | Background shells the agent started (`/bashes kill <id>`) |
+| `/tasks` | Everything running, with its latest output: shells, your `/run-bg` jobs, sub-agents, schedules, the goal (`/tasks stop <ref>`) |
 | `/goal` | Keep working across turns until an objective is done (`/goal <objective> [--budget N]`, `pause`, `resume`, `clear`) |
 | `/update` | Install the latest release from inside the session (`--check` to only look); asks for your sudo password in a masked popup when the binary is in a system folder |
 | `/setup` | Starter-pack picker (or `/setup <id>…` to install directly) |
@@ -582,8 +583,8 @@ The agent runs long commands (dev servers, test suites, builds) with
 `● Background command "cargo test" completed (exit code 0)` and the agent is
 told automatically — exit code and last output lines — so it can react
 without polling. A shell command already running in the foreground can be
-sent to the background with `Ctrl+B`. `/bashes` lists the jobs with their latest output;
-`/bashes kill <id>` stops one.
+sent to the background with `Ctrl+B`. `/tasks` lists the jobs with their latest output;
+`/tasks stop sh<N>` stops one.
 
 ## Automation
 

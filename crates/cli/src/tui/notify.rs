@@ -378,14 +378,14 @@ fn speak_child(text: &str) -> Result<std::process::Child, String> {
             Ok(Plan::Piper(v)) => {
                 let wav =
                     std::env::temp_dir().join(format!("dcode-ai-talk-{}.wav", std::process::id()));
-                dcode_ai_core::video::voice::speak("piper", &v, &text, &wav)?;
+                dcode_ai_core::piper::speak(&v, &text, &wav)?;
                 return play_wav(&wav);
             }
             Ok(Plan::Windows(n)) => return windows_voice_child(&n, &text, sp.rate),
             Ok(Plan::System) => {}
             Err(lang) => {
                 return Err(format!(
-                    "no voice for {} here, so the answer isn't read aloud (an English voice would say nonsense) — add one: Windows Settings → Time & language → Language & region → {} → Language options → Speech; or a Piper voice for it (/video voices)",
+                    "no voice for {} here, so the answer isn't read aloud (an English voice would say nonsense) — add one: Windows Settings → Time & language → Language & region → {} → Language options → Speech; or a Piper voice for it (/talk voice add)",
                     crate::voice::stt::language_name(&lang),
                     crate::voice::stt::language_name(&lang),
                 ));
