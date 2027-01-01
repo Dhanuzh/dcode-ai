@@ -415,6 +415,9 @@ impl SessionRuntime {
     }
 
     pub fn set_permission_mode(&mut self, mode: PermissionMode) {
+        if let Ok(mut change) = self.step_change().lock() {
+            change.mode = None;
+        }
         self.supervisor.agent_mut().approval.set_mode(mode);
     }
 
@@ -556,6 +559,11 @@ impl SessionRuntime {
 
     pub fn steer_handle(&self) -> dcode_ai_core::agent::SteerInbox {
         self.supervisor.steer_handle()
+    }
+
+    /// See [`dcode_ai_core::agent::AgentLoop::step_change`].
+    pub fn step_change(&self) -> dcode_ai_core::agent::StepChangeSlot {
+        self.supervisor.agent().step_change()
     }
 
     /// Point this session's cancel flag and steer inbox at ones the TUI holds.

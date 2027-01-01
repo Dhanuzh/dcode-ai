@@ -58,6 +58,11 @@ impl SkillCatalog {
         if let Some(home) = dcode_ai_common::config::home_dir() {
             roots.push(home.join(".dcode-ai/skills"));
             roots.push(home.join(".claude/skills"));
+            // Codex's places (the first is shared with other agents). Not
+            // `.codex/skills/.system`: those need Codex's own tools.
+            roots.push(home.join(".agents/skills"));
+            roots.push(home.join(".codex/skills"));
+            roots.push(home.join(".copilot/skills"));
         }
 
         for dir in skill_directories {
@@ -67,6 +72,11 @@ impl SkillCatalog {
                 roots.push(workspace_root.join(dir));
             }
         }
+
+        // After the configured folders, so those win.
+        roots.push(workspace_root.join(".agents/skills"));
+        roots.push(workspace_root.join(".codex/skills"));
+        roots.push(workspace_root.join(".copilot/skills"));
 
         let mut skills = Vec::new();
 
@@ -1313,6 +1323,30 @@ Component management and styling...
             .expect("changelog command discovered");
         assert_eq!(cmd.source, SkillSource::CommandFile);
         assert!(!skills.iter().any(|s| s.command == "notes"));
+    }
+
+    /// Codex's layout: name and description only, in `.agents/skills`.
+    #[test]
+    fn codex_skills_are_read_as_they_are() {
+        let dir = tempfile::tempdir().unwrap();
+        for (root, name) in [
+            (".agents", "release-notes"),
+            (".codex", "triage"),
+            (".copilot", "changelog"),
+        ] {
+            let skill = dir.path().join(root).join("skills").join(name);
+            std::fs::create_dir_all(&skill).unwrap();
+            std::fs::write(
+                skill.join("SKILL.md"),
+                format!("---\nname: {name}\ndescription: Does {name}.\n---\nDo it."),
+            )
+            .unwrap();
+        }
+        let skills = SkillCatalog::discover_with_plugins(dir.path(), &[], &[]).unwrap();
+        for name in ["release-notes", "triage", "changelog"] {
+            let s = skills.iter().find(|s| s.command == name).expect(name);
+            assert_eq!(s.description, Some(format!("Does {name}.")));
+        }
     }
 
     #[test]

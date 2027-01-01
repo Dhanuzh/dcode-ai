@@ -160,6 +160,14 @@ impl ToolRegistry {
         true
     }
 
+    /// Load the deferred tools `text` names in backticks: a command's prompt
+    /// or a result that says to use one.
+    pub fn activate_named(&self, text: &str) {
+        for name in text.split('`').skip(1).step_by(2) {
+            self.activate(name);
+        }
+    }
+
     /// Whether the list has been sent to a model yet.
     pub fn list_sent(&self) -> bool {
         self.sent.load(std::sync::atomic::Ordering::Relaxed)
@@ -167,7 +175,7 @@ impl ToolRegistry {
 
     /// Built-in tools used rarely enough to load only on demand: their
     /// schemas would otherwise be sent with every request.
-    pub const RARELY_USED: [&'static str; 10] = [
+    pub const RARELY_USED: [&'static str; 28] = [
         "browser",
         "desktop",
         "wait_for_port",
@@ -178,6 +186,24 @@ impl ToolRegistry {
         "move_path",
         "rename_path",
         "query_symbols",
+        "replace_match",
+        "interactive_exec",
+        "run_preview",
+        "browser_task",
+        "context_archive",
+        "send_message",
+        "agent_kill",
+        "board_view",
+        "board_add",
+        "board_update",
+        "list_sessions",
+        "message_session",
+        "push_notification",
+        "schedule_wakeup",
+        "schedule_task",
+        "enter_worktree",
+        "exit_worktree",
+        "update_goal",
     ];
 
     /// Defer [`Self::RARELY_USED`] behind `tool_search`.

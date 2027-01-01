@@ -1173,89 +1173,8 @@ impl Repl {
         out: ReplOutput<'_>,
     ) -> anyhow::Result<bool> {
         match command {
-            "/office" => {
-                if let ReplOutput::Tui(st) = &out
-                    && let Ok(mut g) = st.lock()
-                {
-                    g.office_open = true;
-                } else {
-                    out.println("[office] the office needs the full-screen terminal UI");
-                }
-            }
-            "/diagram" => {
-                if let ReplOutput::Tui(st) = &out
-                    && let Ok(mut g) = st.lock()
-                {
-                    g.diagram_open = true;
-                } else {
-                    out.println("[diagram] the diagram viewer needs the full-screen terminal UI");
-                }
-            }
-            "/timeline" | "/auto" => {
-                if let ReplOutput::Tui(st) = &out
-                    && let Ok(mut g) = st.lock()
-                {
-                    g.timeline_auto = command == "/auto";
-                    g.timeline_open = true;
-                } else {
-                    out.println("[timeline] the timeline needs the full-screen terminal UI");
-                }
-            }
             // `/files open`: the files panel popped out to the whole screen
             // (Esc goes back).
-            "/files" if rest.trim() == "open" && matches!(out, ReplOutput::Tui(_)) => {
-                if let ReplOutput::Tui(st) = &out
-                    && let Ok(mut g) = st.lock()
-                {
-                    if g.view_mode != crate::tui::state::ViewMode::Dashboard {
-                        g.toggle_view_mode();
-                    }
-                    g.select_rail_tab(crate::tui::state::RailTab::Files);
-                    g.rail_focus = true;
-                    g.dash_hits.zoom = true;
-                    g.touch_transcript();
-                }
-            }
-            "/files" => {
-                let lines: Vec<String> = match &out {
-                    ReplOutput::Tui(st) => st
-                        .lock()
-                        .map(|g| {
-                            let map = &g.file_map;
-                            let mut lines = vec![
-                                format!(
-                                    "[files] {} touched · {} edited (dashboard: Ctrl+\\ then Alt+4)",
-                                    map.files.len(),
-                                    map.edited()
-                                ),
-                                "[files] · read (2r = twice) · ✎ edited · time = last touched · \"listed\" = the agent listed that folder".into(),
-                            ];
-                            for (depth, name, touch) in map.tree() {
-                                let indent = "  ".repeat(depth + 1);
-                                lines.push(match touch {
-                                    None => format!("{indent}{name}"),
-                                    Some(t) if t.edits > 0 => format!(
-                                        "{indent}✎ {name}  {} edit{} · {}",
-                                        t.edits,
-                                        if t.edits == 1 { "" } else { "s" },
-                                        crate::tui::activity::ago(t.last_at)
-                                    ),
-                                    Some(t) => format!(
-                                        "{indent}· {name}  read {}× · {}",
-                                        t.reads,
-                                        crate::tui::activity::ago(t.last_at)
-                                    ),
-                                });
-                            }
-                            lines
-                        })
-                        .unwrap_or_default(),
-                    _ => vec!["[files] needs the terminal UI".into()],
-                };
-                for l in lines {
-                    out.println(&l);
-                }
-            }
             "/sounds" => {
                 let on = match rest.trim() {
                     "on" => Some(true),

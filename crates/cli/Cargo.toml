@@ -94,6 +94,7 @@ p2p = ["dep:iroh"]
 dive-panel = ["dep:eframe", "dep:raw-window-handle"]
 
 [dev-dependencies]
+serde_yaml = "0.9.34"
 dcode-ai-runtime = { workspace = true }
 tempfile = "3"
 portable-pty = "0.9"

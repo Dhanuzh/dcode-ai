@@ -1234,3 +1234,50 @@ fn context_limit_error_detector_matches_common_strings() {
     let e = ProviderError::Other("network timeout".into());
     assert!(!is_context_limit_error(&e));
 }
+
+/// What goes out before the user has typed a word. `-- --nocapture` lists
+/// the tools by size.
+#[tokio::test]
+async fn the_first_request_stays_small() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut config = DcodeAiConfig::default();
+    config.provider.anthropic.api_key = Some("test".into());
+    let sup = Supervisor::create(SupervisorConfig {
+        config,
+        workspace_root: dir.path().to_path_buf(),
+        safe_mode: false,
+        interactive_approvals: true,
+        session_id: None,
+        approval_handler: None,
+        orchestration_context: None,
+    })
+    .await
+    .expect("supervisor");
+    let mut tools: Vec<(usize, String)> = sup
+        .agent
+        .tools
+        .definitions()
+        .iter()
+        .map(|d| {
+            let size = d.name.len() + d.description.len() + d.parameters.to_string().len();
+            (size, d.name.clone())
+        })
+        .collect();
+    tools.sort();
+    tools.reverse();
+    let sum: usize = tools.iter().map(|t| t.0).sum();
+    for (size, name) in &tools {
+        eprintln!("{size:6} {name}");
+    }
+    eprintln!("{} tools, {sum} characters", tools.len());
+    // About 4,300 tokens. Over it: is the new tool needed from the start
+    // (`ToolRegistry::RARELY_USED`), and can its description be shorter?
+    assert!(sum < 18_500, "{} tools, {sum} characters", tools.len());
+    assert!(sup.agent.tools.has("board_add") && !tools.iter().any(|t| t.1 == "board_add"));
+    // A command's prompt that names one loads it.
+    sup.agent
+        .tools
+        .activate_named("Add cards with `board_add`, not by hand.");
+    let now = sup.agent.tools.definitions();
+    assert!(now.iter().any(|d| d.name == "board_add"));
+}

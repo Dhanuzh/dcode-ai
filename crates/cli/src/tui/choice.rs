@@ -20,9 +20,19 @@ pub enum ChoiceAction {
         /// (memory file, note id) pairs to remove.
         remove: Vec<(PathBuf, String)>,
     },
+    /// `/delete`. Options: keep · delete.
+    DeleteSession,
     /// A pick-from-a-list menu (call settings, kick, to-dos): see
     /// `tui::menus`. Shown even while the agent works.
     Menu(crate::tui::menus::Menu),
+}
+
+impl ChoiceAction {
+    /// Shown while the agent works too: what the user opened. A decision the
+    /// agent's work brings up waits for it to finish.
+    pub fn shown_at_once(&self) -> bool {
+        !matches!(self, Self::SubagentChanges { .. })
+    }
 }
 
 /// A repair `/doctor` can make.
@@ -114,6 +124,25 @@ impl ChoicePrompt {
                 worktree_path,
                 base_branch,
             },
+        }
+    }
+
+    pub fn delete_session(name: &str, messages: usize) -> Self {
+        Self {
+            title: "Delete this session?".into(),
+            body: vec![
+                format!(
+                    "{name} · {messages} message{}",
+                    if messages == 1 { "" } else { "s" }
+                ),
+                "Its conversation and /rewind points are removed for good. Your files stay as they are."
+                    .into(),
+            ],
+            options: vec!["Keep it".into(), "Delete it and start fresh".into()],
+            index: 0,
+            esc_index: 0,
+            hint: Some("Esc keep".into()),
+            action: ChoiceAction::DeleteSession,
         }
     }
 

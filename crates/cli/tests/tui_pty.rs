@@ -706,6 +706,33 @@ fn approved_edit_runs_and_shows_after_resume() {
     tui.wait_for("Wrote the note.");
 }
 
+/// `/delete` asks, and what it deletes stays deleted: the fresh session's
+/// start used to save the old one again.
+#[test]
+fn delete_asks_and_leaves_nothing() {
+    let (_dir, home, ws) = setup_with_model();
+    let said = || {
+        std::fs::read_dir(ws.join(".dcode-ai/sessions"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| std::fs::read_to_string(e.path()).ok())
+            .any(|text| text.contains("a secret plan"))
+    };
+    let mut tui = Tui::start(&home, &ws);
+    tui.wait_for("? for shortcuts");
+    tui.ask("a secret plan");
+    assert!(said(), "the session is saved while it goes");
+    tui.send(b"/delete");
+    std::thread::sleep(Duration::from_millis(300));
+    tui.send(b"\r");
+    tui.wait_for("Delete this session?");
+    tui.send(b"2");
+    tui.wait_for("removed session");
+    tui.quit();
+    assert!(!said(), "the deleted conversation is still on disk");
+}
+
 /// Exploration, not a check: runs every slash command in one session and
 /// writes each screen to `target/e2e-screens.txt` for review. Run with
 /// `cargo test -p dcode-ai-cli --test tui_pty explore -- --ignored`.

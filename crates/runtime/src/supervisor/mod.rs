@@ -280,8 +280,6 @@ impl Supervisor {
         } else {
             ToolRegistry::with_default_full_tools(workspace_root.clone(), config.web.clone())
         };
-        // Rarely used tools load on demand: fewer schema tokens per request.
-        tools.defer_rarely_used();
         // Cross-session memory: the agent saves durable notes with this tool;
         // resolve_memory_path + the system-prompt section below recall them.
         tools.register(Box::new(
@@ -561,6 +559,8 @@ impl Supervisor {
             tools
                 .defer_behind_search(|n| matches!(n, "swarm_post" | "swarm_read" | "run_workflow"));
         }
+        // Rarely used tools load on demand: fewer schema tokens per request.
+        tools.defer_rarely_used();
         let session_store = SessionStore::new(workspace_root.join(&config.session.history_dir));
 
         // IPC is best-effort: a bind failure (port exhaustion, stale
@@ -636,6 +636,7 @@ impl Supervisor {
                 .parent()
                 .map_or(Ok(()), dcode_ai_common::board::ensure_ignored_dir)
                 .and_then(|_| std::fs::create_dir_all(&scratch));
+            dcode_ai_common::private_run::remove_later(&scratch);
             if made.is_ok() {
                 system_prompt.push_str(&dcode_ai_common::scratch::prompt_section(&scratch));
             }
@@ -772,6 +773,7 @@ impl Supervisor {
             .load(session_id)
             .await
             .map_err(|e| ProviderError::Other(e.to_string()))?;
+        let elsewhere = session::open_elsewhere(&loaded.meta);
         // Resume on the provider the session ran on (its model ids belong
         // there), when that provider is usable.
         let mut config = config;
@@ -833,6 +835,15 @@ impl Supervisor {
         })
         .await?;
         sup.resumed = true;
+        if let Some(pid) = elsewhere
+            && let Some(tx) = sup.agent.event_sender()
+        {
+            let _ = tx.try_send(AgentEvent::Notice {
+                message: format!(
+                    "This session is also open in another terminal (process {pid}). The two don't see each other's messages, and the one that saves last replaces the other's. Close one; to follow it from here, run `dcode-ai join {session_id}` instead."
+                ),
+            });
+        }
         sup.warm_on_start = true;
 
         sup.session_id = loaded.meta.id.clone();
@@ -1394,8 +1405,10 @@ impl Supervisor {
             )));
         }
 
-        // Check context before running turn
-        self.maybe_compact_context().await;
+        // Check context before running turn,
+        // with the new message in it: a big paste counts before it is sent.
+        let incoming = prompt.len() / 4 + attachments.len() * 1_500;
+        self.maybe_compact_context(incoming).await;
 
         // Save after every tool step of this turn, not only at its end, so
         // a crash or a closed terminal mid-turn loses nothing.
@@ -1605,7 +1618,7 @@ impl Supervisor {
     /// model call); at the compaction point summarize the older history.
     /// Both compare the prompt as the provider measured it (plus what was
     /// added since) with one window (M31).
-    async fn maybe_compact_context(&mut self) {
+    async fn maybe_compact_context(&mut self, incoming: usize) {
         // Invariant: at most one summary in the conversation.
         if let Some(merged) = crate::context_manager::merge_stacked_summaries(&self.agent.messages)
         {
@@ -1615,7 +1628,7 @@ impl Supervisor {
             return;
         }
         let budget = self.context_manager.budget();
-        let used = self.agent.context_used() as usize;
+        let used = self.agent.context_used() as usize + incoming;
         let prune = self.config.memory.context.prune_tool_outputs;
         // The provider's prompt cache is gone after a few idle minutes, so
         // clearing old tool output then costs nothing extra.
@@ -1637,11 +1650,11 @@ impl Supervisor {
                 .load(std::sync::atomic::Ordering::Relaxed)
         {
             self.prune_tool_outputs().await;
-            if (self.agent.context_used() as usize) <= budget.prune_at() {
+            if (self.agent.context_used() as usize) + incoming <= budget.prune_at() {
                 return;
             }
         }
-        let used = self.agent.context_used() as usize;
+        let used = self.agent.context_used() as usize + incoming;
         // Nothing old enough to summarize: compacting can't help.
         if self
             .context_manager
@@ -2532,8 +2545,28 @@ impl Supervisor {
     }
 
     /// Apply a new [`DcodeAiConfig`] and rebuild the active LLM provider (in-session provider switch).
+    /// `config`'s model, ready for a running turn (see
+    /// [`AgentLoop::step_change`]).
+    pub fn model_change(
+        config: &DcodeAiConfig,
+    ) -> Result<dcode_ai_core::agent::ModelChange, ProviderError> {
+        let model = config.provider.active_model().to_string();
+        Ok(dcode_ai_core::agent::ModelChange {
+            provider: build_provider(config)?,
+            utility_model: utility_model(config),
+            context_token_limit: Self::make_context_manager(config, &model, None)
+                .budget()
+                .hard_limit(),
+            model,
+        })
+    }
+
     pub fn apply_dcode_ai_config(&mut self, config: DcodeAiConfig) -> Result<(), ProviderError> {
         let provider = build_provider(&config)?;
+        // A pick the last turn no longer got to is older than this one.
+        if let Ok(mut change) = self.agent.step_change().lock() {
+            change.model = None;
+        }
         self.config = config;
         self.model = self.config.provider.active_model().to_string();
         let m = self.model.clone();

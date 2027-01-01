@@ -75,49 +75,43 @@ impl ToolExecutor for AskQuestionTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "ask_question".into(),
-            description: "Ask the user a structured question with 2-4 choices, an optional \
-                custom text answer, and a suggested default (always provide `suggested_answer`, \
-                the id of the option you recommend). Give each option a short `description` of \
-                what it means, and a 1-2 word `header` for the question. Set `multi_select` when \
-                several options can apply. The user can pick, type their own answer, or accept the \
-                suggestion. Use this instead of long numbered lists in plain assistant text when \
-                you need a fast, reliable answer."
+            description: "Ask the user a question with 2-4 choices instead of a numbered list in text. Always give `suggested_answer`, the id of the option you recommend. The user picks, types their own answer, or takes the suggestion."
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "prompt": {
                         "type": "string",
-                        "description": "The question text shown to the user."
+                        "description": "The question."
                     },
                     "header": {
                         "type": "string",
-                        "description": "Very short label for the question (max ~12 chars), e.g. \"Database\"."
+                        "description": "1-2 words, e.g. \"Database\"."
                     },
                     "options": {
                         "type": "array",
                         "items": {
                             "type": "object",
                             "properties": {
-                                "id": { "type": "string", "description": "Stable id for this option (e.g. static_site)." },
-                                "label": { "type": "string", "description": "Human-readable label (1-5 words)." },
-                                "description": { "type": "string", "description": "One line explaining this choice or its trade-off." }
+                                "id": { "type": "string", "description": "Unique id, e.g. static_site." },
+                                "label": { "type": "string", "description": "1-5 words." },
+                                "description": { "type": "string", "description": "One line: what it means or costs." }
                             },
                             "required": ["id", "label"]
                         },
-                        "description": "List of choices; each needs a unique id."
+                        "description": "The choices."
                     },
                     "multi_select": {
                         "type": "boolean",
-                        "description": "If true, the user may pick several options. Default false."
+                        "description": "Several options can apply. Default false."
                     },
                     "allow_custom": {
                         "type": "boolean",
-                        "description": "If true, user can submit freeform text. Default true."
+                        "description": "The user can type an answer. Default true."
                     },
                     "suggested_answer": {
                         "type": "string",
-                        "description": "Your best guess / recommendation; always set this so the user can accept quickly."
+                        "description": "The id you recommend."
                     }
                 },
                 "required": ["prompt", "options", "suggested_answer"]

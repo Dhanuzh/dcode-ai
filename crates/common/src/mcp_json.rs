@@ -211,13 +211,29 @@ pub fn servers_from_value(
 /// Servers declared in one scope's file; a broken file is reported and
 /// skipped rather than failing startup.
 pub fn load_scope(scope: McpScope, workspace_root: &Path) -> Vec<McpServerConfig> {
-    let Some(path) = scope.path(workspace_root) else {
+    let mut servers = scope
+        .path(workspace_root)
+        .map(|p| load_file(&p, scope.label()))
+        .unwrap_or_default();
+    // Copilot CLI's file for a project; `.mcp.json` wins on a name.
+    if scope == McpScope::Project {
+        for s in load_file(&workspace_root.join(COPILOT_FILE), "copilot") {
+            if !servers.iter().any(|have| have.name == s.name) {
+                servers.push(s);
+            }
+        }
+    }
+    servers
+}
+
+/// Where Copilot CLI keeps a project's servers, in the same format.
+pub const COPILOT_FILE: &str = ".copilot/mcp-config.json";
+
+fn load_file(path: &Path, origin: &str) -> Vec<McpServerConfig> {
+    let Ok(text) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let Ok(text) = std::fs::read_to_string(&path) else {
-        return Vec::new();
-    };
-    match parse_servers(&text, scope.label(), &BTreeMap::new()) {
+    match parse_servers(&text, origin, &BTreeMap::new()) {
         Ok(servers) => servers,
         Err(e) => {
             tracing::warn!("ignoring {}: {e}", path.display());
@@ -475,5 +491,27 @@ mod tests {
         let doc: Value =
             serde_json::from_str(&std::fs::read_to_string(ws.join(".mcp.json")).unwrap()).unwrap();
         assert_eq!(doc["other"], 1);
+    }
+
+    #[test]
+    fn copilots_project_file_is_read_too() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join(".copilot")).unwrap();
+        std::fs::write(
+            dir.path().join(COPILOT_FILE),
+            r#"{"mcpServers": {"db": {"type": "local", "command": "theirs", "tools": ["*"]},
+                "docs": {"type": "http", "url": "https://x.example/mcp", "tools": ["*"]}}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            dir.path().join(".mcp.json"),
+            r#"{"mcpServers": {"db": {"command": "ours"}}}"#,
+        )
+        .unwrap();
+        let servers = load_scope(McpScope::Project, dir.path());
+        let of = |n: &str| servers.iter().find(|s| s.name == n).unwrap();
+        assert_eq!(servers.len(), 2);
+        assert_eq!(of("db").command, "ours");
+        assert_eq!(of("docs").origin, "copilot");
     }
 }

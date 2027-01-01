@@ -2195,6 +2195,7 @@ async fn run_page_action(
                 "shot-{}.png",
                 jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S%.3f")
             );
+            dcode_ai_common::private_run::remove_later(&dir.join(&name));
             std::fs::write(dir.join(&name), bytes).map_err(|e| e.to_string())?;
             Ok(format!(
                 "Saved a screenshot to .dcode-ai/screenshots/{name}"
@@ -2358,6 +2359,7 @@ async fn look(page: &Page, workspace_root: &Path, force: bool) -> Result<String,
         "look-{}.jpg",
         jiff::Timestamp::now().strftime("%Y%m%d-%H%M%S%.3f")
     );
+    dcode_ai_common::private_run::remove_later(&dir.join(&name));
     std::fs::write(dir.join(&name), &bytes).map_err(|e| e.to_string())?;
     let elements: Vec<&str> = v["elements"]
         .as_array()

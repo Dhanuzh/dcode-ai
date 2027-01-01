@@ -3,6 +3,21 @@
 use super::*;
 
 impl Repl {
+    /// Keep one setting of the session in this folder's config file.
+    fn save_here(
+        &self,
+        set: impl FnOnce(
+            &mut dcode_ai_common::config::DcodeAiConfig,
+            &dcode_ai_common::config::DcodeAiConfig,
+        ),
+    ) -> Result<(), dcode_ai_common::config::ConfigError> {
+        let now = self.runtime.config();
+        dcode_ai_common::config::DcodeAiConfig::update_workspace(
+            self.runtime.workspace_root(),
+            |c| set(c, now),
+        )
+    }
+
     #[allow(unused_variables, unused_mut)]
     pub(super) async fn cmd_settings(
         &mut self,
@@ -43,25 +58,6 @@ impl Repl {
                                 .collect::<Vec<_>>()
                                 .join(", ")
                         ));
-                    }
-                } else if let ReplOutput::Tui(st) = &out {
-                    let current_idx = AgentProfile::ALL
-                        .iter()
-                        .position(|p| *p == self.agent_profile)
-                        .unwrap_or(0);
-                    if let Ok(mut g) = st.lock() {
-                        g.open_agent_picker(current_idx);
-                    }
-                } else {
-                    out.println(&format!("Current agent: @{}", self.agent_profile.label()));
-                    out.println("Available profiles:");
-                    for profile in AgentProfile::ALL {
-                        let marker = if profile == self.agent_profile {
-                            " *"
-                        } else {
-                            ""
-                        };
-                        out.println(&format!("  @{}{}", profile.label(), marker));
                     }
                 }
             }
@@ -168,51 +164,6 @@ impl Repl {
                 let mut words = arg.split_whitespace();
                 let first = words.next().unwrap_or("");
                 match first {
-                    "" => {
-                        let mut lines = vec![
-                            format!("Mode: {:?}", self.runtime.permission_mode()),
-                            String::new(),
-                        ];
-                        let rules = self.runtime.permission_rules();
-                        for kind in ["allow", "ask", "deny"] {
-                            let of: Vec<_> = rules.iter().filter(|r| r.0 == kind).collect();
-                            lines.push(format!("{} ({})", kind.to_uppercase(), of.len()));
-                            for (_, rule, origin) in of {
-                                lines.push(format!("  {rule}    · {origin}"));
-                            }
-                            lines.push(String::new());
-                        }
-                        lines.push(
-                            "/permissions allow|ask|deny <rule> [--user|--project] · remove <rule> · mode · folders · forget"
-                                .into(),
-                        );
-                        lines.push(
-                            "Rules look like `execute_bash:cargo *`, `edit_file`, `Bash(git:*)`; saved to .dcode-ai/config.local.toml (~/.dcode-ai/config.toml with --user, the shared .dcode.toml with --project)."
-                                .into(),
-                        );
-                        if let ReplOutput::Tui(st) = &out {
-                            if let Ok(mut g) = st.lock() {
-                                g.open_info_modal("Permissions", lines);
-                            }
-                        } else {
-                            for l in &lines {
-                                out.println(l);
-                            }
-                        }
-                    }
-                    "mode" => {
-                        if let ReplOutput::Tui(st) = &out {
-                            let current_idx = permission_mode_index(self.runtime.permission_mode());
-                            if let Ok(mut g) = st.lock() {
-                                g.open_permission_picker(current_idx);
-                            }
-                        } else {
-                            out.println(&format!(
-                                "permission_mode: {:?}",
-                                self.runtime.permission_mode()
-                            ));
-                        }
-                    }
                     "allow" | "ask" | "deny" | "remove" => {
                         let user = arg.split_whitespace().any(|w| w == "--user");
                         let project = arg.split_whitespace().any(|w| w == "--project");
@@ -362,109 +313,6 @@ impl Repl {
                 }
                 out.println(&format!("permission mode set to {target:?}"));
             }
-            "/models" => {
-                let catalog = dcode_ai_runtime::model_limits_api::fetch_provider_model_ids(
-                    self.runtime.config(),
-                )
-                .await;
-                let (provider_models, catalog_error) = match catalog {
-                    Ok(models) => (models, None),
-                    Err(error) => (Vec::new(), Some(error.to_string())),
-                };
-                let auth = dcode_ai_common::auth::AuthStore::load().unwrap_or_default();
-                let connected = active_provider_connected(self.runtime.config(), &auth);
-                if let ReplOutput::Tui(st) = &out {
-                    let entries =
-                        build_model_picker_entries(self.runtime.config(), &provider_models);
-                    if let Ok(mut g) = st.lock() {
-                        // An unavailable live catalog is non-fatal in the picker.
-                        // Keep it empty; never substitute a built-in model list.
-                        g.open_model_picker(entries);
-                    }
-                } else {
-                    let provider = self.runtime.config().provider.default;
-                    out.println(&format!(
-                        "default_provider={} default_model={} thinking={} budget={}",
-                        provider_label(self.runtime.config(), provider),
-                        self.runtime.config().model.default_model,
-                        self.runtime.config().model.enable_thinking,
-                        self.runtime.config().model.thinking_budget
-                    ));
-                    for provider in dcode_ai_common::config::ProviderKind::ALL {
-                        out.println(&format!(
-                            "  {} -> {} ({})",
-                            provider_label(self.runtime.config(), provider),
-                            self.runtime.config().provider.model_for(provider),
-                            self.runtime.config().provider.base_url_for(provider)
-                        ));
-                    }
-                    if !connected {
-                        out.println(
-                            "no provider connected for current selection; run /connect or /login",
-                        );
-                    }
-                    if let Some(error) = catalog_error {
-                        out.eprintln(&format!("[models] {error}"));
-                    } else {
-                        out.println(&format!(
-                            "active provider models ({}) :",
-                            active_surface_label(self.runtime.config())
-                        ));
-                        for model in &provider_models {
-                            out.println(&format!("  - {model}"));
-                        }
-                    }
-                    for (alias, target) in &self.runtime.config().model.aliases {
-                        out.println(&format!("  {alias} -> {target}"));
-                    }
-                }
-            }
-            "/config" => {
-                let config = self.runtime.config();
-                let lines = vec![
-                    format!("Provider:    {}", config.provider.default.display_name()),
-                    format!("Model:       {}", self.runtime.model()),
-                    format!("Permission:  {:?}", self.runtime.permission_mode()),
-                    format!(
-                        "Memory:      {}",
-                        self.runtime.memory_store_path().display()
-                    ),
-                    format!("Editor:      {}", config.effective_editor_command()),
-                    format!(
-                        "Thinking:    {} (budget: {})",
-                        config.model.enable_thinking, config.model.thinking_budget
-                    ),
-                    format!("Max tokens:  {}", config.model.max_tokens),
-                    String::new(),
-                    "Provider endpoints:".into(),
-                    format!(
-                        "  Claude:      {} ({:?} backend)",
-                        config.provider.base_url_for(ProviderKind::Anthropic),
-                        config.provider.anthropic.backend
-                    ),
-                    format!(
-                        "  Copilot:     {}",
-                        config.provider.base_url_for(ProviderKind::Copilot)
-                    ),
-                    format!(
-                        "  Local:       {}",
-                        if config.provider.local.base_url.is_empty() {
-                            "Ollama or LM Studio, found automatically"
-                        } else {
-                            config.provider.local.base_url.as_str()
-                        }
-                    ),
-                ];
-                if let ReplOutput::Tui(st) = &out {
-                    if let Ok(mut g) = st.lock() {
-                        g.open_info_modal("config", lines);
-                    }
-                } else {
-                    for l in &lines {
-                        out.println(l);
-                    }
-                }
-            }
             "/login" | "/connect" => {
                 let provider_hint = rest.trim();
                 if !provider_hint.is_empty() {
@@ -539,24 +387,6 @@ impl Repl {
                         );
                     }
                     return Ok(true);
-                }
-                if let ReplOutput::Tui(st) = &out {
-                    if let Ok(mut g) = st.lock() {
-                        g.open_connect_modal();
-                    }
-                    out.println("[connect] Choose a provider (↑↓ · Enter · type to search · Esc).");
-                } else {
-                    out.println("Connect an LLM provider (non-TUI):");
-                    out.println("  dcode-ai login <anthropic|copilot|codex|openrouter>");
-                    out.println("  /provider <anthropic|copilot|codex|openrouter|local>");
-                    out.println(
-                        "  /model <name>                 — set model after switching provider",
-                    );
-                    out.println(&format!(
-                        "  current: {} → {}",
-                        self.runtime.config().provider.default.display_name(),
-                        self.runtime.model()
-                    ));
                 }
             }
             "/logout" => {
@@ -771,98 +601,34 @@ impl Repl {
                     Err(e) => out.eprintln(&format!("[quiet] failed to apply: {e}")),
                 }
             }
-            "/settings" => {
-                let lines = vec![
-                    "Workspace settings (.dcode-ai/config.local.toml):".into(),
-                    String::new(),
-                    format!(
-                        "  Provider:    {}",
-                        self.runtime.config().provider.default.display_name()
-                    ),
-                    format!("  Model:       {}", self.runtime.model()),
-                    format!(
-                        "  Editor:      {}",
-                        self.runtime.config().effective_editor_command()
-                    ),
-                    format!("  Permission:  {:?}", self.runtime.permission_mode()),
-                    String::new(),
-                    "Commands:".into(),
-                    "  /connect           OpenCode-style provider picker".into(),
-                    "  /login             Alias of /connect".into(),
-                    "  /logout [target]   Logout provider auth".into(),
-                    "  /auth              Show auth/login status".into(),
-                    "  /context           Session context with recent turns".into(),
-                    "  /models            Browse and select models".into(),
-                    "  /provider [name]   Provider connect/switch".into(),
-                    "  /session-name      Show/set manual session name".into(),
-                    "  /editor [seed]     Open external editor".into(),
-                    "  /set-editor <cmd>  Persist editor command".into(),
-                ];
-                if let ReplOutput::Tui(st) = &out {
-                    if let Ok(mut g) = st.lock() {
-                        g.open_info_modal("settings", lines);
-                    }
-                } else {
-                    for l in &lines {
-                        out.println(l);
-                    }
-                }
-            }
             "/theme" => {
                 use crate::tui::theme;
                 let target = rest.trim();
-                if target.is_empty() {
-                    let active = theme::current();
-                    // The picker offers Claude's six; others stay reachable by
-                    // name (and the active one is always listed).
-                    let mut names: Vec<String> = theme::CLAUDE_THEMES
-                        .iter()
-                        .map(|t| t.name.to_string())
-                        .collect();
-                    if !names.iter().any(|n| n == active.name) {
-                        names.push(active.name.to_string());
-                    }
-                    if let ReplOutput::Tui(st) = out {
-                        let cur_idx = names.iter().position(|n| n == active.name).unwrap_or(0);
-                        if let Ok(mut g) = st.lock() {
-                            g.open_theme_picker(names, cur_idx);
-                        }
-                    } else {
-                        let names: Vec<String> = theme::ALL_THEMES
-                            .iter()
-                            .map(|t| t.name.to_string())
-                            .collect();
-                        out.println(&format!("current theme: {}", active.name));
-                        out.println(&format!("available: {}", names.join(", ")));
-                        out.println("usage: /theme <name>    (persists to workspace config)");
-                    }
-                } else {
-                    let applied = theme::set_by_name(Some(target));
-                    let matched = applied.name.eq_ignore_ascii_case(
-                        target.trim().trim_start_matches('-').trim_end_matches('-'),
-                    ) || theme::ALL_THEMES
-                        .iter()
-                        .any(|t| t.name == applied.name && target.eq_ignore_ascii_case(t.name));
-                    if !matched
-                        && !target.eq_ignore_ascii_case("default")
-                        && !target.eq_ignore_ascii_case("tokyo")
-                        && !target.eq_ignore_ascii_case("tokyo-night")
-                        && !target.eq_ignore_ascii_case("mocha")
-                        && !target.eq_ignore_ascii_case("gruv")
-                        && !target.eq_ignore_ascii_case("dcode")
-                        && !target.eq_ignore_ascii_case("dark")
-                    {
-                        out.eprintln(&format!(
-                            "unknown theme '{target}'; falling back to '{}'",
-                            applied.name
-                        ));
-                    }
-                    self.runtime.config_mut().ui.theme = Some(applied.name.to_string());
-                    if let Err(e) = persist_theme_globally(applied.name) {
-                        out.eprintln(&format!("warn: failed to persist theme: {e}"));
-                    }
-                    out.println(&format!("[theme] set to {}", applied.name));
+                let applied = theme::set_by_name(Some(target));
+                let matched = applied.name.eq_ignore_ascii_case(
+                    target.trim().trim_start_matches('-').trim_end_matches('-'),
+                ) || theme::ALL_THEMES
+                    .iter()
+                    .any(|t| t.name == applied.name && target.eq_ignore_ascii_case(t.name));
+                if !matched
+                    && !target.eq_ignore_ascii_case("default")
+                    && !target.eq_ignore_ascii_case("tokyo")
+                    && !target.eq_ignore_ascii_case("tokyo-night")
+                    && !target.eq_ignore_ascii_case("mocha")
+                    && !target.eq_ignore_ascii_case("gruv")
+                    && !target.eq_ignore_ascii_case("dcode")
+                    && !target.eq_ignore_ascii_case("dark")
+                {
+                    out.eprintln(&format!(
+                        "unknown theme '{target}'; falling back to '{}'",
+                        applied.name
+                    ));
                 }
+                self.runtime.config_mut().ui.theme = Some(applied.name.to_string());
+                if let Err(e) = persist_theme_globally(applied.name) {
+                    out.eprintln(&format!("warn: failed to persist theme: {e}"));
+                }
+                out.println(&format!("[theme] set to {}", applied.name));
             }
             "/title" => {
                 let t = rest.trim();
@@ -977,10 +743,8 @@ impl Repl {
                         Some(target.clone())
                     };
                     self.runtime.refresh_system_prompt();
-                    if let Err(e) = self
-                        .runtime
-                        .config()
-                        .save_workspace_file(self.runtime.workspace_root())
+                    if let Err(e) =
+                        self.save_here(|c, now| c.ui.personality = now.ui.personality.clone())
                     {
                         out.eprintln(&format!("warn: failed to persist personality: {e}"));
                     }
@@ -1047,10 +811,7 @@ impl Repl {
                         {
                             g.key_bindings = bindings;
                         }
-                        if let Err(e) = self
-                            .runtime
-                            .config()
-                            .save_workspace_file(self.runtime.workspace_root())
+                        if let Err(e) = self.save_here(|c, now| c.ui.keymap = now.ui.keymap.clone())
                         {
                             out.eprintln(&format!("warn: failed to persist keymap: {e}"));
                         }
@@ -1096,11 +857,9 @@ impl Repl {
                         g.statusline_hidden = new_hidden;
                         g.touch_transcript();
                     }
-                    if let Err(e) = self
-                        .runtime
-                        .config()
-                        .save_workspace_file(self.runtime.workspace_root())
-                    {
+                    if let Err(e) = self.save_here(|c, now| {
+                        c.ui.statusline_hidden = now.ui.statusline_hidden.clone()
+                    }) {
                         out.eprintln(&format!("warn: failed to persist statusline: {e}"));
                     }
                     out.println(&format!(
@@ -1115,23 +874,7 @@ impl Repl {
             }
             "/provider" => {
                 let rest = rest.trim();
-                if rest.is_empty() {
-                    if let ReplOutput::Tui(st) = &out {
-                        if let Ok(mut g) = st.lock() {
-                            g.open_connect_modal();
-                        }
-                        out.println("[provider] connect/login popup opened (↑↓ · Enter · Esc)");
-                    } else {
-                        out.println(&format!(
-                            "current default provider: {} (model {})",
-                            self.runtime.config().provider.default.display_name(),
-                            self.runtime.model()
-                        ));
-                        out.println("usage: /provider <anthropic|copilot|google|local>");
-                    }
-                } else if rest.eq_ignore_ascii_case("copilot")
-                    || rest.eq_ignore_ascii_case("github")
-                {
+                if rest.eq_ignore_ascii_case("copilot") || rest.eq_ignore_ascii_case("github") {
                     self.apply_copilot_provider_in_session(out).await?;
                 } else if let Some(p) = ProviderKind::from_cli_name(rest)
                     .or_else(|| ProviderKind::parse_display_name(rest))
@@ -1186,11 +929,7 @@ impl Repl {
                     ));
                 } else {
                     self.runtime.config_mut().ui.editor = Some(cmd.to_string());
-                    match self
-                        .runtime
-                        .config()
-                        .save_workspace_file(self.runtime.workspace_root())
-                    {
+                    match self.save_here(|c, now| c.ui.editor = now.ui.editor.clone()) {
                         Ok(()) => out.println(&format!(
                             "[set-editor] saved `{cmd}` to .dcode-ai/config.local.toml"
                         )),
@@ -1227,9 +966,7 @@ impl Repl {
                 match self.runtime.apply_dcode_ai_config(cfg) {
                     Ok(()) => {
                         if let Err(e) = self
-                            .runtime
-                            .config()
-                            .save_workspace_file(self.runtime.workspace_root())
+                            .save_here(|c, now| c.model.enable_thinking = now.model.enable_thinking)
                         {
                             out.eprintln(&format!("[thinking] toggled but save failed: {e}"));
                         } else {

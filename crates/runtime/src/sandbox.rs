@@ -240,7 +240,7 @@ pub fn seatbelt_command(
         ))
         .arg("/bin/sh")
         .arg("-c")
-        .arg(command);
+        .arg(dcode_ai_common::delete_guard::guarded(command));
     cmd
 }
 

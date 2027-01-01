@@ -66,7 +66,7 @@ Servers come from `[[mcp.servers]]` in config and from `.mcp.json` files:
 | Scope | File |
 | --- | --- |
 | local (personal) | `.dcode-ai/mcp.json` |
-| project (commit it) | `.mcp.json` |
+| project (commit it) | `.mcp.json`, then Copilot's `.copilot/mcp-config.json` |
 | user | `~/.dcode-ai/mcp.json` |
 
 On a name clash TOML wins, then local > project > user > plugins. `${VAR}` and
@@ -119,7 +119,9 @@ server messages arrive on a background stream, an expired session is
 started again, and the session is closed on exit.
 
 **Time limits:** `startup_timeout_sec` (default 30) and `tool_timeout_sec`
-(default 300) per server, in `[[mcp.servers]]` or `.mcp.json`.
+(default 300) per server, in `[[mcp.servers]]` or `.mcp.json`. A call whose
+server reports progress shows it under the running tool, and its limit counts
+from the last report (six hours at most).
 
 **dsurf:** the built-in `browser` tool already drives dsurf (through
 `dsurf-mcp --relay`, with full page control). A `dsurf-mcp` server in
@@ -135,7 +137,8 @@ search tools over stdio (`--allow-writes` adds edit tools), for example
 Skills are directories with a `SKILL.md`, found in:
 
 - `.dcode-ai/skills/` and `.claude/skills/` in the workspace
-- `~/.dcode-ai/skills/`
+- `.agents/skills/`, `.codex/skills/` and `.copilot/skills/` in the workspace (Codex's and Copilot's places)
+- `~/.dcode-ai/skills/`, `~/.claude/skills/`, `~/.agents/skills/`, `~/.codex/skills/` and `~/.copilot/skills/`
 - `AGENTS.md` sections and installed plugins
 
 They load on demand through the `invoke_skill` tool or as `/skill-name`.
@@ -342,6 +345,39 @@ failed, `2` budget reached. As a GitHub Action:
     allow-writes: true
     max-cost: "1.50"
 ```
+
+With OpenRouter instead: `provider: openrouter` and `openrouter-key:`.
+`unattended: true` refuses what needs approval and goes on.
+
+### Ask it on GitHub (`dcode-ai github-bot`)
+
+```bash
+dcode-ai github-bot                       # writes .github/workflows/dcode-ai.yml
+gh secret set COPILOT_GITHUB_TOKEN        # the model (or OpenRouter: see the file)
+```
+
+Commit the file to the default branch and allow GitHub Actions to create pull
+requests (Settings → Actions → General). Then comment on an issue:
+
+```text
+/dcode fix this and add a test
+```
+
+The answer comes back as a comment and changes as a pull request; on a pull
+request, changes are pushed to it as a commit. GitHub doesn't start other
+workflows for what the bot pushes, so run your checks by hand or close and
+reopen the pull request.
+
+What keeps it safe on a public repository:
+
+- Only people with write access can start it, and pull requests from forks are
+  refused.
+- The agent edits files and runs no commands. The token that can push is not in
+  its environment, and the push happens after it has ended.
+- Each run stops at $2 and after 30 minutes (change both in the file).
+
+It reads the issue it is asked on. Anyone may have written that, so look at it
+before you ask, and review the pull request like any other.
 
 ### Security review in CI
 

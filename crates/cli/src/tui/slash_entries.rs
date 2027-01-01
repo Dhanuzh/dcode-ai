@@ -999,6 +999,7 @@ mod tests {
             include_str!("../repl/cmd_session.rs"),
             include_str!("../repl/cmd_settings.rs"),
             include_str!("../repl/cmd_team.rs"),
+            include_str!("../repl/panels.rs"),
             include_str!("../repl/cmd_work.rs"),
             include_str!("app.rs"),
             include_str!("app/keys.rs"),

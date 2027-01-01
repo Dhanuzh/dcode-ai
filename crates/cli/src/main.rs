@@ -5,6 +5,7 @@ mod acp_server;
 mod askpass;
 mod ci_cmd;
 mod cli_index;
+mod github_bot;
 mod headless;
 mod mcp_cli;
 mod mcp_serve;
@@ -101,6 +102,15 @@ struct Cli {
     /// Override the default model
     #[arg(long)]
     model: Option<String>,
+
+    /// Change one setting for this run only, as in config.toml: e.g.
+    /// --set ui.theme=nord --set session.max_cost_usd=2 (repeatable)
+    #[arg(long, value_name = "KEY=VALUE", global = true)]
+    set: Vec<String>,
+
+    /// Keep nothing of this session: no saved conversation, log or history
+    #[arg(long, conflicts_with_all = ["resume", "continue_last", "bestof"])]
+    private: bool,
 
     /// Enable extended thinking
     #[arg(short = 't', long)]
@@ -448,6 +458,13 @@ enum Command {
     /// Run one task non-interactively for CI: JSON result on stdout, GitHub
     /// step summary, exit code 0 ok / 1 failed / 2 budget reached
     Ci(ci_cmd::CiArgs),
+    /// Answer `/dcode …` comments on GitHub issues and pull requests: writes
+    /// the workflow into this repository
+    GithubBot {
+        /// Replace a workflow written before
+        #[arg(long)]
+        force: bool,
+    },
     /// Plugins: commands, skills, MCP servers and hooks (Claude Code layout)
     #[command(alias = "plugins")]
     Plugin {
@@ -761,6 +778,11 @@ fn main() -> ExitCode {
         dcode_ai_core::tools::run_script::child_main();
     }
     dcode_ai_core::tools::run_script::enable_subprocess();
+    // The agent's `rm` asks before a recursive delete: nothing else either.
+    if std::env::args().nth(1).as_deref() == Some(dcode_ai_common::delete_guard::ARG) {
+        dcode_ai_common::delete_guard::check_main();
+    }
+    dcode_ai_common::delete_guard::enable();
     // Before any thread starts or a token is read.
     dcode_ai_cli::hardening::apply();
     // The Windows side of the WSL desktop bridge: JSON lines on stdio, so
@@ -810,6 +832,7 @@ fn main() -> ExitCode {
         })
         .expect("spawn main thread");
     let code = result.join().unwrap_or(ExitCode::FAILURE);
+    dcode_ai_common::private_run::end();
     // `/restart`: the session ended cleanly; come back on the new binary.
     if let Some(session) = self_update::take_restart() {
         let err = self_update::restart_into(session.as_deref());
@@ -998,6 +1021,13 @@ async fn try_main() -> anyhow::Result<()> {
     init_tracing(filter, tui_owns_terminal);
 
     tracing::info!("dcode-ai starting");
+    dcode_ai_common::config::set_for_this_run(&cli.set).map_err(anyhow::Error::msg)?;
+    if cli.private {
+        if cli.command.is_some() {
+            anyhow::bail!("--private is for a session or -p \"…\", not for a subcommand");
+        }
+        dcode_ai_common::private_run::start().map_err(anyhow::Error::msg)?;
+    }
     let mut config = DcodeAiConfig::load()?;
     // Before anything makes a request.
     if let Some(ca) = config.network.ca()
@@ -1050,7 +1080,11 @@ async fn try_main() -> anyhow::Result<()> {
     }
     // Picking a provider can ask `claude` whether it is signed in (a few
     // hundred ms); commands that never call a model skip it.
-    if uses_model(cli.command.as_ref()) {
+    let provider_set = cli
+        .set
+        .iter()
+        .any(|s| s.trim_start().starts_with("provider.default"));
+    if uses_model(cli.command.as_ref()) && !provider_set {
         apply_logged_provider_preference(&mut config);
     }
     let orchestration_context = OrchestrationContext::from_env();
@@ -1480,6 +1514,7 @@ async fn try_main() -> anyhow::Result<()> {
         Some(Command::Askpass { prompt }) => std::process::exit(askpass::helper(prompt)),
         Some(Command::Acp) => acp_server::run(config).await?,
         Some(Command::Policy { command }) => policy_cli::run(&config, &workspace_root, command),
+        Some(Command::GithubBot { force }) => github_bot::run(&workspace_root, force)?,
         Some(Command::Ci(args)) => {
             let code = ci_cmd::run(config, &workspace_root, args).await?;
             if code != 0 {

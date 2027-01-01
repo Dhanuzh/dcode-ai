@@ -21,28 +21,30 @@ pub enum CommandSafety {
 
 /// One parsed simple command in a pipeline/list.
 #[derive(Debug, Default)]
-struct Segment {
-    words: Vec<String>,
+pub struct Step {
+    pub words: Vec<String>,
     /// `>`/`>>` redirection present (writes a file).
-    writes_output: bool,
+    pub writes_output: bool,
     /// `$(…)` or backtick substitution present anywhere in the segment.
-    has_substitution: bool,
+    pub has_substitution: bool,
+    /// Which of `words` are files that output goes to.
+    pub outputs: Vec<usize>,
 }
 
 /// Tokenize respecting single/double quotes and backslash escapes; split into
 /// segments on unquoted `|`, `&&`, `||`, `;`, `&`, and newlines.
-fn parse_segments(command: &str) -> Vec<Segment> {
+pub fn steps(command: &str) -> Vec<Step> {
     let mut segments = Vec::new();
-    let mut seg = Segment::default();
+    let mut seg = Step::default();
     let mut word = String::new();
     let mut chars = command.chars().peekable();
 
-    let flush_word = |word: &mut String, seg: &mut Segment| {
+    let flush_word = |word: &mut String, seg: &mut Step| {
         if !word.is_empty() {
             seg.words.push(std::mem::take(word));
         }
     };
-    let flush_seg = |word: &mut String, seg: &mut Segment, segments: &mut Vec<Segment>| {
+    let flush_seg = |word: &mut String, seg: &mut Step, segments: &mut Vec<Step>| {
         if !word.is_empty() {
             seg.words.push(std::mem::take(word));
         }
@@ -110,8 +112,17 @@ fn parse_segments(command: &str) -> Vec<Segment> {
                 if chars.peek() == Some(&'>') {
                     chars.next();
                 }
+                // `2>&1` stays in this step.
+                if chars.peek() == Some(&'&') {
+                    chars.next();
+                }
                 seg.writes_output = true;
+                if word.chars().all(|c| c.is_ascii_digit()) {
+                    word.clear();
+                }
                 flush_word(&mut word, &mut seg);
+                let target = seg.words.len();
+                seg.outputs.push(target);
             }
             '<' => flush_word(&mut word, &mut seg),
             c if c.is_whitespace() => flush_word(&mut word, &mut seg),
@@ -200,7 +211,7 @@ fn is_root_like_path(path: &str) -> bool {
         || (p.starts_with('/') && !p[1..].contains('/') && !p[1..].is_empty())
 }
 
-fn classify_segment(seg: &Segment, next: Option<&Segment>) -> CommandSafety {
+fn classify_segment(seg: &Step, next: Option<&Step>) -> CommandSafety {
     if seg.has_substitution {
         return CommandSafety::Unknown;
     }
@@ -336,10 +347,43 @@ fn classify_segment(seg: &Segment, next: Option<&Segment>) -> CommandSafety {
     CommandSafety::Unknown
 }
 
+/// Why `command` would delete the home folder, a disk or a system folder:
+/// refused whatever the rules say. Looks into `sh -c "…"` too.
+pub fn wipes(command: &str) -> Option<String> {
+    wipes_at(command, 0)
+}
+
+fn wipes_at(command: &str, depth: u8) -> Option<String> {
+    let words: Vec<Vec<String>> = steps(command).into_iter().map(|s| s.words).collect();
+    let home = dcode_ai_common::config::home_dir();
+    let home = home.as_deref();
+    let why = dcode_ai_common::delete_guard::refuses(&words, home).or_else(|| {
+        // PowerShell and cmd: a backslash is part of the path.
+        command.contains('\\').then_some(())?;
+        let words: Vec<Vec<String>> = steps(&command.replace('\\', "/"))
+            .into_iter()
+            .map(|s| s.words)
+            .collect();
+        dcode_ai_common::delete_guard::refuses(&words, home)
+    });
+    why.or_else(|| {
+        let inner = words.iter().find_map(|w| {
+            let shell = w.iter().position(|w| {
+                matches!(w.rsplit('/').next(), Some("sh" | "bash" | "zsh" | "dash"))
+            })?;
+            let c = w[shell + 1..]
+                .iter()
+                .position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c'))?;
+            w.get(shell + c + 2)
+        })?;
+        (depth < 3).then(|| wipes_at(inner, depth + 1)).flatten()
+    })
+}
+
 /// Classify a full shell command line. The result is the worst rating across
 /// all pipeline/list segments; an unparsable or empty command is `Unknown`.
 pub fn classify_command(command: &str) -> CommandSafety {
-    let segments = parse_segments(command);
+    let segments = steps(command);
     if segments.is_empty() {
         return CommandSafety::Unknown;
     }
@@ -375,6 +419,20 @@ mod tests {
                 CommandSafety::SafeReadOnly,
                 "expected safe: {cmd}"
             );
+        }
+    }
+
+    #[test]
+    fn a_wipe_is_found_behind_a_shell() {
+        for c in [
+            "cargo clean; rm -rf ~",
+            "sh -c 'cd /tmp && rm -rf /'",
+            "sudo bash -lc \"rm -rf $HOME/\"",
+        ] {
+            assert!(wipes(c).is_some(), "{c}");
+        }
+        for c in ["rm -rf target", "bash -c 'rm -rf build'", "echo 'rm -rf ~'"] {
+            assert_eq!(wipes(c), None, "{c}");
         }
     }
 

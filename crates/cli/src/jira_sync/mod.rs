@@ -79,9 +79,10 @@ impl Mcp for ServerMcp {
 
     async fn call(&self, tool: &str, args: Value) -> Result<String, String> {
         let client = self.manager.get_or_connect(&self.server).await?;
-        let raw = tokio::time::timeout(Duration::from_secs(60), client.execute_tool(tool, args))
-            .await
-            .map_err(|_| format!("`{tool}` timed out"))??;
+        let raw =
+            tokio::time::timeout(Duration::from_secs(60), client.execute_tool(tool, args, ""))
+                .await
+                .map_err(|_| format!("`{tool}` timed out"))??;
         match serde_json::from_value::<McpCallToolResult>(raw.clone()) {
             Ok(res) if res.is_error => Err(res.format_output()),
             Ok(res) => Ok(res.format_output()),

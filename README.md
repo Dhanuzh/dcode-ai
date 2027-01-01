@@ -4,12 +4,16 @@
 
 # dcode-ai
 
-### Three agents race on your task. You keep the best diff.
+### Three coding agents race on your task in the terminal. You keep the best diff.
 
-`/bestof 3 fix the flaky test` runs three attempts in parallel git worktrees (on different models if you like), compares their diffs and test results, and merges the one you pick. One open-source Rust binary, on the plan you already pay for.
+<img src="docs/assets/demo.gif" alt="A real dcode-ai session: /bestof 3 asks for a retry with backoff. Three agents work at the same time, then a panel shows the attempts side by side with files, lines, time, tokens and tests, a star on the recommended one, and the picked attempt is merged" width="860">
+<br><sub>A real session on Claude Sonnet: 87 seconds from Enter to the comparison, played at 9.5× speed while the agents work.</sub>
 
-Sign in with **Claude**, **GitHub Copilot**, **ChatGPT** or **OpenRouter** (hundreds of models), or run a **free local model**. Your Claude Code plugins, `.mcp.json`, skills, commands, agents and hooks work unchanged. Works in your terminal, in [herdr](https://herdr.dev) and in Zed (ACP). New: **`/dive`** looks at the screen and clicks through your app while you watch, type or talk.<br>
-No API keys · no Electron · no Node · MIT
+```bash
+curl -sSL https://raw.githubusercontent.com/Dhanuzh/dcode-ai/main/install.sh | bash
+```
+
+<sub>Linux and macOS · [Windows and Homebrew](#-install) · one Rust binary, MIT · runs on the Copilot or ChatGPT plan you have, Claude, OpenRouter, or a free local model</sub>
 
 [![GitHub stars](https://img.shields.io/github/stars/Dhanuzh/dcode-ai?style=for-the-badge&color=f0c060&labelColor=211d1b)](https://github.com/Dhanuzh/dcode-ai/stargazers)
 
@@ -20,16 +24,13 @@ No API keys · no Electron · no Node · MIT
 
 **[Install](#-install)** · **[Quick start](#-quick-start)** · **[Highlights](#-highlights)** · **[Features](#-features)** · **[Work together](#-work-together)** · **[Configuration](#%EF%B8%8F-configuration)** · **[Docs](#-documentation)** · **[Changelog](CHANGELOG.md)**
 
-<br>
-
-<img src="docs/assets/demo.gif" alt="A real dcode-ai session: /bestof 3 asks for a retry with backoff. Three agents work at the same time, then a panel shows the attempts side by side with files, lines, time, tokens and tests, a star on the recommended one, and the picked attempt is merged" width="860">
-<br><sub>A real session on Claude Sonnet: 87 seconds from Enter to the comparison, played at 9.5× speed while the agents work.</sub>
-
 </div>
 
 <br>
 
 ## ✨ Why dcode-ai
+
+`/bestof 3 fix the flaky test` runs three attempts in parallel git worktrees, compares their diffs and test results, and merges the one you pick. Sign in with your browser: no API keys to paste, no Electron, no Node. It works in your terminal, in [herdr](https://herdr.dev) and in Zed (ACP).
 
 <table>
 <tr>
@@ -253,7 +254,7 @@ Watch your agents work as animated pixel-art people at their desks, typing, read
 <td valign="top">
 
 #### 🎬 Videos from a sentence
-`/video <what it should show>`: the agent writes an animated page about your project, checks how it looks, and renders it to a smooth MP4. Landscape or vertical, with your music under it.
+`/video <what it should show>`: the agent writes an animated page about your project, checks how it looks, and renders it to a smooth MP4. Landscape or vertical, with a voice and captions if you ask for them, and your music under it.
 
 </td>
 <td valign="top">
@@ -417,6 +418,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **Agent files the Claude Code way:** `agents/*.md` with `tools`, `disallowedTools`, `model`, `permissionMode`, `maxTurns`, `effort`, `skills`, `isolation`, `background`.
 - **`/goal <objective>`** keeps working across turns until it's done, within a budget you set. **`/loop 5m <prompt>`** reruns a prompt every interval in the session (watch CI, a deploy); **`/loop <prompt>`** lets the model say when to look again, or that it's done; `/loop stop` ends it. **`/autofix-pr`** is a loop that looks after this branch's PR: fixes failing checks and review comments, pushes, stops when green.
 - **`/btw`** is for asides: a question (`/btw <question>`, also mid-turn), a side conversation that is forgotten afterwards (`/btw chat`, `/btw end`), or a task for a background agent that has the whole conversation while you keep going (`/btw --task <task>`). **`/advisor <model>`** lets the agent ask a stronger model for advice before big or hard-to-undo changes.
+- **Popups open while the agent works:** `/models`, `/status`, `/sessions`, `/usage`, `/theme` and the like don't wait for the turn. So do `/memory`, `/doctor`, `/plugins`, `/rename` and `/export`. A model or permission mode you pick there is used from the agent's next step.
 - **The agent paces itself:** it can wait on a background job until its output shows something (`monitor`), come back later (`schedule_wakeup`, shown as the session's loop) or add a `/schedule` run (`schedule_task`), ping you (`push_notification`: desktop and `[ui] push_url`), and move the session, conversation and all, into a fresh worktree and back (`enter_worktree` / `exit_worktree`).
 - **Smooth and light on the terminal:** a frame is drawn only when something changed (none at all while idle, at most 120 a second while typing); a streamed reply is re-rendered only when a line finishes, and appears line by line, catching up at once when the model sends a burst. Resizing mid-reply reflows the scrollback once more when the reply ends.
 - **Clickable links:** URLs and file paths (`src/main.rs:42`) in the scrollback open on click in terminals with OSC 8 links (`[ui] hyperlinks`).
@@ -433,6 +435,8 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **Diagrams:** Mermaid flowcharts and sequence diagrams from replies, drawn full screen in the terminal (`/diagram`, Ctrl+]).
 - **Away from the desk:** `/invite phone` puts approvals on your phone with Allow / Deny (a phone-friendly live page with chat bubbles, readable replies and a collapsible side panel); `[ui] push_url` pings you when something waits.
 - **Show and share:** `/tour` walks a newcomer through the codebase; `/replay` turns a session into a terminal recording (GIF with `agg`).
+- **One setting, one run:** `dcode-ai --set ui.theme=nord --set session.max_cost_usd=2` changes any setting of `config.toml` for this run only.
+- **Private runs:** `dcode-ai --private` keeps nothing of the conversation: no session, log or history. Changes to your files stay.
 - **Videos:** `/video <what it should show>` has the agent write an animated web page and turn it into an MP4, the way coding agents make videos, without Node: a hidden browser shows the page at the exact time of each frame and ffmpeg joins them (`/video setup` downloads ffmpeg). The agent looks at stills before it renders. The page has no network and can read only your project's files. Ask for changes in plain words: it edits the page and renders again.
 - **Browser flows as smoke tests:** `/browser test save` / `run` replays saved steps and compares screenshots to a baseline; `/browser remember` keeps a site's sign-in for recordings; recordings follow links into new tabs.
 - **Find and jump:** `Ctrl+P` then `?word` searches this conversation and opens the transcript at the message; `path:line` in replies is clickable — in the dashboard it opens in the right panel at that line (`e` takes it to your editor), inline it opens VS Code or your JetBrains IDE there; `@file#7-20` attaches only those lines; `/rewind` lists the files that would come back (`+3 −10`) before you confirm.
@@ -446,7 +450,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 - **Reviews:** `/verify` (a read-only reviewer over your diff), `/second-opinion` (a model from another family), `/security-review`, `/pr-comments`.
 - **Headless and CI:**
   - `--json`, `--stream ndjson`, `--json-schema` (checked structured answers), `--input-format stream-json`, `-p --bestof 3`, `-p --dive`, `-p -c`, `--unattended` (refuse what needs approval, do the rest, list what's left), Unix-socket IPC, stable exit codes;
-  - `dcode-ai ci` writes a GitHub step summary and is also a GitHub Action;
+  - `dcode-ai ci` writes a GitHub step summary and is also a GitHub Action; `dcode-ai github-bot` adds a workflow that answers `/dcode fix this` comments on issues and pull requests;
   - `dcode-ai --ask "…"` starts a session with a first message.
 - **Editors:** `dcode-ai acp` speaks the Agent Client Protocol (Zed and others): sign-in from the editor (`dcode-ai login`), the agent's questions become editor prompts, and editors can ask for live token/cost totals.
 
@@ -454,6 +458,7 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 
 - **Starter packs:** `dcode-ai setup` installs plugins for your role (Backend, UI/UX, DevOps, Automation, Data, Security) and languages. You can share them as a team file.
 - **Plugins and marketplaces:** the `/plugins` browser comes with Anthropic's official, community and knowledge-work marketplaces built in. `/plugin install <folder | owner/repo | git URL>` installs one without leaving the session and lists every command it will run (hooks, MCP servers) with the commit it came from.
+- **Skills and MCP servers from Codex and Copilot:** `.agents`, `.codex` and `.copilot` skill folders, and a project's `.copilot/mcp-config.json`, are picked up as they are.
 - **MCP:** `.mcp.json` (local, project and user scopes), plus a `/mcp` panel with OAuth sign-in, reconnect and per-folder on/off. Images, PDFs and other files a server sends are saved under `.dcode-ai/mcp-files/` with the right type (models that see images see them). `dcode-ai mcp serve` shares dcode-ai's tools with other agents. A server that exits or drops is started again on the next call; servers' prompts show in the `/` menu as `/server:prompt`. MCP `2025-06-18`: full tool schemas, concurrent calls with cancellation, `ping`/`roots`, tool-list changes, structured results, resources (`mcp__<server>__resources_list` / `resource_read`), `readOnlyHint` / `destructiveHint`, and `startup_timeout_sec` / `tool_timeout_sec` per server.
 - **Skills, commands, agents, hooks:** `SKILL.md`, `commands/**/*.md`, `agents/*.md`, `hooks.json`, and a status-line command. 31 hook events, Claude Code's included (`PermissionRequest`, `Notification`, `PostToolBatch`, `FileChanged`, `PermissionDenied`, `PostCompact`, `CwdChanged`, `WorktreeCreate`, `StopFailure`, …), read from `.claude/settings.json` too, with Claude's contract: regex matchers (`Edit|Write`, `mcp__.*`), exit 2 blocks, JSON output (`permissionDecision`, `updatedInput`, `additionalContext`, `decision: block`), per-hook `timeout`, `CLAUDE_PROJECT_DIR`.
 - **`/import`** brings in Cursor rules, `GEMINI.md` and MCP servers from Codex, Gemini CLI and Cursor.
@@ -464,6 +469,8 @@ When a command fails, the shell shows `dcode-ai: Alt+F to fix`. Press `Alt+F` an
 ### 🛡️ Safe by default
 
 - Permission modes from *plan* (read-only) to *bypass*. Edits and unfamiliar commands ask first.
+- **Never your home folder:** deleting the home folder, a disk or a system folder is refused in every mode, allow rules or not; on Linux and macOS also when a script does it by accident.
+- **Long commands in a few words:** the prompt says "Deletes build, then pushes to origin main" under the command.
 - **Folder trust:** a folder whose own files would run commands (hooks, MCP servers, a status line, permission rules in `.dcode.toml` or `.mcp.json`) is asked about once, listing exactly what would run; a refused folder starts without them. `/trust` shows and changes it.
 - Shell commands are parsed, not substring-matched: read-only ones just run, destructive ones are refused.
 - `policy.toml` allow / ask / deny rules and **command prefix rules** (`[[rules]] prefix = "git push"`, `decision = allow | prompt | forbid`, with `match` / `not_match` examples checked at load), testable with `dcode-ai policy test execute_bash "git push"`.

@@ -187,6 +187,7 @@ pub struct AsyncManagedClient {
     init_future: InitFuture,
     shutdown_tx: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     tool_timeout: Duration,
+    calls: RunningCalls,
 }
 
 /// The startup and per-call time limits for `server`.
@@ -216,6 +217,8 @@ impl AsyncManagedClient {
         // Outlives the connect attempt, so a timeout can still say what the
         // server printed.
         let stderr: StderrTail = Default::default();
+        let calls: RunningCalls = Default::default();
+        let running = Arc::clone(&calls);
 
         let init_task = async move {
             let server_name = config_clone.name.clone();
@@ -229,6 +232,8 @@ impl AsyncManagedClient {
                 server: server_name.clone(),
                 workspace_root: workspace_root.clone(),
                 stale,
+                running,
+                event_tx: event_tx.clone(),
             };
 
             let connect_res = {
@@ -314,6 +319,7 @@ impl AsyncManagedClient {
             init_future: init_task,
             shutdown_tx: Mutex::new(Some(shutdown_tx)),
             tool_timeout,
+            calls,
         }
     }
 
@@ -322,26 +328,52 @@ impl AsyncManagedClient {
         Ok(self.init_future.clone().await?.init.clone())
     }
 
-    pub async fn execute_tool(&self, tool_name: &str, input: Value) -> Result<Value, String> {
+    /// Runs a tool for call `call_id`. The server's progress shows under the
+    /// call, and the time limit counts from the last one: a long job that
+    /// says it goes on isn't stopped.
+    pub async fn execute_tool(
+        &self,
+        tool_name: &str,
+        input: Value,
+        call_id: &str,
+    ) -> Result<Value, String> {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         let connected = self.init_future.clone().await?;
-        connected
-            .transport
-            .request(
-                "tools/call",
-                serde_json::json!({"name": tool_name, "arguments": input}),
-                self.tool_timeout,
-            )
-            .await
-            .map_err(|e| {
-                if e == TIMED_OUT {
-                    format!(
-                        "MCP tool `{tool_name}` timed out after {}s",
-                        self.tool_timeout.as_secs()
-                    )
-                } else {
-                    e
+        let token = format!(
+            "dcode-{}",
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        );
+        let call = Arc::new(RunningCall::new(call_id));
+        let _listed = Listed::add(&self.calls, &token, &call);
+        let request = connected.transport.request(
+            "tools/call",
+            serde_json::json!({
+                "name": tool_name,
+                "arguments": input,
+                "_meta": { "progressToken": token },
+            }),
+            self.tool_timeout.max(LONGEST_CALL),
+        );
+        let quiet_too_long = async {
+            loop {
+                let quiet = call.quiet();
+                if quiet >= self.tool_timeout {
+                    break;
                 }
-            })
+                tokio::time::sleep(self.tool_timeout - quiet).await;
+            }
+        };
+        let late = || {
+            format!(
+                "MCP tool `{tool_name}` timed out after {}s",
+                self.tool_timeout.as_secs()
+            )
+        };
+        tokio::select! {
+            r = request => r.map_err(|e| if e == TIMED_OUT { late() } else { e }),
+            // Dropping the request cancels it at the server.
+            () = quiet_too_long => Err(late()),
+        }
     }
 
     /// One JSON-RPC request to the server (`prompts/get`, …).
@@ -529,7 +561,7 @@ impl McpTool {
     async fn call_once(&self, call: &ToolCall) -> Result<Value, String> {
         let client = self.manager.get_or_connect(&self.server_config).await?;
         client
-            .execute_tool(&self.tool_name, call.input.clone())
+            .execute_tool(&self.tool_name, call.input.clone(), &call.id)
             .await
     }
 }
@@ -784,6 +816,7 @@ fn save_blob(
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
+    dcode_ai_common::private_run::remove_later(&path);
     std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
     Ok((rel, mime, bytes.len()))
 }
@@ -990,6 +1023,85 @@ fn file_uri(path: &Path) -> String {
     }
 }
 
+/// The longest a call may take while the server reports progress.
+const LONGEST_CALL: Duration = Duration::from_secs(6 * 3600);
+
+/// A tool call that waits for its result.
+struct RunningCall {
+    id: String,
+    /// When the server last said something about it, and when that was shown.
+    heard: std::sync::Mutex<(std::time::Instant, Option<std::time::Instant>)>,
+}
+
+/// Running calls by progress token.
+type RunningCalls = Arc<std::sync::Mutex<HashMap<String, Arc<RunningCall>>>>;
+
+impl RunningCall {
+    fn new(id: &str) -> Self {
+        Self {
+            id: id.to_string(),
+            heard: std::sync::Mutex::new((std::time::Instant::now(), None)),
+        }
+    }
+
+    fn quiet(&self) -> Duration {
+        self.heard.lock().map(|h| h.0.elapsed()).unwrap_or_default()
+    }
+
+    /// Notes a sign of life. Whether to show it: at most four a second.
+    fn hear(&self) -> bool {
+        let Ok(mut h) = self.heard.lock() else {
+            return false;
+        };
+        let now = std::time::Instant::now();
+        h.0 = now;
+        let show =
+            h.1.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(250));
+        if show {
+            h.1 = Some(now);
+        }
+        show
+    }
+}
+
+/// Takes the call off the list when it ends, however it ends.
+struct Listed<'a>(&'a RunningCalls, String);
+
+impl<'a> Listed<'a> {
+    fn add(calls: &'a RunningCalls, token: &str, call: &Arc<RunningCall>) -> Self {
+        if let Ok(mut c) = calls.lock() {
+            c.insert(token.to_string(), Arc::clone(call));
+        }
+        Self(calls, token.to_string())
+    }
+}
+
+impl Drop for Listed<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut c) = self.0.lock() {
+            c.remove(&self.1);
+        }
+    }
+}
+
+/// `3/10 · Reading orders` from a progress notification.
+fn progress_line(params: &Value) -> Option<String> {
+    let n = |v: &Value| v.as_f64().map(|n| ((n * 10.0).round() / 10.0).to_string());
+    let done = n(&params["progress"]);
+    let amount = match (done, n(&params["total"])) {
+        (Some(d), Some(t)) => Some(format!("{d}/{t}")),
+        (d, _) => d,
+    };
+    let message = params["message"]
+        .as_str()
+        .map(|m| crate::approval::one_line(m, 160))
+        .filter(|m| !m.is_empty());
+    match (amount, message) {
+        (Some(a), Some(m)) => Some(format!("{a} · {m}")),
+        (a, m) => m.or(a),
+    }
+}
+
 /// What a client does for messages the server starts: requests it answers
 /// (`ping`, `roots/list`) and notifications it notes.
 #[derive(Clone)]
@@ -997,6 +1109,8 @@ struct Hooks {
     server: String,
     workspace_root: PathBuf,
     stale: StaleServers,
+    running: RunningCalls,
+    event_tx: Option<mpsc::UnboundedSender<AgentEvent>>,
 }
 
 impl Hooks {
@@ -1055,7 +1169,24 @@ impl Hooks {
                     _ => tracing::warn!("MCP `{server}`: {data}"),
                 }
             }
-            "notifications/progress" => tracing::debug!("MCP `{server}` progress: {params}"),
+            "notifications/progress" => {
+                let call = params["progressToken"]
+                    .as_str()
+                    .and_then(|t| self.running.lock().ok()?.get(t).cloned());
+                let Some(call) = call else {
+                    tracing::debug!("MCP `{server}` progress: {params}");
+                    return;
+                };
+                if call.hear()
+                    && let Some(line) = progress_line(params)
+                    && let Some(tx) = &self.event_tx
+                {
+                    let _ = tx.send(AgentEvent::ToolOutputDelta {
+                        call_id: call.id.clone(),
+                        delta: format!("{line}\n"),
+                    });
+                }
+            }
             _ => {}
         }
     }
@@ -2478,7 +2609,79 @@ mod tests {
             server: "test".into(),
             workspace_root: std::env::temp_dir(),
             stale: Default::default(),
+            running: Default::default(),
+            event_tx: None,
         }
+    }
+
+    #[test]
+    fn progress_shows_under_its_call() {
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let h = Hooks {
+            event_tx: Some(tx),
+            ..hooks()
+        };
+        let call = Arc::new(RunningCall::new("c7"));
+        let listed = Listed::add(&h.running, "t1", &call);
+        let say = |token: &str, n: u64| {
+            h.notified(
+                "notifications/progress",
+                &serde_json::json!({"progressToken": token, "progress": n, "total": 10, "message": "Reading\norders"}),
+            );
+        };
+        say("other", 1);
+        say("t1", 3);
+        // Right after it: heard, not shown.
+        say("t1", 4);
+        match rx.try_recv() {
+            Ok(AgentEvent::ToolOutputDelta { call_id, delta }) => {
+                assert_eq!(
+                    (call_id.as_str(), delta.as_str()),
+                    ("c7", "3/10 · Reading orders\n")
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(rx.try_recv().is_err());
+        drop(listed);
+        assert!(h.running.lock().unwrap().is_empty());
+        assert_eq!(
+            progress_line(&serde_json::json!({"progress": 0.5})).as_deref(),
+            Some("0.5")
+        );
+    }
+
+    /// The limit counts from the last progress: two seconds of work under a
+    /// limit of one pass when the server reports, and not when it is silent.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn progress_keeps_a_long_call_alive() {
+        let script = r#"while read -r line; do
+  id=$(printf '%s' "$line" | sed -n 's/.*"id":\([0-9]*\).*/\1/p')
+  token=$(printf '%s' "$line" | sed -n 's/.*"progressToken":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"initialize"'*) printf '{"jsonrpc":"2.0","id":%s,"result":{"protocolVersion":"2025-06-18","capabilities":{}}}\n' "$id" ;;
+    *tools/call*)
+      for i in 1 2 3 4; do
+        sleep 0.5
+        case "$line" in *loud*) printf '{"jsonrpc":"2.0","method":"notifications/progress","params":{"progressToken":"%s","progress":%s}}\n' "$token" "$i" ;; esac
+      done
+      printf '{"jsonrpc":"2.0","id":%s,"result":{"content":[]}}\n' "$id" ;;
+  esac
+done
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let config: McpServerConfig = serde_json::from_value(serde_json::json!({
+            "name": "long", "command": "sh", "args": ["-c", script],
+            "cwd": dir.path(), "tool_timeout_sec": 1,
+        }))
+        .unwrap();
+        let client =
+            AsyncManagedClient::new(config, dir.path().to_path_buf(), None, Default::default());
+        let args = serde_json::json!({});
+        assert!(client.execute_tool("loud", args.clone(), "1").await.is_ok());
+        let e = client.execute_tool("silent", args, "2").await.unwrap_err();
+        assert!(e.contains("timed out after 1s"), "{e}");
     }
 
     #[test]
@@ -2595,10 +2798,15 @@ done
         let client =
             AsyncManagedClient::new(config, dir.path().to_path_buf(), None, Default::default());
         let (slow, fast) = tokio::time::timeout(std::time::Duration::from_secs(10), async {
-            tokio::join!(client.execute_tool("slow", serde_json::json!({})), async {
-                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                client.execute_tool("fast", serde_json::json!({})).await
-            })
+            tokio::join!(
+                client.execute_tool("slow", serde_json::json!({}), "1"),
+                async {
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                    client
+                        .execute_tool("fast", serde_json::json!({}), "2")
+                        .await
+                }
+            )
         })
         .await
         .expect("no hang on server requests");

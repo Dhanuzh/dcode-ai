@@ -49,26 +49,19 @@ impl ToolExecutor for SaveMemoryTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "save_memory".into(),
-            description: "Persist a durable fact so future sessions remember it: user \
-preferences (\"prefers tabs\", \"always answer in German\"), project conventions \
-(\"tests live in tests/, run with make test\"), or decisions (\"we chose SQLite over \
-Postgres because…\"). Saved notes are shown to you at the start of every future \
-session: `scope: \"user\"` notes in every project (the user's own preferences and \
-habits), `scope: \"project\"` notes in this workspace only. Use it when the user states something worth remembering \
-or asks you to remember something. Do NOT use it for transient task state — that \
-belongs in the conversation or update_plan."
+            description: "Save a durable fact for future sessions: a preference (\"prefers tabs\"), a convention (\"run tests with make test\") or a decision with its reason. Use it when the user asks you to remember something or states something worth keeping; not for the state of the current task."
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "content": {
                         "type": "string",
-                        "description": "The fact to remember, one or two sentences, self-contained (readable without this conversation)."
+                        "description": "The fact, one or two self-contained sentences."
                     },
                     "kind": {
                         "type": "string",
                         "enum": KINDS,
-                        "description": "What sort of memory this is. Defaults to \"fact\"."
+                        "description": "Default \"fact\"."
                     },
                     "title": {
                         "type": "string",
@@ -77,7 +70,7 @@ belongs in the conversation or update_plan."
                     "scope": {
                         "type": "string",
                         "enum": ["project", "user"],
-                        "description": "\"user\" for facts about the user that hold in any project; \"project\" for this codebase. Defaults to user for preferences, project otherwise."
+                        "description": "\"user\": about the user, shown in every project; \"project\": this workspace only. Default: user for preferences, else project."
                     }
                 },
                 "required": ["content"]

@@ -613,7 +613,13 @@ impl TuiSessionState {
                     match &filtered[abs_idx] {
                         PaletteRow::Entry { label, .. } => {
                             let cmd = palette_command_for_label(label);
-                            self.set_input_text(cmd.to_string());
+                            // One Enter runs it; a command that needs words
+                            // is typed out.
+                            if cmd.ends_with(' ') {
+                                self.set_input_text(cmd.to_string());
+                            } else {
+                                self.palette_run = Some(cmd.to_string());
+                            }
                         }
                         PaletteRow::Found { insert, .. }
                             if crate::tui::palette::jump_target(insert).is_some() =>

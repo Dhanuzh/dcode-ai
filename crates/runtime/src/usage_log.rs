@@ -268,7 +268,7 @@ pub fn log_path() -> Option<PathBuf> {
 
 /// Append a turn to the log. Failures are ignored: stats are a convenience.
 pub fn record(entry: &TurnUsage) {
-    if cfg!(test) || entry.tokens == 0 {
+    if cfg!(test) || entry.tokens == 0 || dcode_ai_common::private_run::dir().is_some() {
         return;
     }
     if let Some(path) = log_path() {

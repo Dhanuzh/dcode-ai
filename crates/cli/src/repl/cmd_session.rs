@@ -2,7 +2,110 @@
 
 use super::*;
 
+/// `/export` and `/share`: the conversation as Markdown, in a file (or on the
+/// clipboard). Returns the file and the title for `/share` to go on with.
+pub(super) async fn export(
+    messages: &[dcode_ai_common::message::Message],
+    snapshot: &dcode_ai_common::session::SessionSnapshot,
+    workspace: &std::path::Path,
+    command: &str,
+    arg: &str,
+    out: &ReplOutput<'_>,
+) -> Option<(std::path::PathBuf, String)> {
+    let title = snapshot
+        .session_name
+        .clone()
+        .or_else(|| {
+            let first = messages
+                .iter()
+                .find(|m| m.role == dcode_ai_common::message::Role::User)?
+                .content
+                .to_summary_text();
+            Some(
+                first
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .chars()
+                    .take(70)
+                    .collect(),
+            )
+        })
+        .unwrap_or_else(|| "dcode-ai session".into());
+    let meta = format!(
+        "dcode-ai session {} · {} · {}",
+        snapshot.id,
+        snapshot.model,
+        snapshot.updated_at.strftime("%Y-%m-%d")
+    );
+    let md = crate::share::markdown(&title, &meta, messages);
+    if command == "/export" && arg == "copy" {
+        match crate::tui::clipboard::copy_to_clipboard(&md) {
+            Ok(_) => out.println("[export] copied the conversation (secrets masked)"),
+            Err(e) => out.eprintln(&format!("[export] {e}")),
+        }
+        return None;
+    }
+    // `/export <file>` writes there; otherwise into .dcode-ai/.
+    let path = if command == "/export" && !arg.is_empty() {
+        workspace.join(arg)
+    } else {
+        workspace.join(format!(".dcode-ai/export-{}.md", snapshot.id))
+    };
+    if let Some(parent) = path.parent() {
+        let _ = tokio::fs::create_dir_all(parent).await;
+    }
+    if let Err(e) = tokio::fs::write(&path, &md).await {
+        out.eprintln(&format!("[{}] {e}", &command[1..]));
+        return None;
+    }
+    if command == "/export" {
+        out.println(&format!(
+            "[export] saved to {} (secrets masked)",
+            path.display()
+        ));
+        return None;
+    }
+    Some((path, title))
+}
+
 impl Repl {
+    /// `/delete`, once the user said yes.
+    pub(super) async fn delete_session(&mut self, out: &ReplOutput<'_>) {
+        let current = self.runtime.session_id().to_string();
+        let store = dcode_ai_runtime::session_store::SessionStore::new(
+            self.runtime
+                .workspace_root()
+                .join(&self.runtime.config().session.history_dir),
+        );
+        // The fresh one first: leaving a session saves it once more, which
+        // would bring a deleted one back.
+        if let Err(e) = self.runtime.new_session().await {
+            out.eprintln(&format!(
+                "[delete] new session failed, nothing deleted: {e}"
+            ));
+            return;
+        }
+        let deleted = store.delete(&current).await;
+        if let ReplOutput::Tui(st) = out
+            && let Ok(mut g) = st.lock()
+        {
+            g.blocks.clear();
+            g.flushed_block_count = 0;
+            g.request_clear = true;
+            g.streaming_assistant = None;
+            g.session_id = self.runtime.session_id().to_string();
+            g.transcript_follow_tail = true;
+            g.touch_transcript();
+        }
+        match deleted {
+            Ok(_) => out.println(&format!(
+                "[delete] removed session {current}; this is a fresh one"
+            )),
+            Err(e) => out.eprintln(&format!("[delete] session {current} is still there: {e}")),
+        }
+    }
+
     #[allow(unused_variables, unused_mut)]
     pub(super) async fn cmd_session(
         &mut self,
@@ -60,7 +163,6 @@ impl Repl {
                 // Everything running for this session in one list: shells the
                 // agent started, your /run-bg jobs, sub-agents, scheduled
                 // runs and the goal. `/tasks stop <ref>` stops one.
-                use dcode_ai_common::event::BackgroundJobStatus as S;
                 let arg = rest.trim();
                 let agent_jobs = self.runtime.background_jobs();
                 let ws = self.runtime.workspace_root().to_path_buf();
@@ -128,105 +230,6 @@ impl Repl {
                         Err(e) => out.eprintln(&format!("[tasks] {e}")),
                     }
                     return Ok(true);
-                }
-                let mut lines: Vec<String> = Vec::new();
-                let mut running = 0usize;
-                let shells = agent_jobs.list();
-                if !shells.is_empty() {
-                    lines.push("Shells (agent)".into());
-                    for job in &shells {
-                        let status = match (job.status, job.exit_code) {
-                            (S::Running, _) => {
-                                running += 1;
-                                "running".to_string()
-                            }
-                            (S::Stopped, _) => "stopped".to_string(),
-                            (_, Some(c)) => format!("exited {c}"),
-                            (_, None) => "failed".to_string(),
-                        };
-                        lines.push(format!("  sh{:<4} {status:<10} $ {}", job.id, job.command));
-                        lines.extend(latest(&job.output));
-                    }
-                }
-                if !self.background_jobs.is_empty() {
-                    lines.push("Jobs (/run-bg)".into());
-                    for job in &self.background_jobs {
-                        let live = !job.done.load(std::sync::atomic::Ordering::SeqCst);
-                        running += live as usize;
-                        lines.push(format!(
-                            "  job{:<3} {:<10} $ {}",
-                            job.id,
-                            if live { "running" } else { "done" },
-                            job.cmd
-                        ));
-                        if let Ok(buf) = job.output.lock() {
-                            lines.extend(latest(&buf));
-                        }
-                    }
-                }
-                if let ReplOutput::Tui(st) = &out
-                    && let Ok(g) = st.lock()
-                    && !g.subagents.is_empty()
-                {
-                    lines.push("Sub-agents".into());
-                    for a in &g.subagents {
-                        running += a.running as usize;
-                        let task: String = a.task.chars().take(60).collect();
-                        lines.push(format!(
-                            "  {:<12} {:<10} {task}",
-                            a.id.chars().take(12).collect::<String>(),
-                            if a.running { a.phase.as_str() } else { "done" }
-                        ));
-                    }
-                }
-                let schedules = dcode_ai_cli::schedule::Schedules::load(&ws);
-                if !schedules.items.is_empty() {
-                    lines.push("Scheduled".into());
-                    for item in &schedules.items {
-                        let state = if item.paused {
-                            "paused".to_string()
-                        } else {
-                            item.next_run
-                                .map(|t| {
-                                    let t = t.to_zoned_datetime(jiff::tz::TimeZone::system());
-                                    format!("next {}", t.strftime("%a %H:%M"))
-                                })
-                                .unwrap_or_else(|| "waiting".into())
-                        };
-                        let prompt: String = item.prompt.chars().take(50).collect();
-                        lines.push(format!(
-                            "  #{:<4} {state:<14} {} — {prompt}",
-                            item.id, item.when
-                        ));
-                    }
-                }
-                if let Ok(g) = self.runtime.goal_cell().lock()
-                    && let Some(goal) = g.as_ref()
-                {
-                    let objective: String = goal.objective.chars().take(60).collect();
-                    lines.push("Goal".into());
-                    lines.push(format!(
-                        "  goal   {:<10} {objective} ({} turns)",
-                        goal.status.label(),
-                        goal.turns
-                    ));
-                }
-                if lines.is_empty() {
-                    out.println("[tasks] nothing running — background shells, /run-bg jobs, sub-agents, /schedule runs and /goal show here");
-                    return Ok(true);
-                }
-                lines.insert(0, format!("{running} running"));
-                lines.insert(1, String::new());
-                lines.push(String::new());
-                lines.push("/tasks stop sh<N> · job<N> · #<N> (pause) · goal".into());
-                if let ReplOutput::Tui(st) = &out
-                    && let Ok(mut g) = st.lock()
-                {
-                    g.open_info_modal("tasks", lines);
-                } else {
-                    for l in &lines {
-                        out.println(l);
-                    }
                 }
             }
             "/session-name" | "/rename" => {
@@ -387,36 +390,33 @@ impl Repl {
                     }
                 }
             }
-            "/delete" => {
-                let current = self.runtime.session_id().to_string();
-                let store = dcode_ai_runtime::session_store::SessionStore::new(
-                    self.runtime
-                        .workspace_root()
-                        .join(&self.runtime.config().session.history_dir),
-                );
-                match store.delete(&current).await {
-                    Ok(_) => {
-                        out.println(&format!("[delete] removed session {current}"));
-                        if let Err(e) = self.runtime.new_session().await {
-                            out.eprintln(&format!("[delete] new session failed: {e}"));
-                        } else {
-                            if let ReplOutput::Tui(st) = &out
-                                && let Ok(mut g) = st.lock()
-                            {
-                                g.blocks.clear();
-                                g.flushed_block_count = 0;
-                                g.request_clear = true;
-                                g.streaming_assistant = None;
-                                g.session_id = self.runtime.session_id().to_string();
-                                g.transcript_follow_tail = true;
-                                g.touch_transcript();
-                            }
-                            out.println("[delete] started a fresh session");
+            "/delete" => match rest.trim() {
+                "yes" => self.delete_session(&out).await,
+                "" => {
+                    let said = self
+                        .runtime
+                        .messages()
+                        .iter()
+                        .filter(|m| m.role == dcode_ai_common::message::Role::User)
+                        .count();
+                    if let ReplOutput::Tui(st) = &out {
+                        let name = self
+                            .runtime
+                            .session_name()
+                            .unwrap_or(self.runtime.session_id());
+                        let ask = crate::tui::choice::ChoicePrompt::delete_session(name, said);
+                        if let Ok(mut g) = st.lock() {
+                            g.choice_prompts.push_front(ask);
+                            g.touch_transcript();
                         }
+                    } else {
+                        out.println(
+                            "[delete] this removes the session for good: /delete yes to go ahead",
+                        );
                     }
-                    Err(e) => out.eprintln(&format!("[delete] {e}")),
                 }
-            }
+                _ => out.eprintln("[delete] usage: /delete (this session)"),
+            },
             "/compact" => {
                 if rest == "--preview" {
                     let preview = self.runtime.compaction_preview();
@@ -494,131 +494,6 @@ impl Repl {
                     }
                 }
             }
-            "/sessions" => match self.runtime.list_session_ids().await {
-                Ok(mut ids) => {
-                    ids.sort();
-                    if ids.is_empty() {
-                        let lines = vec!["No saved sessions.".into()];
-                        if let ReplOutput::Tui(st) = &out {
-                            if let Ok(mut g) = st.lock() {
-                                g.open_info_modal("sessions", lines);
-                            }
-                        } else {
-                            out.println("no saved sessions");
-                        }
-                    } else if let ReplOutput::Tui(st) = &out {
-                        let current = self.runtime.session_id().to_string();
-                        let store = dcode_ai_runtime::session_store::SessionStore::new(
-                            self.runtime
-                                .workspace_root()
-                                .join(&self.runtime.config().session.history_dir),
-                        );
-                        let sessions_dir = self
-                            .runtime
-                            .workspace_root()
-                            .join(&self.runtime.config().session.history_dir);
-                        let now = jiff::Timestamp::now();
-                        let mut rows = Vec::new();
-                        let (snapshots, _) = store.load_snapshots(ids.clone()).await;
-                        // Forks and sub-agent sessions are listed under their
-                        // parent (a tree), the parent's position deciding order.
-                        let mut children: std::collections::HashMap<String, Vec<DatedEntry>> =
-                            Default::default();
-                        for snap in snapshots {
-                            // The session you are in is not one to resume.
-                            if snap.id == current {
-                                continue;
-                            }
-                            let first = session_first_prompt(&sessions_dir, &snap.id);
-                            let Some(title) = snap.session_name.clone().or(first.clone()) else {
-                                // Never got a message: nothing to resume.
-                                continue;
-                            };
-                            let meta = session_picker_meta(
-                                &time_ago(snap.updated_at, now),
-                                &snap.model,
-                                snap.branch.as_deref(),
-                                snap.total_input_tokens + snap.total_output_tokens,
-                            );
-                            let search_text = format!(
-                                "{} {} {}",
-                                snap.session_name.clone().unwrap_or_default(),
-                                first.unwrap_or_default(),
-                                snap.id
-                            );
-                            let preview = session_event_preview(&sessions_dir, &snap.id, 3)
-                                .unwrap_or_default();
-                            let entry = SessionPickerEntry {
-                                id: snap.id.clone(),
-                                label: title,
-                                meta,
-                                search_text,
-                                content: String::new(),
-                                preview,
-                            };
-                            match &snap.parent_session_id {
-                                Some(parent) => children
-                                    .entry(parent.clone())
-                                    .or_default()
-                                    .push((Some(snap.updated_at), entry)),
-                                None => rows.push((Some(snap.updated_at), entry)),
-                            }
-                        }
-                        // Newest first; each session's forks and sub-agents
-                        // right below it, indented.
-                        rows.sort_by_key(|r| std::cmp::Reverse(r.0));
-                        let mut entries: Vec<SessionPickerEntry> = Vec::new();
-                        for (_, parent) in rows {
-                            let kids = children.remove(&parent.id).unwrap_or_default();
-                            entries.push(parent);
-                            entries.extend(nest_children(kids));
-                        }
-                        // Children whose parent is gone (or is this session)
-                        // still show, at the end.
-                        for (_, kids) in children {
-                            entries.extend(nest_children(kids));
-                        }
-                        if let Ok(mut g) = st.lock() {
-                            if entries.is_empty() {
-                                g.push_block(DisplayBlock::System(
-                                    "No earlier sessions in this folder to resume.".into(),
-                                ));
-                                g.touch_transcript();
-                            } else {
-                                let ids: Vec<String> =
-                                    entries.iter().map(|e| e.id.clone()).collect();
-                                g.open_session_picker(entries, &current);
-                                spawn_session_text_loader(
-                                    Arc::clone(st),
-                                    sessions_dir.clone(),
-                                    ids,
-                                );
-                            }
-                        }
-                    } else {
-                        let store = dcode_ai_runtime::session_store::SessionStore::new(
-                            self.runtime
-                                .workspace_root()
-                                .join(&self.runtime.config().session.history_dir),
-                        );
-                        for id in ids {
-                            match store.load_snapshot(&id).await {
-                                Ok(snapshot) => {
-                                    if let Some(name) = snapshot.session_name {
-                                        out.println(&format!("{name}\t{id}"));
-                                    } else {
-                                        out.println(&id);
-                                    }
-                                }
-                                Err(_) => out.println(&id),
-                            }
-                        }
-                    }
-                }
-                Err(error) => {
-                    out.eprintln(&format!("failed to list sessions: {error}"));
-                }
-            },
             "/sessions-clean" => match self.runtime.cleanup_empty_sessions().await {
                 Ok(deleted) => {
                     if deleted.is_empty() {
@@ -672,67 +547,19 @@ impl Repl {
                 out.println(&format!("new session started: {new_id}"));
             }
             "/export" | "/share" => {
-                let snapshot = self.runtime.snapshot();
-                let title = self
-                    .runtime
-                    .session_name()
-                    .map(str::to_string)
-                    .or_else(|| {
-                        self.runtime
-                            .messages()
-                            .iter()
-                            .find(|m| m.role == dcode_ai_common::message::Role::User)
-                            .map(|m| {
-                                m.content
-                                    .to_summary_text()
-                                    .lines()
-                                    .next()
-                                    .unwrap_or("")
-                                    .chars()
-                                    .take(70)
-                                    .collect()
-                            })
-                    })
-                    .unwrap_or_else(|| "dcode-ai session".into());
-                let meta = format!(
-                    "dcode-ai session {} · {} · {}",
-                    snapshot.id,
-                    snapshot.model,
-                    snapshot.updated_at.strftime("%Y-%m-%d")
-                );
-                let md = crate::share::markdown(&title, &meta, self.runtime.messages());
-                let arg = rest.trim();
-                // `/export <file>` writes there; otherwise into .dcode-ai/.
-                let path = if command == "/export" && !arg.is_empty() && arg != "copy" {
-                    self.runtime.workspace_root().join(arg)
-                } else {
-                    self.runtime
-                        .workspace_root()
-                        .join(format!(".dcode-ai/export-{}.md", snapshot.id))
+                let root = self.runtime.workspace_root().to_path_buf();
+                let Some((path, title)) = export(
+                    self.runtime.messages(),
+                    &self.runtime.snapshot(),
+                    &root,
+                    command,
+                    rest.trim(),
+                    &out,
+                )
+                .await
+                else {
+                    return Ok(true);
                 };
-                if let Some(parent) = path.parent() {
-                    let _ = tokio::fs::create_dir_all(parent).await;
-                }
-                if let Err(e) = tokio::fs::write(&path, &md).await {
-                    out.eprintln(&format!("[{}] {e}", &command[1..]));
-                    return Ok(true);
-                }
-                if command == "/export" {
-                    if arg == "copy" {
-                        match crate::tui::clipboard::copy_to_clipboard(&md) {
-                            Ok(_) => {
-                                out.println("[export] copied the conversation (secrets masked)")
-                            }
-                            Err(e) => out.eprintln(&format!("[export] {e}")),
-                        }
-                    } else {
-                        out.println(&format!(
-                            "[export] saved to {} (secrets masked)",
-                            path.display()
-                        ));
-                    }
-                    return Ok(true);
-                }
                 out.println("[share] uploading a secret gist (secrets masked)…");
                 let desc = format!("dcode-ai: {title}");
                 let file = path.clone();
@@ -977,7 +804,7 @@ then switch).",
 
 /// Fill the `/resume` picker's search text with what each session said,
 /// read in the background so the picker opens at once.
-fn spawn_session_text_loader(
+pub(super) fn spawn_session_text_loader(
     st: Arc<Mutex<TuiSessionState>>,
     sessions_dir: std::path::PathBuf,
     ids: Vec<String>,
@@ -1005,10 +832,10 @@ fn spawn_session_text_loader(
 }
 
 /// A picker row with the time its session was last updated.
-type DatedEntry = (Option<jiff::Timestamp>, SessionPickerEntry);
+pub(super) type DatedEntry = (Option<jiff::Timestamp>, SessionPickerEntry);
 
 /// Child sessions (forks, sub-agents) as indented picker rows, newest first.
-fn nest_children(mut kids: Vec<DatedEntry>) -> Vec<SessionPickerEntry> {
+pub(super) fn nest_children(mut kids: Vec<DatedEntry>) -> Vec<SessionPickerEntry> {
     kids.sort_by_key(|k| std::cmp::Reverse(k.0));
     kids.into_iter()
         .map(|(_, mut e)| {
@@ -1032,16 +859,6 @@ fn is_app_generated_prompt(text: &str) -> bool {
     ];
     let t = text.trim_start();
     PREFIXES.iter().any(|p| t.starts_with(p))
-}
-
-/// The last lines a job printed, set in under it.
-fn latest(output: &str) -> Vec<String> {
-    let tail = dcode_ai_core::tools::background_exec::output_tail(output);
-    let all: Vec<&str> = tail.lines().collect();
-    all[all.len().saturating_sub(6)..]
-        .iter()
-        .map(|l| format!("         {l}"))
-        .collect()
 }
 
 #[cfg(test)]

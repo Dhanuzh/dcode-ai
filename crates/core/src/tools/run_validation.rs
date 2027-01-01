@@ -17,7 +17,7 @@ impl ToolExecutor for RunValidationTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "run_validation".into(),
-            description: "Run a build, test, or lint command inside the workspace to verify a change. Only an allow-listed set of commands is accepted (e.g. `cargo build`, `cargo test`, `cargo check`, `cargo clippy`, `cargo fmt --check`, `npm run build`/`test`/`lint`, `pnpm`/`yarn` equivalents, `next build`, `pytest`, `go test`) — a command must start with exactly one of these; anything else is rejected. Use execute_bash for other commands.".into(),
+            description: "Run a build, test, or lint command inside the workspace to verify a change. Only an allow-listed set of commands is accepted (e.g. `cargo build`, `cargo test`, `cargo check`, `cargo clippy`, `cargo fmt --check`, `npm run build`/`test`/`lint`, `pnpm`/`yarn` equivalents, `next build`, `pytest`, `go test`) — anything else: execute_bash.".into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {

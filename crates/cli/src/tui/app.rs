@@ -134,6 +134,7 @@ pub enum TuiCmd {
     GuardAutoMode(String),
     /// Shift+Tab: Default → Accept edits → Plan → Default.
     CyclePermissionMode,
+    SetPermissionMode(dcode_ai_common::config::PermissionMode),
     /// Re-load MCP servers and hooks into the live session (`/reload`).
     ReloadExtensions,
     /// The sudo password typed into the popup (wiped after use).

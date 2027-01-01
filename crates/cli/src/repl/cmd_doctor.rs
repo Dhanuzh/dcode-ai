@@ -251,10 +251,10 @@ fn system_checks(
     out
 }
 
-impl Repl {
-    pub(super) async fn doctor(&mut self, out: &ReplOutput<'_>) {
-        let config = self.runtime.config().clone();
-        let ws = self.runtime.workspace_root().to_path_buf();
+impl super::panels::Panels {
+    pub(super) async fn doctor(&self, out: &ReplOutput<'_>) {
+        let config = self.config().clone();
+        let ws = self.workspace_root().to_path_buf();
         let mut checks = tokio::task::spawn_blocking(move || system_checks(&config, &ws))
             .await
             .unwrap_or_default();
@@ -266,7 +266,7 @@ impl Repl {
                 match status {
                     McpStartupStatus::Ready => checks.push(ok(format!(
                         "MCP `{name}`: connected · {} tools",
-                        self.runtime.mcp_tool_count(name)
+                        self.mcp_tool_count(name)
                     ))),
                     McpStartupStatus::Failed { message } if message.contains("sign-in") => checks
                         .push(problem(
@@ -343,7 +343,9 @@ impl Repl {
             }
         }
     }
+}
 
+impl Repl {
     pub(super) async fn apply_doctor_fixes(
         &mut self,
         fixes: Vec<DoctorFix>,

@@ -64,34 +64,6 @@ impl Repl {
                     Err(e) => out.eprintln(&format!("[add-dir] {e}")),
                 }
             }
-            "/skills" => {
-                let skills = SkillCatalog::discover(
-                    self.runtime.workspace_root(),
-                    &self.runtime.config().harness.skill_directories,
-                )
-                .map_err(anyhow::Error::msg)?;
-                if skills.is_empty() {
-                    let lines = vec!["No skills discovered.".into()];
-                    if let ReplOutput::Tui(st) = &out {
-                        if let Ok(mut g) = st.lock() {
-                            g.open_info_modal("skills", lines);
-                        }
-                    } else {
-                        out.println("no skills discovered");
-                    }
-                } else {
-                    let lines: Vec<String> = skills.iter().map(|s| s.summary_line()).collect();
-                    if let ReplOutput::Tui(st) = &out {
-                        if let Ok(mut g) = st.lock() {
-                            g.open_info_modal("skills", lines);
-                        }
-                    } else {
-                        for l in &lines {
-                            out.println(l);
-                        }
-                    }
-                }
-            }
             "/app" => {
                 use dcode_ai_core::apps;
                 let words: Vec<&str> = rest.split_whitespace().collect();
@@ -316,106 +288,27 @@ impl Repl {
                     Err(e) => out.eprintln(&format!("[browser] {e}")),
                 }
             }
+            // The rest of `/memory` is in `panels.rs`.
             "/memory" => {
-                let user_path = dcode_ai_runtime::memory_tool::user_memory_path();
-                let project_path = self.runtime.memory_store_path();
-                let arg = rest.trim();
-                if arg.is_empty() {
-                    let mut lines = vec![format!(
-                        "Auto memory: {}  (/memory auto on|off)",
-                        if self.runtime.config().memory.auto {
-                            "on"
-                        } else {
-                            "off"
-                        }
-                    )];
-                    for (title, path) in [
-                        ("About you (every project)", user_path.clone()),
-                        ("This project", Some(project_path.clone())),
-                    ] {
-                        lines.push(String::new());
-                        let notes = match path {
-                            Some(p) => MemoryStore::new(&p)
-                                .load()
-                                .await
-                                .map(|m| m.notes)
-                                .unwrap_or_default(),
-                            None => Vec::new(),
-                        };
-                        lines.push(format!("{title} — {} note(s)", notes.len()));
-                        for note in notes.iter().rev().take(20) {
-                            let text = note
-                                .content
-                                .split_whitespace()
-                                .collect::<Vec<_>>()
-                                .join(" ");
-                            lines.push(format!(
-                                "  {}  [{}] {}",
-                                note.id,
-                                note.kind,
-                                crate::tui::render_helpers::truncate_chars(&text, 140)
-                            ));
-                        }
-                    }
-                    lines.push(String::new());
-                    lines.push(
-                        "/memory <text> saves a note · /memory forget <id> removes one · /memory tidy drops duplicates".into(),
-                    );
-                    if let ReplOutput::Tui(st) = &out {
-                        if let Ok(mut g) = st.lock() {
-                            g.open_info_modal("Memory", lines);
-                        }
-                    } else {
-                        for l in &lines {
-                            out.println(l);
-                        }
-                    }
-                } else if arg == "tidy" || arg == "tidy apply" {
-                    self.memory_tidy(&out, arg == "tidy apply").await;
-                } else if let Some(v) = arg.strip_prefix("auto") {
-                    let on = match v.trim() {
-                        "on" => true,
-                        "off" => false,
-                        _ => !self.runtime.config().memory.auto,
-                    };
-                    self.runtime.config_mut().memory.auto = on;
-                    let saved = dcode_ai_common::config::DcodeAiConfig::load_global_file()
-                        .and_then(|mut c| {
-                            c.memory.auto = on;
-                            c.save_global()
-                        });
-                    if let Err(e) = saved {
-                        out.eprintln(&format!("warn: failed to save: {e}"));
-                    }
-                    out.println(&format!(
-                        "[memory] auto memory {} — applies from the next session (/new)",
-                        if on { "on" } else { "off" }
-                    ));
-                } else if let Some(id) = arg.strip_prefix("forget ").map(str::trim) {
-                    let mut removed = false;
-                    for path in [user_path, Some(project_path)].into_iter().flatten() {
-                        let store = MemoryStore::new(&path);
-                        if let Ok(mut m) = store.load().await {
-                            let before = m.notes.len();
-                            m.notes.retain(|n| n.id != id);
-                            if m.notes.len() != before {
-                                removed = true;
-                                store.save(&m).await.map_err(anyhow::Error::msg)?;
-                            }
-                        }
-                    }
-                    out.println(&if removed {
-                        format!("[memory] forgot {id}")
-                    } else {
-                        format!("[memory] no note with id {id}")
+                let v = rest.trim().strip_prefix("auto").unwrap_or("");
+                let on = match v.trim() {
+                    "on" => true,
+                    "off" => false,
+                    _ => !self.runtime.config().memory.auto,
+                };
+                self.runtime.config_mut().memory.auto = on;
+                let saved =
+                    dcode_ai_common::config::DcodeAiConfig::load_global_file().and_then(|mut c| {
+                        c.memory.auto = on;
+                        c.save_global()
                     });
-                } else {
-                    self.runtime
-                        .append_memory_note("note", Some(arg.to_string()))
-                        .await
-                        .map_err(anyhow::Error::msg)?;
-                    out.println("memory note saved");
+                if let Err(e) = saved {
+                    out.eprintln(&format!("warn: failed to save: {e}"));
                 }
+                out.println(&format!(
+                    "[memory] auto memory {} — applies from the next session (/new)",
+                    if on { "on" } else { "off" }
+                ));
             }
             // In the TUI, bare `/setup` opens the checkbox picker.
             "/setup" if rest.trim().is_empty() && matches!(out, ReplOutput::Tui(_)) => {
@@ -461,29 +354,6 @@ impl Repl {
                 } else {
                     for l in &lines {
                         out.println(l);
-                    }
-                }
-            }
-            "/plugins" | "/plugin"
-                if rest.trim().is_empty() && matches!(out, ReplOutput::Tui(_)) =>
-            {
-                // The interactive browser (Discover · Installed · Marketplaces · Errors).
-                if let ReplOutput::Tui(st) = &out {
-                    let browser = crate::tui::plugin_browser::PluginBrowser::load();
-                    if let Ok(mut g) = st.lock() {
-                        g.plugin_browser = Some(Box::new(browser));
-                    }
-                    // Like Claude Code, start with Anthropic's marketplaces
-                    // (each added once; a removed one stays removed).
-                    let missing = dcode_ai_core::plugin_installer::marketplaces_dir()
-                        .map(|d| dcode_ai_core::plugin_installer::missing_default_markets(&d))
-                        .unwrap_or_default();
-                    if !missing.is_empty() {
-                        spawn_plugin_action(
-                            Arc::clone(st),
-                            crate::tui::plugin_browser::BrowserAction::AddDefaultMarkets(missing),
-                            self.self_cmd_tx.clone(),
-                        );
                     }
                 }
             }
@@ -606,14 +476,6 @@ impl Repl {
                                 out.eprintln(&format!("[mcp] Server '{name}' not found"));
                             }
                         }
-                    }
-                } else if let ReplOutput::Tui(st) = &out
-                    && subcommand.is_empty()
-                {
-                    // The interactive panel: status, sign-in, reconnect.
-                    let panel = crate::tui::mcp_panel::McpPanel::new(self.mcp_rows());
-                    if let Ok(mut g) = st.lock() {
-                        g.mcp_panel = Some(Box::new(panel));
                     }
                 } else {
                     // /mcp — show server status overview.
@@ -758,59 +620,6 @@ impl Repl {
                 if let ReplOutput::Tui(st) = &out {
                     if let Ok(mut g) = st.lock() {
                         g.open_info_modal(format!("@{}", d.name), lines);
-                    }
-                } else {
-                    for l in &lines {
-                        out.println(l);
-                    }
-                }
-            }
-            "/agents" => {
-                let snapshot = self.runtime.snapshot();
-                let defs = dcode_ai_core::agent_defs::discover(
-                    self.runtime.workspace_root(),
-                    &dcode_ai_common::plugins::enabled_plugins(),
-                );
-                let mut lines: Vec<String> = vec!["Agents dcode-ai can delegate to:".into()];
-                if defs.is_empty() {
-                    lines.push("  none defined — add .dcode-ai/agents/<name>.md".into());
-                    lines.push(
-                        "  (frontmatter: name, description, tools, model; body = instructions)"
-                            .into(),
-                    );
-                } else {
-                    for d in &defs {
-                        let tools = d
-                            .tools
-                            .as_ref()
-                            .map(|t| format!(" · tools: {}", t.join(", ")))
-                            .unwrap_or_default();
-                        let model = d
-                            .model
-                            .as_deref()
-                            .map(|m| format!(" · model: {m}"))
-                            .unwrap_or_default();
-                        lines.push(format!("  {}{model}{tools}", d.name));
-                        if !d.description.is_empty() {
-                            lines.push(format!("    {}", d.description));
-                        }
-                    }
-                }
-                lines.push(String::new());
-                lines.push("Sub-agent sessions:".into());
-                if snapshot.child_session_ids.is_empty() {
-                    lines.push("  none yet".into());
-                } else {
-                    lines.extend(
-                        snapshot
-                            .child_session_ids
-                            .iter()
-                            .map(|id| format!("  {id}")),
-                    );
-                }
-                if let ReplOutput::Tui(st) = &out {
-                    if let Ok(mut g) = st.lock() {
-                        g.open_info_modal("agents", lines);
                     }
                 } else {
                     for l in &lines {

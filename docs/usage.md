@@ -134,6 +134,8 @@ dcode-ai -r [id]                  # resume the last session, or one by id (or it
 dcode-ai --plain                  # plain output for screen readers
 dcode-ai --model opus             # pick a model for this run
 dcode-ai -s                       # read-only safe mode
+dcode-ai --set session.max_cost_usd=2   # one setting of config.toml, this run only (repeatable)
+dcode-ai --private                # keep nothing of the conversation (see Private runs)
 dcode-ai -p "…" --append-system-prompt "Answer in French"
 dcode-ai -p "…" --allowed-tools "Read,Edit,Bash(git:*)" --disallowed-tools "WebFetch"
 dcode-ai -p "…" --max-turns 20
@@ -164,6 +166,7 @@ dcode-ai cancel <id>              # stop a running session
 dcode-ai login anthropic|copilot  # sign in
 dcode-ai models                   # models on the active provider
 dcode-ai doctor                   # diagnose setup
+dcode-ai github-bot               # answer `/dcode …` comments on GitHub issues and PRs (writes the workflow)
 dcode-ai update [--check]         # install the latest release over this binary
                                   # (new releases also install in the background; [ui] auto_update = false or DCODE_AI_AUTO_UPDATE=0 turns that off)
 dcode-ai setup                    # starter packs for your role and languages
@@ -193,6 +196,17 @@ Sessions untouched for 30 days are deleted at startup
 A session records its model, provider, token counts, estimated cost,
 timestamps, parent/child lineage and orchestration metadata. Resuming keeps
 the provider and model it ran on.
+
+### Private runs
+
+`dcode-ai --private` (also with `-p`) keeps nothing of the conversation: no
+saved session, event log, input history, usage entry or automatic memory. Files
+it needs on the way (long outputs, screenshots, pasted pictures, the scratch
+folder) are removed at the end; if the run is killed, the next start removes
+them. It can't be resumed, so it doesn't go with `-c`, `-r` or `--bestof`.
+
+What the agent changes in your project stays, and so does what you save yourself
+(`/export`). The model's provider sees what you send, as in every run.
 
 ## Starter packs
 
@@ -444,6 +458,20 @@ reason = "pushes are reviewed first"
 match = ["git push origin main", "cd x && git push"]
 not_match = ["git status", "echo git push"]
 ```
+
+**Never deleted, whatever the rules and the mode say:** the home folder and
+the folders above it, a whole disk, and system folders such as `/etc` or
+`/usr`. Nor are disks formatted. On Linux and macOS dcode-ai also puts a small
+`rm` (in `~/.dcode-ai/guard/`) first on the PATH of the commands it starts: it
+looks at the real folders before a recursive delete, so a script with an empty
+variable (`rm -rf "$DIR/"`) is stopped as well. A program that deletes files by
+itself, or calls `/bin/rm` by its full path inside a script, isn't covered.
+If you do mean it, run the command in your own terminal.
+
+**Long commands** (three steps or more, or a long line) get a line in the
+permission prompt that says what they do: "Deletes build, then pushes to
+origin main". It is worked out from the command, not by a model; the command
+itself is still shown.
 
 Reading a credentials file (`.env`, `~/.ssh/…`, `~/.aws/…`, sign-in files)
 with a file tool, or a shell command that names one, asks first in every

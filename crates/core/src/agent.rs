@@ -28,6 +28,24 @@ pub type Checkpoint = Arc<dyn Fn(&[Message]) + Send + Sync>;
 
 pub type SteerInbox = Arc<std::sync::Mutex<Vec<String>>>;
 
+/// What the user picked while a turn runs, for its next step.
+#[derive(Default)]
+pub struct StepChange {
+    pub model: Option<ModelChange>,
+    pub mode: Option<PermissionMode>,
+}
+
+/// Another model, ready to answer.
+pub struct ModelChange {
+    pub provider: Box<dyn Provider>,
+    pub model: String,
+    pub utility_model: Option<String>,
+    pub context_token_limit: usize,
+}
+
+/// Shared slot for it, filled by the interface.
+pub type StepChangeSlot = Arc<std::sync::Mutex<StepChange>>;
+
 /// Builds a summary request from the history (see [`Compactor::prompt`]).
 pub type SummaryPrompt = Arc<dyn Fn(&[Message]) -> Option<String> + Send + Sync>;
 /// Counts the conversation's tokens the way the caller's context manager
@@ -191,6 +209,7 @@ pub struct AgentLoop {
     checkpoint_interval: u32,
     cancel_flag: Arc<AtomicBool>,
     steer: SteerInbox,
+    step_change: StepChangeSlot,
     /// Shared with `spawn_subagent`: the conversation as of a batch that
     /// starts a sub-agent (its summary, or a fork's copy).
     pub messages_mirror: Option<crate::tools::spawn_subagent::MessagesMirror>,
@@ -291,6 +310,7 @@ impl AgentLoop {
             checkpoint_interval,
             cancel_flag: Arc::new(AtomicBool::new(false)),
             steer: SteerInbox::default(),
+            step_change: StepChangeSlot::default(),
             messages_mirror: None,
             script_stats: (0, 0, 0, 0),
             nested_instructions: Default::default(),
@@ -583,6 +603,17 @@ impl AgentLoop {
     /// A page the site doesn't give to programs: the browser can open it,
     /// under its own permission rules.
     fn offer_browser(&self, call: &ToolCall, result: &mut ToolResult) {
+        // A command that needs a terminal: the hint names the tool for it.
+        if call.name == "execute_bash" && !result.success {
+            let hint = format!(
+                "{} {}",
+                result.output,
+                result.error.as_deref().unwrap_or("")
+            );
+            if hint.contains("`interactive_exec`") {
+                self.tools.activate("interactive_exec");
+            }
+        }
         if call.name != "fetch_url" || !self.tools.has("browser") {
             return;
         }
@@ -678,6 +709,7 @@ impl AgentLoop {
         // The user message is pushed next, at this history index.
         self.undo.begin_turn(self.messages.len());
         self.note_user_request(user_input);
+        self.tools.activate_named(user_input);
         let user_msg = if attachments.is_empty() {
             Message::user(user_input)
         } else {
@@ -736,6 +768,7 @@ impl AgentLoop {
         const MAX_SAME_CALL: u32 = 4;
 
         let final_text = loop {
+            self.take_step_change().await;
             if turn > 0 {
                 self.take_steering().await;
             }
@@ -2227,6 +2260,30 @@ impl AgentLoop {
         self.steer = steer;
     }
 
+    /// Where the interface puts a model or permission mode picked during a
+    /// turn.
+    pub fn step_change(&self) -> StepChangeSlot {
+        self.step_change.clone()
+    }
+
+    async fn take_step_change(&mut self) {
+        let change = match self.step_change.lock() {
+            Ok(mut slot) => std::mem::take(&mut *slot),
+            Err(_) => return,
+        };
+        if let Some(m) = change.model {
+            self.replace_provider(m.provider);
+            self.utility_model = m.utility_model;
+            self.context_token_limit = m.context_token_limit;
+            let message = format!("From here on {} answers.", m.model);
+            self.model = m.model;
+            self.emit(AgentEvent::Notice { message }).await;
+        }
+        if let Some(mode) = change.mode {
+            self.approval.set_mode(mode);
+        }
+    }
+
     /// Add messages from the steer inbox to the conversation as one user
     /// message. Returns whether there were any.
     async fn take_steering(&mut self) -> bool {
@@ -2250,6 +2307,7 @@ impl AgentLoop {
         }
         let text = lines.join("\n\n");
         self.note_user_request(&text);
+        self.tools.activate_named(&text);
         self.messages.push(Message::user(format!(
             "The user sent this message while you were working:\n<user-message>\n{text}\n</user-message>\n\
 Take it into account now and continue with the task."
@@ -2908,6 +2966,7 @@ fn spill_tool_output(workspace_root: &Path, call_id: &str, output: &str) -> Opti
         .take(64)
         .collect();
     let name = format!("{safe}.txt");
+    dcode_ai_common::private_run::remove_later(&dir.join(&name));
     std::fs::write(dir.join(&name), output).ok()?;
     if let Ok(entries) = std::fs::read_dir(&dir) {
         let mut files: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries

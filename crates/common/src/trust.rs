@@ -168,6 +168,10 @@ pub fn folder_risks(folder: &Path) -> Vec<Risk> {
     for (file, path) in [
         (".mcp.json", folder.join(".mcp.json")),
         (".dcode-ai/mcp.json", folder.join(".dcode-ai/mcp.json")),
+        (
+            crate::mcp_json::COPILOT_FILE,
+            folder.join(crate::mcp_json::COPILOT_FILE),
+        ),
     ] {
         mcp_json_risks(file, &path, &mut out);
     }

@@ -8,7 +8,8 @@ pub(crate) const VIDEO_PROMPT: &str = "Make the video described below with the `
 2. Plan the scenes: one idea each, 2 to 5 seconds, an opening that says what this is and an ending to remember. Unless asked otherwise: 1920×1080, 20 to 40 seconds.
 3. Write one page, `.dcode-ai/videos/src/<name>.html`, styles and scripts inside it. Large type (40 px or more), strong contrast, few words, one thing moving at a time with easing; each scene leaves before the next one comes.
 4. Call `render_video` with `stills` at the middle of every scene and at the changes between them. Look at the picture; fix text that is cut off, overlapping, too small or empty scenes; look again.
-5. Render it. Say where the MP4 is, how long it is and what it shows. To change something later, edit the page and render again.
+5. Only when a voice or narration is asked for: write one short spoken sentence per scene, call `render_video` with `narration` alone to learn how long each takes, set the scene times to that, keep the lowest 15% of the page free for the captions, and pass the same `narration` with every call.
+6. Render it. Say where the MP4 is, how long it is and what it shows. To change something later, edit the page and render again.
 
 The video: ";
 

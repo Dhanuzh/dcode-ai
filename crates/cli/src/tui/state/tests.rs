@@ -528,15 +528,29 @@ fn info_modal_close_dismisses() {
 }
 
 #[test]
-fn command_palette_accept_loads_slash_command() {
+fn command_palette_accept_runs_the_command() {
     let mut st = test_state();
     st.command_palette_open = true;
     st.command_palette_query = "switch model".into();
     st.palette_index = 0;
     st.apply_command_palette_key(CommandPaletteKey::Accept);
-    assert_eq!(st.input_buffer, "/models");
+    assert_eq!(st.palette_run.take().as_deref(), Some("/models"));
+    assert!(st.input_buffer.is_empty());
     assert!(!st.command_palette_open);
     assert!(st.command_palette_query.is_empty());
+    // Deleting asks first, so it runs too.
+    st.command_palette_open = true;
+    st.command_palette_query = "delete session".into();
+    st.palette_index = 0;
+    st.apply_command_palette_key(CommandPaletteKey::Accept);
+    assert_eq!(st.palette_run.take().as_deref(), Some("/delete"));
+    // One that needs words is typed out instead.
+    st.command_palette_open = true;
+    st.command_palette_query = "rename session".into();
+    st.palette_index = 0;
+    st.apply_command_palette_key(CommandPaletteKey::Accept);
+    assert_eq!(st.palette_run, None);
+    assert_eq!(st.input_buffer, "/rename ");
 }
 
 #[test]

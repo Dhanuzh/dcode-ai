@@ -324,6 +324,18 @@ in your final answer what is left for the user.",
 
     /// The decision for a tool call and why (`dcode-ai policy test`).
     pub fn explain(&self, tool_name: &str, description: &str) -> (PermissionTier, String) {
+        // No rule, mode or "always allow" gets past this one.
+        if matches!(
+            tool_name,
+            "execute_bash" | "run_background" | "interactive_exec"
+        ) && let Ok(v) = serde_json::from_str::<serde_json::Value>(description)
+            && let Some(why) = v["command"].as_str().and_then(crate::command_safety::wipes)
+        {
+            return (
+                PermissionTier::Denied,
+                dcode_ai_common::delete_guard::message(&why),
+            );
+        }
         let json_key = format!("{tool_name}:{description}");
 
         // Build a human-readable key by extracting meaningful text from JSON input
@@ -1042,6 +1054,9 @@ fn step_program(step: &[String]) -> Option<&str> {
 /// `None` when the input already says it.
 pub fn action_text(tool_name: &str, input: &serde_json::Value) -> Option<String> {
     match tool_name {
+        "execute_bash" | "run_background" => {
+            crate::command_summary::summary(input["command"].as_str()?)
+        }
         "browser" => {
             let url = crate::browser::last_url().unwrap_or_default();
             let on = if url.is_empty() {

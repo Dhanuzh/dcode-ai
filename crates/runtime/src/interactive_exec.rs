@@ -209,7 +209,7 @@ use the normal execute_bash tool."
                     b.arg("-lc");
                     b
                 };
-                builder.arg(command);
+                builder.arg(dcode_ai_common::delete_guard::guarded(command));
                 builder.cwd(self.workspace_root.as_os_str());
 
                 let child = match pair.slave.spawn_command(builder) {

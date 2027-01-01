@@ -154,7 +154,45 @@ impl DcodeAiConfig {
     ///   3. Project config      (`.dcode.toml` in workspace root — commit to git)
     ///   4. Local override      (`.dcode-ai/config.local.toml` — gitignored, personal)
     ///   5. Environment variables
+    ///   6. This run's `--set key=value` and `--private`
     pub fn load_for_workspace(workspace_root: &Path) -> Result<Self, ConfigError> {
+        let mut config = Self::load_saved(workspace_root)?;
+        for partial in RUN_SETTINGS.get().into_iter().flatten() {
+            config.merge(partial.clone());
+        }
+        if let Some(dir) = crate::private_run::dir() {
+            config.make_private(dir);
+        }
+        Ok(config)
+    }
+
+    /// Nothing of the session stays: its files go to `dir` (removed at the
+    /// end), and no other record of it is written.
+    fn make_private(&mut self, dir: &Path) {
+        self.session.private = true;
+        self.session.history_dir = dir.join("sessions");
+        self.session.last_session_file = dir.join("last-session");
+        // It ends with its terminal.
+        self.session.keep_running = false;
+        self.session.peer_messages = false;
+        self.memory.auto = false;
+        self.memory.auto_compact_on_finish = false;
+        self.telemetry.otlp_endpoint = None;
+    }
+
+    /// Change the workspace-local file: the settings in force here without
+    /// this run's own, plus `f`'s change.
+    pub fn update_workspace(
+        workspace_root: &Path,
+        f: impl FnOnce(&mut Self),
+    ) -> Result<(), ConfigError> {
+        let mut config = Self::load_saved(workspace_root)?;
+        f(&mut config);
+        config.save_workspace_file(workspace_root)
+    }
+
+    /// The settings from files and the environment.
+    fn load_saved(workspace_root: &Path) -> Result<Self, ConfigError> {
         let mut config = Self::default();
 
         if let Some(path) = global_config_path()
@@ -1154,6 +1192,37 @@ fn load_partial_untrusted(path: &Path) -> Result<PartialDcodeAiConfig, ConfigErr
     toml::from_str(&text).map_err(parse_err)
 }
 
+/// This run's `--set` values, over every file and never written to one.
+static RUN_SETTINGS: std::sync::OnceLock<Vec<PartialDcodeAiConfig>> = std::sync::OnceLock::new();
+
+/// Take `--set key=value` flags for this run (once, before the config loads).
+pub fn set_for_this_run(pairs: &[String]) -> Result<(), String> {
+    let parsed: Result<Vec<_>, _> = pairs.iter().map(|p| run_setting(p)).collect();
+    let _ = RUN_SETTINGS.set(parsed?);
+    Ok(())
+}
+
+/// One `key=value`: the key as in `config.toml`, with its section
+/// (`ui.theme`); the value as TOML, or plain text.
+fn run_setting(pair: &str) -> Result<PartialDcodeAiConfig, String> {
+    let (key, value) = pair
+        .split_once('=')
+        .map(|(k, v)| (k.trim(), v.trim()))
+        .filter(|(k, _)| !k.is_empty() && !pair.contains('\n'))
+        .ok_or_else(|| format!("--set {pair}: write it as key=value, like ui.theme=nord"))?;
+    let read = |value: &str| {
+        toml::from_str::<PartialDcodeAiConfig>(&format!("{key} = {value}"))
+            .map_err(|e| format!("--set {pair}: {}", e.message()))
+    };
+    // No setting is a list five deep, so only an unknown key accepts one.
+    if read("[[[[[]]]]]").is_ok() {
+        return Err(format!(
+            "--set {pair}: there is no setting `{key}` (docs/configuration.md lists them)"
+        ));
+    }
+    read(value).or_else(|e| read(&toml::Value::String(value.into()).to_string()).map_err(|_| e))
+}
+
 fn load_partial(path: &Path) -> Result<PartialDcodeAiConfig, ConfigError> {
     let raw = std::fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
         path: path.to_path_buf(),
@@ -1890,10 +1959,27 @@ impl ModelRouting {
 /// User-defined aliases in config override these.
 pub const BUILTIN_MODEL_ALIASES: &[(&str, &str)] = &[
     // Anthropic
+    ("claude", DEFAULT_CLAUDE_MODEL),
     ("opus", DEFAULT_CLAUDE_MODEL),
     ("sonnet", "claude-sonnet-5-6"),
     ("haiku", "claude-haiku-5-5"),
     ("fable", "claude-fable-5-2"),
+];
+
+/// Shortcuts the first versions wrote into every config file, for models and
+/// providers that are gone. One the user changed is theirs and stays.
+const RETIRED_ALIASES: &[(&str, &str)] = &[
+    ("claude", "claude-3-7-sonnet-latest"),
+    ("claude-sonnet", "claude-3-7-sonnet-latest"),
+    ("coding", "MiniMax-M2.5"),
+    ("default", "gpt-4o-mini"),
+    ("gpt4o", "gpt-4o"),
+    ("gpt4omini", "gpt-4o-mini"),
+    ("m2.5", "MiniMax-M2.5"),
+    ("minimax", "MiniMax-M2.5"),
+    ("openai", "gpt-4o-mini"),
+    ("openrouter", "openai/gpt-4o-mini"),
+    ("reasoning", "MiniMax-M2.5"),
 ];
 
 /// The Claude model a new install uses.
@@ -2009,7 +2095,10 @@ impl ModelConfig {
             self.thinking_budget = thinking_budget;
         }
         if let Some(aliases) = partial.aliases {
-            self.aliases = aliases;
+            self.aliases = aliases
+                .into_iter()
+                .filter(|(k, v)| !RETIRED_ALIASES.contains(&(k.as_str(), v.as_str())))
+                .collect();
         }
         if let Some(recent_models) = partial.recent_models {
             self.recent_models = recent_models
@@ -2308,6 +2397,9 @@ pub struct SessionConfig {
     /// needs approval is refused and the run goes on.
     #[serde(skip)]
     pub unattended: bool,
+    /// `--private`: nothing of the session is kept (never from a file).
+    #[serde(skip)]
+    pub private: bool,
     /// Reviewer for `/second-opinion`: a model id, optionally prefixed with
     /// the provider (`copilot:gpt-5`, `anthropic:opus`). Empty = pick a model
     /// from a different family automatically.
@@ -2335,6 +2427,7 @@ impl Default for SessionConfig {
             cross_review: false,
             peer_messages: true,
             unattended: false,
+            private: false,
             second_opinion_model: None,
             cleanup_period_days: default_cleanup_period_days(),
         }
@@ -3264,6 +3357,67 @@ fn default_skill_directories() -> Vec<PathBuf> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_setting_for_one_run() {
+        let with = |pairs: &[&str]| {
+            let mut c = DcodeAiConfig::default();
+            for p in pairs {
+                c.merge(run_setting(p).unwrap());
+            }
+            c
+        };
+        let c = with(&[
+            "ui.theme=nord",
+            "session.max_cost_usd = 1.5",
+            "model.default_model=claude-haiku-5-5",
+            "model.aliases.\"q3.5\"=qwen",
+            "permissions.allow=[\"execute_bash:make*\"]",
+        ]);
+        assert_eq!(c.ui.theme.as_deref(), Some("nord"));
+        assert_eq!(c.session.max_cost_usd, 1.5);
+        assert_eq!(c.provider.anthropic.model, "claude-haiku-5-5");
+        assert_eq!(c.model.aliases["q3.5"], "qwen");
+        assert!(c.permissions.allow.contains(&"execute_bash:make*".into()));
+        for (bad, why) in [
+            ("ui.theme", "key=value"),
+            ("=x", "key=value"),
+            ("ui.colour=red", "no setting `ui.colour`"),
+            ("nope=1", "no setting `nope`"),
+            ("session.max_cost_usd=lots", "--set session.max_cost_usd"),
+        ] {
+            let e = run_setting(bad).unwrap_err();
+            assert!(e.contains(why), "{bad}: {e}");
+        }
+    }
+
+    #[test]
+    fn a_private_run_keeps_its_files_apart_and_writes_none_of_it_to_a_config() {
+        let mut c = DcodeAiConfig::default();
+        c.telemetry.otlp_endpoint = Some("http://x".into());
+        c.make_private(Path::new("/p"));
+        assert!(c.session.history_dir.starts_with("/p"));
+        assert!(c.session.last_session_file.starts_with("/p"));
+        assert!(!c.session.keep_running && !c.memory.auto);
+        assert!(c.telemetry.otlp_endpoint.is_none());
+        assert!(!toml::to_string(&c).unwrap().contains("private ="));
+    }
+
+    /// The first versions' shortcuts are ignored; a changed one stays.
+    #[test]
+    fn old_model_shortcuts_are_dropped() {
+        let mut c = DcodeAiConfig::default();
+        c.merge(
+            toml::from_str(
+                "[model.aliases]\nclaude = \"claude-3-7-sonnet-latest\"\n\
+                 default = \"gpt-4o-mini\"\ncoding = \"qwen3-coder\"\n",
+            )
+            .unwrap(),
+        );
+        assert_eq!(c.model.aliases.len(), 1);
+        assert_eq!(c.model.resolve_alias("coding"), "qwen3-coder");
+        assert_eq!(c.model.resolve_alias("claude"), DEFAULT_CLAUDE_MODEL);
+    }
 
     #[test]
     fn extra_certificates_come_from_the_user_only() {

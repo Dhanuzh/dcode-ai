@@ -10,6 +10,7 @@ pub mod code_intel;
 pub mod code_map;
 pub mod codex_oauth;
 pub mod command_safety;
+pub mod command_summary;
 pub mod cost;
 pub mod desktop;
 pub mod dive;

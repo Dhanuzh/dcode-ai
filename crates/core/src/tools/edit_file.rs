@@ -35,7 +35,7 @@ impl ToolExecutor for EditFileTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "edit_file".into(),
-            description: "PREFERRED for editing files: replace one exact string in an existing file (set replace_all to change every occurrence). Use apply_patch instead when making several edits to the same file at once; use replace_match only when the target string is ambiguous and you have line/column coordinates from a search.".into(),
+            description: "PREFERRED for editing files: replace one exact string in an existing file. Several edits to one file: apply_patch.".into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -45,15 +45,15 @@ impl ToolExecutor for EditFileTool {
                     },
                     "old_text": {
                         "type": "string",
-                        "description": "The exact text to find and replace, verbatim including whitespace and indentation. It must match exactly once in the file unless replace_all is set — if the target text could appear more than once, include enough surrounding lines to make it unique rather than a bare fragment."
+                        "description": "Exact text to replace, with its whitespace. Must match once unless replace_all is set: include enough lines around it."
                     },
                     "new_text": {
                         "type": "string",
-                        "description": "The text to put in place of old_text. May be empty to delete old_text."
+                        "description": "The new text; empty deletes."
                     },
                     "replace_all": {
                         "type": "boolean",
-                        "description": "Replace every occurrence of old_text instead of requiring it to match exactly once. Defaults to false."
+                        "description": "Replace every occurrence. Default false."
                     }
                 },
                 "required": ["path", "old_text", "new_text"]

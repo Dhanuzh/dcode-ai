@@ -15,11 +15,12 @@ fn nanos_name(prefix: &str, ext: &str) -> String {
 }
 
 pub fn session_attachments_dir(workspace: &Path, session_id: &str) -> PathBuf {
-    workspace
+    let session = workspace
         .join(".dcode-ai")
         .join("sessions")
-        .join(session_id)
-        .join("attachments")
+        .join(session_id);
+    dcode_ai_common::private_run::remove_later(&session);
+    session.join("attachments")
 }
 
 fn relative_attachment_path(session_id: &str, filename: &str) -> String {

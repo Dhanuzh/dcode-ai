@@ -61,16 +61,11 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libssl-dev pkg-config ffmpeg
 
-      - name: Start headless Chrome (a wide window, like a big monitor)
+      # It starts its own headless Chrome.
+      - name: Live video render test
         run: |
-          google-chrome --headless=new --no-first-run --remote-debugging-port=9339 \
-            --user-data-dir="$RUNNER_TEMP/chrome" --window-size=2464,1310 about:blank &
-          for i in $(seq 1 30); do curl -sf http://127.0.0.1:9339/json/version && break; sleep 1; done
-
-      - name: Live recording and render tests
-        env:
-          DCODE_AI_TEST_CDP_PORT: "9339"
-        run: cargo test --release -p dcode-ai-core -- --ignored --test-threads=1 video::live
+          cargo test --release -p dcode-ai-core --lib a_page_becomes_a_video -- --ignored | tee out.txt
+          grep -q '1 passed' out.txt
 
   # Windows: clippy + tests on the real target so Unix-isms can't regress.
   check-windows:

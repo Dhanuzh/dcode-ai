@@ -712,6 +712,11 @@ impl TuiSessionState {
         self.sync_legacy_from_composer();
     }
 
+    /// Whether the agent is working.
+    pub fn turn_is_going(&self) -> bool {
+        self.busy || self.current_busy_state.is_active()
+    }
+
     pub fn show_toast(&mut self, message: impl Into<String>, kind: ToastKind) {
         self.ui_rev = self.ui_rev.wrapping_add(1);
         self.toast = Some(Toast {
@@ -1216,7 +1221,7 @@ impl TuiSessionState {
         // agent to finish.
         self.choice_prompts
             .front()
-            .filter(|c| !self.busy || matches!(c.action, crate::tui::choice::ChoiceAction::Menu(_)))
+            .filter(|c| !self.busy || c.action.shown_at_once())
     }
 
     pub fn active_choice_mut(&mut self) -> Option<&mut crate::tui::choice::ChoicePrompt> {
@@ -1226,7 +1231,7 @@ impl TuiSessionState {
         let busy = self.busy;
         self.choice_prompts
             .front_mut()
-            .filter(|c| !busy || matches!(c.action, crate::tui::choice::ChoiceAction::Menu(_)))
+            .filter(|c| !busy || c.action.shown_at_once())
     }
 
     /// Messages waiting for the agent's next step (sent with Enter).

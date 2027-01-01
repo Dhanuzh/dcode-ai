@@ -1,5 +1,38 @@
 # Changelog
 
+## 1.3.26 — 2027-01-01
+
+### Added
+- **`dcode-ai github-bot`** writes a GitHub workflow into your repository: a comment like `/dcode fix this and add a test` on an issue has dcode-ai work on it there. The answer comes back as a comment, changes as a pull request (on a pull request, as a commit). Only people with write access can start it, pull requests from forks are refused, and the agent edits files without running commands.
+- **Voice and captions in `/video`.** Ask for a narrated video: the agent writes the lines, a Piper voice (`/talk voice add`) reads them, the scenes are timed to the voice, and the lines show as captions. Music gets quieter under the voice.
+- **`--set key=value`** changes one setting of `config.toml` for this run only, e.g. `--set session.max_cost_usd=2`. Repeatable; a name that doesn't exist is an error.
+- **`--private`** keeps nothing of the conversation: no saved session, event log, input history, usage entry or automatic memory, and the files it needed on the way (long outputs, screenshots, pasted pictures, the scratch folder) are removed at the end. Changes to your files stay. The model's provider still sees what you send.
+- **Codex and Copilot skills work as they are:** `.agents/skills`, `.codex/skills` and `.copilot/skills`, in the project and in your home folder. A project's `.copilot/mcp-config.json` is read too, under the same folder-trust question as `.mcp.json`.
+- **Your home folder, a disk or a system folder is never deleted by the agent.** `rm -rf ~`, `rm -rf /*`, `find ~ -delete`, formatting a disk and the like are refused in every permission mode, even with an allow rule. On Linux and macOS `rm` checks again when a script runs it, so `rm -rf "$DIR/"` with an empty `DIR` is stopped too. It guards against accidents, not against a program that deletes files by itself.
+- **Long commands are explained in the permission prompt:** "Deletes build, then pushes to origin main" under the command. Worked out from the command itself, without a model.
+- **Progress of long MCP calls** shows under the running tool, and a call that keeps reporting progress no longer times out.
+- **A warning when a session is already open in another terminal,** where each would overwrite the other's messages.
+- The GitHub Action takes `unattended` and `openrouter-key`.
+
+### Changed
+- **The first request is over a third smaller** (12,489 → 7,804 tokens in an empty project). Rarely used tools (the task board, schedules, worktrees and others) load when they're needed, and the built-in instructions are a third as long.
+- The built-in instructions no longer carry rules meant for dcode-ai's own code, such as "no JavaScript", into your projects.
+- A new message counts before it is sent when dcode-ai decides whether to compact: pasting something big near the limit compacts first.
+- **`/delete` asks first.** It used to delete the session at once. In the line-based mode: `/delete yes`.
+- **A model or permission mode picked while the agent works is used from its next step,** not after the turn. `/models <name>`, Shift+Tab and F2 too.
+- **`/video` renders in less than half the time:** 8 seconds of video took 21 s and now take 9 s on the same machine.
+- **Popups open while the agent works.** `/models`, `/status`, `/sessions`, `/resume`, `/config`, `/theme`, `/permissions`, `/usage`, `/context`, `/tasks`, `/mcp`, `/connect`, `/help`, `/diff`, `/dashboard`, `/memory`, `/doctor`, `/plugins`, `/rename`, `/export` and the other commands that only show something no longer wait for the turn to end. This also holds during `/review`, `/fix`, `/video` and other commands that start a turn, where `/term` and `/btw` had to wait too.
+- What you pick there and can't change under a running turn (another provider or session) says "… when this turn ends", then happens. A theme changes at once.
+- **One Enter in the command popup (Ctrl+P) runs the command.** It used to type it into the input box for a second Enter. Commands that need words are still typed out.
+- A command from the popup that has to wait is listed above the input box (`/queue`), like a typed one.
+
+### Fixed
+- **`/delete` really deletes.** Starting the fresh session saved the deleted one again, so its conversation and checkpoints stayed in `.dcode-ai/sessions/`. If you deleted sessions before, look there (or in `/sessions`) and delete them again.
+- Model shortcuts that old versions wrote into every config file (`default` → `gpt-4o-mini`, `coding` → `MiniMax-M2.5`, `claude` → Claude 3.7 and others) are gone from `/models`. Ones you changed stay; `claude` now means the current default Claude model.
+- `/personality`, `/keymap`, `/statusline`, `/set-editor` and `/thinking` save only their own setting. They used to write the whole session's settings to the folder's config, this run's flags included.
+- `fetch_url` refuses the addresses where cloud servers hand out their credentials (`169.254.169.254` and similar), also after a redirect or behind another name.
+- `zbus` is updated for a security advisory (RUSTSEC-2026-0752: a deadlock could stop a D-Bus service from answering).
+
 ## 1.3.25 — 2027-01-01
 
 ### Added

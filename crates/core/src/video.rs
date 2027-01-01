@@ -27,14 +27,83 @@ pub struct Scene {
     pub html: PathBuf,
     pub width: u32,
     pub height: u32,
+    /// Words shown at the bottom (from the narration).
+    pub captions: Vec<Caption>,
+}
+
+/// One caption: on screen from `from` to `to`, in seconds.
+#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+pub struct Caption {
+    pub from: f64,
+    pub to: f64,
+    pub text: String,
+}
+
+/// A spoken line, ready to play.
+pub struct Line {
+    pub at: f64,
+    pub seconds: f64,
+    pub text: String,
+    pub wav: PathBuf,
+}
+
+/// Lines of narration as captions, long ones in parts that follow the voice.
+pub fn captions(lines: &[Line]) -> Vec<Caption> {
+    const WIDE: usize = 80;
+    let mut out = Vec::new();
+    for l in lines {
+        let mut parts: Vec<String> = Vec::new();
+        for word in l.text.split_whitespace() {
+            match parts.last_mut() {
+                Some(p) if p.chars().count() + 1 + word.chars().count() <= WIDE => {
+                    p.push(' ');
+                    p.push_str(word);
+                }
+                _ => parts.push(word.to_string()),
+            }
+        }
+        let all: usize = parts.iter().map(|p| p.chars().count()).sum();
+        let mut from = l.at;
+        for p in parts {
+            let to = from + l.seconds * p.chars().count() as f64 / all.max(1) as f64;
+            out.push(Caption { from, to, text: p });
+            from = to;
+        }
+    }
+    out
 }
 
 /// Replaces the page's clock. `__dcodeFrame(t)` shows second `t`: it runs
 /// what waits for the next frame, calls the page's own `seek(t)` if it has
 /// one, and sets each CSS or Web Animations animation to its time, counted
 /// from the frame it first appeared in.
+///
+/// "Random" numbers are the same every time, so stills show what the video
+/// will. `__CAPTIONS__` is filled in per render.
 const CLOCK_JS: &str = r#"(() => {
   const RealDate = Date, start = RealDate.now(), since = new WeakMap();
+  const captions = __CAPTIONS__;
+  let seed = 1, bar;
+  Math.random = () => {
+    seed = (seed + 0x6D2B79F5) | 0;
+    let x = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+    x = (x + Math.imul(x ^ (x >>> 7), 61 | x)) ^ x;
+    return ((x ^ (x >>> 14)) >>> 0) / 4294967296;
+  };
+  const caption = t => {
+    const c = captions.find(c => t >= c.from && t < c.to);
+    if (!bar) {
+      if (!c) return;
+      bar = document.createElement('div');
+      const size = Math.round(Math.min(innerWidth, innerHeight) / 24);
+      bar.style.cssText = `all:initial;position:fixed;left:50%;bottom:5%;transform:translateX(-50%);
+max-width:84%;box-sizing:border-box;padding:.35em .7em;border-radius:.35em;background:rgba(0,0,0,.72);
+color:#fff;font:600 ${size}px/1.3 system-ui,sans-serif;text-align:center;z-index:2147483647`;
+      document.documentElement.append(bar);
+    }
+    bar.style.display = c ? 'block' : 'none';
+    if (c) bar.textContent = c.text;
+  };
   let now = 0, id = 0, waiting = new Map();
   performance.now = () => now;
   window.requestAnimationFrame = f => { waiting.set(++id, f); return id; };
@@ -57,6 +126,7 @@ const CLOCK_JS: &str = r#"(() => {
       }
       if (since.get(a) !== null) a.currentTime = now - since.get(a);
     }
+    caption(t);
   };
 })()"#;
 
@@ -270,6 +340,12 @@ impl Studio {
                 "--disable-extensions",
                 "--disable-background-networking",
                 "--force-color-profile=srgb",
+                // A screenshot waits for the next refresh of a screen
+                // nobody sees: without that, videos take less than half the
+                // time. (Sharing the frames among several browsers doesn't
+                // help: they fight for the GPU.)
+                "--disable-frame-rate-limit",
+                "--disable-gpu-vsync",
                 // No name resolves and no address is reached.
                 "--host-resolver-rules=MAP * ~NOTFOUND",
                 "about:blank",
@@ -349,6 +425,7 @@ impl Studio {
     }
 
     async fn load(&self, scene: &Scene, url: &str) -> Result<(), String> {
+        let clock = CLOCK_JS.replace("__CAPTIONS__", &json!(scene.captions).to_string());
         let page = &self.page;
         page.call(
             "Emulation.setDeviceMetricsOverride",
@@ -361,7 +438,7 @@ impl Studio {
             .await?;
         page.call(
             "Page.addScriptToEvaluateOnNewDocument",
-            json!({"source": CLOCK_JS}),
+            json!({"source": clock}),
         )
         .await?;
         let r = page.call("Page.navigate", json!({"url": url})).await?;
@@ -372,12 +449,18 @@ impl Studio {
         page.eval(READY_JS).await.map(|_| ())
     }
 
-    /// The page at second `t`, as JPEG.
-    async fn frame(&self, t: f64) -> Result<Vec<u8>, String> {
+    /// The page goes to second `t`.
+    async fn show(&self, t: f64) -> Result<(), String> {
         self.page
             .eval(&format!("window.__dcodeFrame({t})"))
             .await
-            .map_err(|e| format!("the page failed at {t:.2} s: {e}"))?;
+            .map(|_| ())
+            .map_err(|e| format!("the page failed at {t:.2} s: {e}"))
+    }
+
+    /// The page at second `t`, as JPEG.
+    async fn frame(&self, t: f64) -> Result<Vec<u8>, String> {
+        self.show(t).await?;
         self.page
             .screenshot(json!({"format": "jpeg", "quality": 95, "optimizeForSpeed": true}))
             .await
@@ -398,13 +481,47 @@ fn frame_times(seconds: f64, fps: u32) -> impl Iterator<Item = f64> {
     (0..n).map(move |i| i as f64 / f64::from(fps))
 }
 
-/// Renders `seconds` of the page into `out` (MP4, with `audio` under it).
-/// Returns what the page logged.
+/// ffmpeg's arguments for the sound: `audio` (quieter under a voice) and the
+/// lines of narration, each at its time. The video is input 0.
+fn sound_args(audio: Option<&Path>, lines: &[Line]) -> Vec<std::ffi::OsString> {
+    let mut args: Vec<std::ffi::OsString> = Vec::new();
+    for file in audio
+        .into_iter()
+        .chain(lines.iter().map(|l| l.wav.as_path()))
+    {
+        args.extend(["-i".into(), file.into()]);
+    }
+    if !lines.is_empty() {
+        let mut graph = String::new();
+        let mut inputs = String::new();
+        let first = usize::from(audio.is_some()) + 1;
+        if audio.is_some() {
+            graph.push_str("[1:a]volume=0.2[m];");
+            inputs.push_str("[m]");
+        }
+        for (i, l) in lines.iter().enumerate() {
+            let ms = (l.at * 1000.0).round() as u64;
+            graph.push_str(&format!("[{}:a]adelay={ms}:all=1[v{i}];", first + i));
+            inputs.push_str(&format!("[v{i}]"));
+        }
+        let n = lines.len() + usize::from(audio.is_some());
+        graph.push_str(&format!("{inputs}amix=inputs={n}:normalize=0[a]"));
+        args.extend(["-filter_complex", &graph, "-map", "0:v", "-map", "[a]"].map(Into::into));
+    }
+    if !args.is_empty() {
+        args.extend(["-c:a", "aac", "-b:a", "192k"].map(Into::into));
+    }
+    args
+}
+
+/// Renders `seconds` of the page into `out` (MP4, with `audio` and the
+/// narration). Returns what the page logged.
 pub async fn render(
     scene: &Scene,
     seconds: f64,
     fps: u32,
     audio: Option<&Path>,
+    lines: &[Line],
     out: &Path,
 ) -> Result<Vec<String>, String> {
     let ffmpeg = ffmpeg().ok_or("ffmpeg isn't installed — /video setup downloads it")?;
@@ -423,9 +540,7 @@ pub async fn render(
     let mut cmd = tokio::process::Command::new(ffmpeg);
     cmd.args(["-loglevel", "error", "-y", "-f", "image2pipe"])
         .args(["-c:v", "mjpeg", "-framerate", &fps.to_string(), "-i", "-"]);
-    if let Some(a) = audio {
-        cmd.arg("-i").arg(a).args(["-c:a", "aac", "-b:a", "192k"]);
-    }
+    cmd.args(sound_args(audio, lines));
     cmd.args(["-c:v", "libx264", "-preset", "medium", "-crf", "18"])
         .args([
             "-vf",
@@ -473,11 +588,7 @@ pub async fn stills(scene: &Scene, times: &[f64], out: &Path) -> Result<Vec<Stri
     let mut at = 0.0;
     for t in wanted {
         while at < t {
-            studio
-                .page
-                .eval(&format!("window.__dcodeFrame({at})"))
-                .await
-                .map_err(|e| format!("the page failed at {at:.2} s: {e}"))?;
+            studio.show(at).await?;
             at += 0.1;
         }
         at = t;
@@ -520,6 +631,49 @@ fn sheet(shots: &[Vec<u8>]) -> Result<image::RgbImage, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line(at: f64, seconds: f64, text: &str) -> Line {
+        Line {
+            at,
+            seconds,
+            text: text.into(),
+            wav: format!("{at}.wav").into(),
+        }
+    }
+
+    #[test]
+    fn captions_follow_the_voice() {
+        let long = "word ".repeat(24);
+        let c = captions(&[line(1.0, 2.0, "Hello there."), line(4.0, 6.0, &long)]);
+        assert_eq!(c[0].text, "Hello there.");
+        assert_eq!((c[0].from, c[0].to), (1.0, 3.0));
+        assert_eq!(c.len(), 3, "{c:?}");
+        assert!(c[1].text.len() <= 80 && c[1].to == c[2].from);
+        assert!((c[2].to - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn music_goes_under_the_voice() {
+        let text = |a: Vec<std::ffi::OsString>| {
+            a.iter()
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert_eq!(text(sound_args(None, &[])), "");
+        let music = Some(Path::new("m.mp3"));
+        assert_eq!(text(sound_args(music, &[])), "-i m.mp3 -c:a aac -b:a 192k");
+        let both = text(sound_args(music, &[line(1.5, 1.0, "a")]));
+        assert!(
+            both.starts_with("-i m.mp3 -i 1.5.wav -filter_complex"),
+            "{both}"
+        );
+        assert!(both.contains("[2:a]adelay=1500:all=1[v0]"), "{both}");
+        assert!(
+            both.contains("[m][v0]amix=inputs=2:normalize=0[a]"),
+            "{both}"
+        );
+    }
 
     #[test]
     fn paths_become_file_urls() {

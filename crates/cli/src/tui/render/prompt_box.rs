@@ -534,10 +534,9 @@ fn call_rows(req: &ApprovalRequest, inner_w: usize) -> Vec<Line<'static>> {
         out.extend(rows.iter().map(line));
     }
     if input["command"].is_string() && own_words && req.description.trim() != text.trim() {
-        out.push(muted(format!(
-            "  {}",
-            truncate_chars(req.description.trim(), w)
-        )));
+        for r in wrap_text(req.description.trim(), w) {
+            out.push(muted(format!("  {r}")));
+        }
     }
     out
 }

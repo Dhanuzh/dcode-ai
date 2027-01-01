@@ -32,6 +32,75 @@ fn model(voice: &str) -> Option<PathBuf> {
     Some(home("voices")?.join(file)).filter(|p| p.is_file())
 }
 
+/// Names of the installed voices.
+fn installed() -> Vec<String> {
+    let mut v: Vec<String> = home("voices")
+        .and_then(|d| std::fs::read_dir(d).ok())
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| Some(e.file_name().to_str()?.strip_suffix(".onnx")?.to_string()))
+        .collect();
+    v.sort();
+    v
+}
+
+/// The voice to read with: `wanted`, else the one chosen with `/talk voice`,
+/// else an English one, else any.
+pub fn pick_voice(wanted: Option<&str>) -> Result<String, String> {
+    let voices = installed();
+    if bin().is_none() || voices.is_empty() {
+        return Err(
+            "there is no voice yet: the user types /talk voice add en_US-lessac-medium (about 90 MB), or leave `narration` out".into(),
+        );
+    }
+    let chosen = home("talk-voice").and_then(|f| std::fs::read_to_string(f).ok());
+    choose(wanted, chosen.as_deref(), &voices)
+}
+
+fn choose(wanted: Option<&str>, chosen: Option<&str>, voices: &[String]) -> Result<String, String> {
+    let have = |name: &str| voices.iter().find(|v| *v == name).cloned();
+    if let Some(w) = wanted.map(str::trim).filter(|w| !w.is_empty()) {
+        return have(w).ok_or_else(|| {
+            format!(
+                "no voice {w} here. Installed: {}. The user adds one with /talk voice add {w}",
+                voices.join(", ")
+            )
+        });
+    }
+    chosen
+        .and_then(|c| have(c.trim().strip_prefix("piper:")?))
+        .or_else(|| voices.iter().find(|v| v.starts_with("en_")).cloned())
+        .or_else(|| voices.first().cloned())
+        .ok_or_else(|| "no Piper voice installed".into())
+}
+
+/// How long a WAV file plays.
+pub fn wav_seconds(path: &Path) -> Result<f64, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    wav_length(&bytes).ok_or_else(|| format!("{} is not a WAV file", path.display()))
+}
+
+fn wav_length(bytes: &[u8]) -> Option<f64> {
+    if bytes.get(..4)? != b"RIFF" || bytes.get(8..12)? != b"WAVE" {
+        return None;
+    }
+    let (mut at, mut rate) = (12, 0u32);
+    loop {
+        let size = u32::from_le_bytes(bytes.get(at + 4..at + 8)?.try_into().ok()?) as usize;
+        let body = at + 8;
+        match bytes.get(at..at + 4)? {
+            b"fmt " => rate = u32::from_le_bytes(bytes.get(body + 8..body + 12)?.try_into().ok()?),
+            // The size written while streaming can be wrong: what is there.
+            b"data" if rate > 0 => {
+                return Some(size.min(bytes.len() - body) as f64 / f64::from(rate));
+            }
+            _ => {}
+        }
+        at = body.checked_add(size)?.checked_add(size % 2)?;
+    }
+}
+
 /// Speaks `text` into the WAV file `out`.
 pub fn speak(voice: &str, text: &str, out: &Path) -> Result<(), String> {
     use std::io::Write;
@@ -63,5 +132,41 @@ pub fn speak(voice: &str, text: &str, out: &Path) -> Result<(), String> {
         Ok(())
     } else {
         Err("piper made no audio".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_wav_says_how_long_it_is() {
+        let mut w = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0".to_vec();
+        w.extend(22050u32.to_le_bytes());
+        w.extend(44100u32.to_le_bytes());
+        w.extend([2, 0, 16, 0]);
+        w.extend(b"data");
+        w.extend(66150u32.to_le_bytes());
+        w.resize(w.len() + 66150, 0);
+        assert_eq!(wav_length(&w), Some(1.5));
+        assert_eq!(wav_length(b"RIFF"), None);
+        assert_eq!(wav_length(&w[..30]), None);
+    }
+
+    #[test]
+    fn the_users_voice_comes_first() {
+        let voices = ["de_DE-thorsten-medium", "en_US-amy-medium"].map(String::from);
+        let pick = |w, c| choose(w, c, &voices);
+        assert_eq!(pick(None, None).unwrap(), "en_US-amy-medium");
+        assert_eq!(
+            pick(None, Some("piper:de_DE-thorsten-medium\n")).unwrap(),
+            "de_DE-thorsten-medium"
+        );
+        assert_eq!(pick(None, Some("system")).unwrap(), "en_US-amy-medium");
+        assert!(
+            pick(Some("fr_FR-x"), None)
+                .unwrap_err()
+                .contains("Installed")
+        );
     }
 }

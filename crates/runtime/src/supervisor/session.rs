@@ -150,6 +150,16 @@ pub async fn cleanup_stale_sessions(session_store: &SessionStore) {
     }
 }
 
+/// The other process that has this session open now.
+pub(super) fn open_elsewhere(meta: &dcode_ai_common::session::SessionMeta) -> Option<u32> {
+    let pid = meta.pid.filter(|p| *p != std::process::id())?;
+    let open = meta.status == SessionStatus::Running
+        // Gone after a crash, when the number may belong to another program.
+        && meta.socket_path.as_ref().is_none_or(|p| p.exists())
+        && is_pid_alive(pid);
+    open.then_some(pid)
+}
+
 fn is_pid_alive(pid: u32) -> bool {
     #[cfg(unix)]
     {

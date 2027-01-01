@@ -35,7 +35,7 @@ impl ToolExecutor for ApplyPatchTool {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "apply_patch".into(),
-            description: "Apply several exact string replacements to ONE file in a single call (a batch of edit_file edits, applied in order — each edit sees the file AFTER the previous edits in this same call, not the original). Prefer this over multiple edit_file calls when changing the same file in more than one place. For a single replacement, use edit_file.".into(),
+            description: "Several edit_file edits to ONE file in one call, applied in order: each sees the file after the ones before it. Use it when a file changes in more than one place.".into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
@@ -45,21 +45,21 @@ impl ToolExecutor for ApplyPatchTool {
                     },
                     "edits": {
                         "type": "array",
-                        "description": "The edits to apply, in order. Each edit's old_text must match the file content as it exists AFTER earlier edits in this array have already been applied.",
+                        "description": "The edits, in order.",
                         "items": {
                             "type": "object",
                             "properties": {
                                 "old_text": {
                                     "type": "string",
-                                    "description": "The exact text to find and replace, verbatim including whitespace and indentation. Must match exactly once at the time this edit runs unless replace_all is set."
+                                    "description": "Exact text to replace, with its whitespace. Must match once unless replace_all is set."
                                 },
                                 "new_text": {
                                     "type": "string",
-                                    "description": "The text to put in place of old_text. May be empty to delete old_text."
+                                    "description": "The new text; empty deletes."
                                 },
                                 "replace_all": {
                                     "type": "boolean",
-                                    "description": "Replace every occurrence of old_text instead of requiring it to match exactly once. Defaults to false."
+                                    "description": "Replace every occurrence. Default false."
                                 }
                             },
                             "required": ["old_text", "new_text"]

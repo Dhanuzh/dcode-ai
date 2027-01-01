@@ -1,13 +1,91 @@
 //! Slash commands that run at once while a turn is going. They touch only
 //! the terminal UI (or the browser choice), never the session runtime the
 //! turn is using, so they don't wait in the "after this turn" queue.
+//! Popups that show the session ([`is_panel`]) work from a copy of it.
 
 use std::sync::{Arc, Mutex};
 
 use crate::tui::state::{DisplayBlock, ToastKind, TuiSessionState};
 
+/// Whether the command only opens a popup or view, or reads
+/// (`repl/panels.rs` runs these, during a turn or not).
+pub fn is_panel(command: &str, rest: &str, tui: bool) -> bool {
+    match command {
+        "/help" | "/keymaps" | "/status" | "/copy" | "/dashboard" | "/dash" | "/transcript"
+        | "/usage" | "/release-notes" | "/models" | "/config" | "/settings" | "/sessions"
+        | "/skills" | "/office" | "/diagram" | "/timeline" | "/auto" | "/files" => {
+            command != "/models" || rest.is_empty()
+        }
+        "/context" | "/agent" | "/agents" | "/login" | "/connect" | "/provider" | "/theme"
+        | "/tasks" => rest.is_empty(),
+        "/permissions" => matches!(rest, "" | "mode"),
+        "/diff" => tui && matches!(rest, "" | "open"),
+        "/mcp" | "/plugins" => tui && rest.is_empty(),
+        "/doctor" => true,
+        // Turning it on or off changes the session.
+        "/memory" => rest.split_whitespace().next() != Some("auto"),
+        "/rename" => tui && !rest.eq_ignore_ascii_case("clear"),
+        "/export" => tui,
+        _ => false,
+    }
+}
+
+/// The panel command and its words in `line`, old names included.
+pub fn panel(line: &str) -> Option<(&'static str, String)> {
+    let t = line.trim();
+    let (cmd, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+    let rest = rest.trim();
+    let (cmd, rest) = match crate::slash_commands::current_name(cmd, rest) {
+        Some((c, r)) => (c, r),
+        // `/resume` alone is the session picker.
+        None if cmd == "/resume" => ("/sessions", rest.to_string()),
+        None => (
+            crate::slash_commands::SLASH_COMMANDS
+                .iter()
+                .copied()
+                .find(|c| *c == cmd)?,
+            rest.to_string(),
+        ),
+    };
+    if cmd == "/sessions" && !rest.is_empty() {
+        return None;
+    }
+    is_panel(cmd, &rest, true).then_some((cmd, rest))
+}
+
+/// What a choice made in a popup does once the turn is over.
+pub fn waits(cmd: &crate::tui::app::TuiCmd) -> Option<String> {
+    use crate::tui::app::TuiCmd as C;
+    Some(match cmd {
+        C::ApplyModelProvider(p) => format!("Switches to {}", p.display_name()),
+        C::SwitchAgent(_) | C::CycleAgent => "The agent profile changes".into(),
+        C::ResumeSession(_) | C::SwitchToSubagent(_) => "The other session opens".into(),
+        C::SwitchProject(_) => "The project changes".into(),
+        C::NewSession => "A new session starts".into(),
+        C::RunCompact => "The conversation is compacted".into(),
+        C::OpenEditor => "The editor opens".into(),
+        C::Choice(crate::tui::choice::ChoiceAction::DoctorFix { .. }, 0) => "The fixes run".into(),
+        _ => return None,
+    })
+}
+
 /// Whether `line` is a command that runs while a turn is going.
 pub fn runs_mid_turn(line: &str) -> bool {
+    runs_here(line) || panel(line).is_some() || model_named(line).is_some()
+}
+
+/// The model in `/models <name>`: like a pick in the popup, it is used from
+/// the agent's next step.
+pub fn model_named(line: &str) -> Option<String> {
+    let mut words = line.split_whitespace();
+    (words.next() == Some("/models"))
+        .then(|| words.next())
+        .flatten()
+        .filter(|_| words.next().is_none())
+        .map(str::to_string)
+}
+
+fn runs_here(line: &str) -> bool {
     let t = line.trim();
     let mut words = t.split_whitespace();
     let Some(cmd) = words.next() else {
@@ -30,10 +108,10 @@ pub fn runs_mid_turn(line: &str) -> bool {
     }
 }
 
-/// Run a command [`runs_mid_turn`] accepted. Returns `false` when it isn't
-/// one (the caller queues it as before).
+/// Run a command that touches only the interface. Returns `false` when it
+/// isn't one (the caller tries [`panel`], else queues it).
 pub async fn run(line: &str, st: &Arc<Mutex<TuiSessionState>>) -> bool {
-    if !runs_mid_turn(line) {
+    if !runs_here(line) {
         return false;
     }
     let t = line.trim();
@@ -198,6 +276,42 @@ mod tests {
     }
 
     #[test]
+    fn popups_open_mid_turn() {
+        for c in [
+            "/models",
+            "/status",
+            "/help",
+            "/config",
+            "/theme",
+            "/permissions",
+            "/permissions mode",
+            "/agents",
+            "/mcp",
+            "/connect",
+            "/resume",
+            "/sessions",
+            "/usage week",
+            "/context",
+            "/diff",
+            "/dashboard",
+            "/plugins",
+            "/doctor",
+            "/memory",
+            "/memory the tests need docker",
+            "/memory tidy",
+            "/rename",
+            "/rename login bug",
+            "/export",
+            "/export notes.md",
+        ] {
+            assert!(runs_mid_turn(c), "{c} waits for the turn");
+        }
+        // Old names of merged commands too.
+        assert_eq!(super::panel("/stats"), Some(("/usage", "stats".into())));
+        assert_eq!(super::panel("/ps"), Some(("/tasks", String::new())));
+    }
+
+    #[test]
     fn queue_drop_and_clear() {
         let mut g = crate::tui::state::TuiSessionState::new(
             "s".into(),
@@ -221,7 +335,20 @@ mod tests {
     #[test]
     fn runtime_commands_wait_for_the_turn() {
         assert!(!runs_mid_turn("/compact"));
-        assert!(!runs_mid_turn("/agents"));
+        assert!(runs_mid_turn("/models claude-opus-5-6"));
+        assert_eq!(
+            super::model_named("/models haiku").as_deref(),
+            Some("haiku")
+        );
+        assert_eq!(super::model_named("/models"), None);
+        assert!(!runs_mid_turn("/theme claude-dark"));
+        assert!(!runs_mid_turn("/tasks stop sh1"));
+        assert!(!runs_mid_turn("/memory auto off"));
+        assert!(!runs_mid_turn("/plugins disable x"));
+        assert!(!runs_mid_turn("/rename clear"));
+        assert!(!runs_mid_turn("/delete"));
+        assert!(!runs_mid_turn("/resume 4f2a"));
+        assert!(!runs_mid_turn("/mcp test files"));
         assert!(!runs_mid_turn("/browser open"));
         assert!(!runs_mid_turn("/split nowhere"));
         assert!(!runs_mid_turn("/btw"));

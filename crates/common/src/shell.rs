@@ -131,7 +131,7 @@ fn apply_shell_args(kind: ShellKind, command_line: &str, mut push: impl FnMut(&s
     match kind {
         ShellKind::Sh => {
             push("-c");
-            push(command_line);
+            push(&crate::delete_guard::guarded(command_line));
         }
         ShellKind::GitBash => {
             // Plain `-c` (not `-lc`): login shells source user profiles, which

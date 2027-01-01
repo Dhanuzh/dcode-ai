@@ -1,5 +1,5 @@
 name: dcode-ai
-description: Run a dcode-ai coding task in your workflow (GitHub Copilot or Claude)
+description: Run a dcode-ai coding task in your workflow (GitHub Copilot, OpenRouter or Claude)
 branding:
   icon: terminal
   color: orange
@@ -13,11 +13,15 @@ inputs:
     required: false
     default: ""
   provider:
-    description: copilot (uses copilot-token) or anthropic
+    description: copilot (uses copilot-token), openrouter (uses openrouter-key) or anthropic
     required: false
     default: copilot
   copilot-token:
     description: GitHub token with Copilot access (COPILOT_GITHUB_TOKEN)
+    required: false
+    default: ""
+  openrouter-key:
+    description: OpenRouter key (OPENROUTER_API_KEY)
     required: false
     default: ""
   allow-writes:
@@ -26,6 +30,10 @@ inputs:
     default: "false"
   allow-shell:
     description: Let the agent run shell commands (implies allow-writes)
+    required: false
+    default: "false"
+  unattended:
+    description: Refuse what needs approval and go on, instead of failing the run
     required: false
     default: "false"
   max-cost:
@@ -73,6 +81,7 @@ runs:
       env:
         DCODE_AI_DEFAULT_PROVIDER: ${{ inputs.provider }}
         COPILOT_GITHUB_TOKEN: ${{ inputs.copilot-token }}
+        OPENROUTER_API_KEY: ${{ inputs.openrouter-key }}
         DCODE_AI_PROMPT: ${{ inputs.prompt }}
         DCODE_AI_SECURITY_BASE: ${{ inputs.security-review }}
         DCODE_AI_SARIF: ${{ inputs.sarif }}
@@ -89,6 +98,7 @@ runs:
         [ -n "${{ inputs.model }}" ] && args+=(--model "${{ inputs.model }}")
         [ "${{ inputs.allow-writes }}" = "true" ] && args+=(--allow-writes)
         [ "${{ inputs.allow-shell }}" = "true" ] && args+=(--allow-shell)
+        [ "${{ inputs.unattended }}" = "true" ] && args+=(--unattended)
         [ -n "${{ inputs.max-cost }}" ] && args+=(--max-cost "${{ inputs.max-cost }}")
         set +e
         dcode-ai "${args[@]}"

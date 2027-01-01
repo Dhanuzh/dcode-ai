@@ -1017,6 +1017,10 @@ pub async fn spawn_child_session(
         sup.agent_mut()
             .tools
             .retain_by_name(|name| allowed.iter().any(|a| a == name));
+        // Asked for by name: no search first.
+        for name in &allowed {
+            sup.agent_mut().tools.activate(name);
+        }
     }
     if let Some(denied) = cfg.agent.as_ref().map(|a| a.disallowed_tools.clone())
         && !denied.is_empty()

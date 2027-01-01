@@ -38,6 +38,7 @@ mod cmd_session;
 mod cmd_settings;
 mod cmd_team;
 mod cmd_work;
+mod panels;
 pub(crate) use cmd_work::bestof_prompt;
 
 /// A downloaded, verified update that needs sudo to install.
@@ -1262,7 +1263,9 @@ impl Repl {
             .with_ansi_colors(true);
 
         // Try to load history from disk
-        if let Some(parent) = self.history_path.parent() {
+        if !self.runtime.config().session.private
+            && let Some(parent) = self.history_path.parent()
+        {
             std::fs::create_dir_all(parent).ok();
             if let Ok(history) = FileBackedHistory::with_file(100, self.history_path.clone()) {
                 builder = builder.with_history(Box::new(history));
@@ -1327,11 +1330,22 @@ impl Repl {
             }
             None => (command, rest),
         };
+        // (`/export` has the whole conversation here.)
+        if command != "/export"
+            && crate::tui::mid_turn::is_panel(command, rest, matches!(out, ReplOutput::Tui(_)))
+        {
+            return self.panels().show(command, rest, out).await;
+        }
 
         match command {
             "/q" | "/quit" | "/exit" => return Ok(false),
             // Leave like /exit (session saved, screen restored), then start
             // again on the binary now installed, in this conversation.
+            "/restart" if self.runtime.config().session.private => {
+                out.eprintln(
+                    "[restart] a private run keeps nothing to come back to: /exit, then `dcode-ai --private`",
+                );
+            }
             "/restart" => {
                 // Nothing said yet: nothing saved to resume, start fresh.
                 let said = self
@@ -1861,6 +1875,13 @@ impl Repl {
             text.push_str("\n  /release-notes for everything");
             g.push_block(crate::tui::state::DisplayBlock::System(text));
         }
+        if self.runtime.config().session.private
+            && let Ok(mut g) = tui_state.lock()
+        {
+            g.push_block(crate::tui::state::DisplayBlock::System(
+                "Private run: this conversation isn't saved and can't be resumed. Changes to your files stay, and the model's provider still sees what you send.".into(),
+            ));
+        }
         // A newer Claude model took the saved one's place: said once.
         if let Some((from, to)) = dcode_ai_common::config::take_model_upgrade()
             && let Ok(mut g) = tui_state.lock()
@@ -2081,6 +2102,27 @@ impl Repl {
         let (answer_tx, mut answer_rx) =
             tokio::sync::mpsc::unbounded_channel::<(String, QuestionSelection)>();
         let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<TuiCmd>();
+        // The interface's commands pass here first: while a command or a turn
+        // runs (this slot is filled), the ones that need no session act now.
+        let mid_turn: Arc<Mutex<Option<Arc<panels::Panels>>>> = Default::default();
+        let (key_tx, mut key_rx) = tokio::sync::mpsc::unbounded_channel::<TuiCmd>();
+        {
+            let (slot, tx, st) = (Arc::clone(&mid_turn), cmd_tx.clone(), tui_state.clone());
+            tokio::spawn(async move {
+                while let Some(cmd) = key_rx.recv().await {
+                    let now = slot.lock().ok().and_then(|s| s.clone());
+                    let later = match now {
+                        Some(panels) => run_mid_turn(cmd, panels, &st).await,
+                        None => Some(cmd),
+                    };
+                    if let Some(cmd) = later
+                        && tx.send(cmd).is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+        }
         let guard_tx = cmd_tx.clone();
         let qp_dispatch = live.clone();
         let question_state = tui_state.clone();
@@ -2183,7 +2225,7 @@ impl Repl {
         let ui = tokio::task::spawn_blocking(move || {
             run_blocking(
                 st,
-                cmd_tx,
+                key_tx,
                 Some(answer_for_tui),
                 Some(approval_for_tui),
                 banner,
@@ -2459,9 +2501,15 @@ impl Repl {
                 pending_cmds.push_back(cmd);
             }
 
+            if let Ok(mut slot) = mid_turn.lock() {
+                *slot = None;
+            }
             let Some(cmd) = pending_cmds.pop_front() else {
                 continue;
             };
+            if let Ok(mut slot) = mid_turn.lock() {
+                *slot = Some(Arc::new(self.panels()));
+            }
             // A new idle period starts after this command.
             idle_compacted = false;
 
@@ -2580,12 +2628,10 @@ impl Repl {
                     }
                 }
                 TuiCmd::CyclePermissionMode => {
-                    let next = match self.runtime.permission_mode() {
-                        PermissionMode::Default => PermissionMode::AcceptEdits,
-                        PermissionMode::AcceptEdits => PermissionMode::Plan,
-                        PermissionMode::Plan => PermissionMode::Auto,
-                        _ => PermissionMode::Default,
-                    };
+                    let next = panels::next_mode(self.runtime.permission_mode());
+                    pending_cmds.push_front(TuiCmd::SetPermissionMode(next));
+                }
+                TuiCmd::SetPermissionMode(next) => {
                     self.set_mode_and_profile(next);
                     if let Ok(mut g) = tui_state.lock() {
                         g.set_agent_profile(&self.current_agent_label);
@@ -3699,32 +3745,12 @@ impl Repl {
                     let tokens_at_start = self.runtime.tokens_processed();
                     let blocks_at_start =
                         tui_state.lock().map(|g| g.blocks.len()).unwrap_or_default();
-                    // Keys sent while the turn runs: UI-only ones (viewing a
-                    // sub-agent, `/term`, `/browser use …`) act now, the
-                    // rest wait for the turn to end, in order.
-                    let sessions_dir = self.sessions_dir();
-                    let turn = {
-                        let runtime = &mut self.runtime;
-                        let fut = async move {
-                            if attachments.is_empty() {
-                                runtime.run_turn(&expanded).await
-                            } else {
-                                runtime.run_turn_with_images(&expanded, attachments).await
-                            }
-                        };
-                        tokio::pin!(fut);
-                        loop {
-                            tokio::select! {
-                                r = &mut fut => break r,
-                                Some(cmd) = cmd_rx.recv() => {
-                                    if let Some(later) =
-                                        run_mid_turn(cmd, &sessions_dir, &tui_state).await
-                                    {
-                                        pending_cmds.push_back(later);
-                                    }
-                                }
-                            }
-                        }
+                    let turn = if attachments.is_empty() {
+                        self.runtime.run_turn(&expanded).await
+                    } else {
+                        self.runtime
+                            .run_turn_with_images(&expanded, attachments)
+                            .await
                     };
                     if let Some(saved) = effort_restore {
                         let _ = self.runtime.apply_dcode_ai_config(saved);
@@ -4796,26 +4822,151 @@ fn spawn_auto_update(st: Arc<Mutex<TuiSessionState>>) {
 }
 
 /// A command that came in while a turn runs: handled now when it needs no
-/// runtime, else handed back to run after the turn.
+/// session, else handed back to run after the turn (and said so).
 async fn run_mid_turn(
     cmd: TuiCmd,
-    sessions_dir: &std::path::Path,
+    panels: Arc<panels::Panels>,
     tui_state: &Arc<Mutex<crate::tui::state::TuiSessionState>>,
 ) -> Option<TuiCmd> {
-    match cmd {
+    let cmd = match cmd {
+        TuiCmd::Submit(line) => match crate::tui::mid_turn::model_named(&line) {
+            Some(name) => TuiCmd::ApplyModel(name),
+            None => TuiCmd::Submit(line),
+        },
+        other => other,
+    };
+    let line = match cmd {
         TuiCmd::ViewSubagent(id) => {
-            view_subagent(id, sessions_dir.to_path_buf(), tui_state).await;
-            None
+            view_subagent(id, panels.sessions_dir(), tui_state).await;
+            return None;
         }
-        TuiCmd::Submit(line) => {
-            if crate::tui::mid_turn::run(&line, tui_state).await {
-                None
-            } else {
-                Some(TuiCmd::Submit(line))
+        TuiCmd::OpenModelPicker => "/models".to_string(),
+        TuiCmd::OpenStatus => "/status".into(),
+        TuiCmd::OpenHelp => "/help".into(),
+        TuiCmd::OpenSessions => "/sessions".into(),
+        TuiCmd::OpenAgentPicker => "/agent".into(),
+        TuiCmd::OpenPermissionPicker => "/permissions mode".into(),
+        TuiCmd::Submit(line) if !is_exit_cmd(&TuiCmd::Submit(line.clone())) => line,
+        TuiCmd::PluginAction(action) => {
+            spawn_plugin_action(Arc::clone(tui_state), action, panels.cmd_tx.clone());
+            return None;
+        }
+        TuiCmd::Choice(crate::tui::choice::ChoiceAction::MemoryTidy { remove }, index) => {
+            cmd_choice::tidy_chosen(remove, index, tui_state).await;
+            return None;
+        }
+        // The turn goes on with the pick from its next step; the same pick
+        // again after the turn saves it.
+        cmd @ (TuiCmd::ApplyModel(_)
+        | TuiCmd::CycleModel(_)
+        | TuiCmd::ApplyPermission(_)
+        | TuiCmd::CyclePermissionMode) => {
+            return Some(change_next_step(cmd, &panels, tui_state));
+        }
+        other => {
+            if let TuiCmd::ApplyTheme(name) = &other {
+                // The look changes now; the setting is saved after the turn.
+                crate::tui::theme::set_by_name(Some(name));
             }
+            if let Ok(mut g) = tui_state.lock()
+                && g.turn_is_going()
+            {
+                if let Some(what) = crate::tui::mid_turn::waits(&other) {
+                    g.show_toast(
+                        format!("{what} when this turn ends"),
+                        crate::tui::state::ToastKind::Info,
+                    );
+                }
+                g.touch_transcript();
+            }
+            return Some(other);
         }
-        other => Some(other),
+    };
+    if crate::tui::mid_turn::run(&line, tui_state).await {
+        return None;
     }
+    if let Some((command, rest)) = crate::tui::mid_turn::panel(&line) {
+        dcode_ai_cli::tui::slash_entries::record_recent_command(command);
+        // `/models` may ask the network: the next key must not wait for it.
+        let st = Arc::clone(tui_state);
+        tokio::spawn(async move {
+            let out = ReplOutput::Tui(&st);
+            if let Err(e) = panels.show(command, &rest, out).await
+                && let Ok(mut g) = st.lock()
+            {
+                g.push_error(e.to_string());
+            }
+        });
+        return None;
+    }
+    // A command picked in a popup waits in the list above the input box, like
+    // a typed one.
+    if line.trim_start().starts_with('/')
+        && let Ok(mut g) = tui_state.lock()
+        && g.turn_is_going()
+    {
+        g.followup_queue.push_back(line);
+        g.touch_transcript();
+        return None;
+    }
+    Some(TuiCmd::Submit(line))
+}
+
+/// A model or permission mode picked while a turn runs. Returns what is left
+/// to do after the turn (saving it).
+fn change_next_step(
+    cmd: TuiCmd,
+    panels: &panels::Panels,
+    tui_state: &Arc<Mutex<crate::tui::state::TuiSessionState>>,
+) -> TuiCmd {
+    use crate::tui::state::ToastKind;
+    let Ok(mut g) = tui_state.lock() else {
+        return cmd;
+    };
+    let cmd = match cmd {
+        TuiCmd::CycleModel(forward) => {
+            let recent = &panels.config().model.recent_models;
+            if recent.len() < 2 {
+                return cmd;
+            }
+            let at = recent.iter().position(|m| *m == g.model).unwrap_or(0);
+            let step = if forward { 1 } else { recent.len() - 1 };
+            TuiCmd::ApplyModel(recent[(at + step) % recent.len()].clone())
+        }
+        TuiCmd::CyclePermissionMode => TuiCmd::SetPermissionMode(panels.next_mode()),
+        other => other,
+    };
+    let (text, kind) = match &cmd {
+        TuiCmd::ApplyModel(name) => match panels.change_model(name) {
+            Ok(model) => {
+                g.model = model.clone();
+                (
+                    format!("{model} takes over at the agent's next step"),
+                    ToastKind::Info,
+                )
+            }
+            Err(e) => (format!("{name}: {e}"), ToastKind::Error),
+        },
+        TuiCmd::ApplyPermission(_) | TuiCmd::SetPermissionMode(_) => {
+            let mode = match &cmd {
+                TuiCmd::ApplyPermission(i) => permission_mode_from_index(*i),
+                TuiCmd::SetPermissionMode(m) => *m,
+                _ => return cmd,
+            };
+            panels.change_mode(mode);
+            g.set_permission_mode(&format!("{mode:?}"));
+            (
+                format!("{mode:?} mode from the agent's next step"),
+                ToastKind::Info,
+            )
+        }
+        _ => return cmd,
+    };
+    if g.turn_is_going() {
+        g.show_toast(text, kind);
+    }
+    g.touch_transcript();
+    cmd
 }
 
 /// Open the read-only view of a sub-agent's conversation (Enter in the

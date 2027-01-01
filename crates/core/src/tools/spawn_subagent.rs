@@ -227,44 +227,39 @@ impl SpawnSubagentTool {
     fn base_definition(&self) -> ToolDefinition {
         ToolDefinition {
             name: "spawn_subagent".into(),
-            description: "Spawn a sub-agent that runs as a separate session to handle a specific \
-                task in parallel. The sub-agent inherits your conversation context and workspace. \
-                Use this to delegate independent tasks (e.g. creating files, running builds) \
-                to child agents that work in isolated git worktrees. The result includes the \
-                agent's id: `send_message` continues it later with its history intact (better \
-                than re-explaining to a new agent)."
+            description: "Hand an independent task to a sub-agent: its own session, in parallel, in its own git worktree, with a summary of this conversation. The result has its id: `send_message` (load it with tool_search) continues it with its history, better than re-explaining to a new one."
                 .into(),
             parameters: serde_json::json!({
                 "type": "object",
                 "properties": {
                     "task": {
                         "type": "string",
-                        "description": "A clear, self-contained description of what the sub-agent should do."
+                        "description": "What to do, clear and self-contained."
                     },
                     "focus_files": {
                         "type": "array",
                         "items": { "type": "string" },
-                        "description": "Optional list of file paths the sub-agent should focus on."
+                        "description": "Files to focus on."
                     },
                     "explore": {
                         "type": "boolean",
-                        "description": "Read-only research (find code, read, summarize): runs on a fast, cheap model with read-only tools and no worktree. Use it for lookups; not for changes."
+                        "description": "Read-only research (find, read, summarize): fast cheap model, no worktree. Not for changes."
                     },
                     "use_worktree": {
                         "type": "boolean",
-                        "description": "If true, the sub-agent runs in an isolated git worktree branch. Defaults to true."
+                        "description": "Its own git worktree branch. Default true."
                     },
                     "run_in_background": {
                         "type": "boolean",
-                        "description": "Start the agent and return at once with its id; you get a <task-notification> when it finishes (agent_output shows progress, agent_kill stops it). Use false when you need the result before your next step."
+                        "description": "Return at once with its id; a <task-notification> comes when it finishes (agent_output shows progress). False when you need the result before your next step."
                     },
                     "fork": {
                         "type": "boolean",
-                        "description": "Start the agent with a copy of this whole conversation instead of a summary — for side work that needs everything discussed so far. Costs more; use only when a summary won't do."
+                        "description": "Give it this whole conversation instead of a summary. Costs more: only when a summary won't do."
                     },
                     "model": {
                         "type": "string",
-                        "description": "Run it on this model (alias like opus, sonnet, haiku, or a model id) instead of the default sub-agent model. For comparing attempts across models; usually leave it out."
+                        "description": "Another model (opus, sonnet, haiku, or a model id), for comparing. Usually leave it out."
                     }
                 },
                 "required": ["task"]

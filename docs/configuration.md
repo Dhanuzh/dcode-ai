@@ -7,6 +7,10 @@ dcode-ai is configured via TOML. Two locations, merged with local overriding glo
 | Global  | `~/.dcode-ai/config.toml`                 |
 | Project | `<workspace>/.dcode-ai/config.local.toml` |
 
+One setting for one run, without touching a file:
+`dcode-ai --set ui.theme=nord --set session.max_cost_usd=2`. It wins over both
+files; a name that doesn't exist is an error.
+
 All sections are optional; every field has a default (see
 `crates/common/src/config.rs`). API keys resolve from the config value first,
 then the environment variable named by `api_key_env`, then the OAuth auth store.
@@ -296,6 +300,8 @@ Exit 2 blocks; JSON output decides like Claude Code's — see
 ## `[web]` — web search / fetch
 
 Configures the `web_search` and `fetch_url` tools (provider keys, enable flags).
+`fetch_url` never opens a cloud server's metadata address (`169.254.169.254`,
+`metadata.google.internal` and similar): it hands out the server's credentials.
 
 ### `[[web.webhooks]]` — event webhooks
 

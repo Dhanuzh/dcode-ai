@@ -485,7 +485,8 @@ fn shell_command(command: &str) -> tokio::process::Command {
 #[cfg(not(windows))]
 fn shell_command(command: &str) -> tokio::process::Command {
     let mut cmd = tokio::process::Command::new("sh");
-    cmd.arg("-lc").arg(command);
+    cmd.arg("-lc")
+        .arg(dcode_ai_common::delete_guard::guarded(command));
     cmd
 }
 

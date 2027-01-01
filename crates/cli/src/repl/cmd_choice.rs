@@ -35,6 +35,20 @@ fn say(st: &Arc<Mutex<TuiSessionState>>, text: String) {
     }
 }
 
+/// The answer to `/memory tidy`. It needs no session, so a turn can go on.
+pub(super) async fn tidy_chosen(
+    remove: Vec<(std::path::PathBuf, String)>,
+    index: usize,
+    st: &Arc<Mutex<TuiSessionState>>,
+) {
+    if index != 0 {
+        say(st, "[memory] left as is".into());
+        return;
+    }
+    let removed = remove_notes(remove).await;
+    say(st, format!("[memory] removed {removed} note(s)"));
+}
+
 impl Repl {
     pub(super) async fn handle_choice(
         &mut self,
@@ -134,13 +148,11 @@ impl Repl {
                     self.apply_doctor_fixes(fixes, st).await;
                 }
             }
-            ChoiceAction::MemoryTidy { remove } => {
-                if index != 0 {
-                    say(st, "[memory] left as is".into());
-                    return;
+            ChoiceAction::MemoryTidy { remove } => tidy_chosen(remove, index, st).await,
+            ChoiceAction::DeleteSession => {
+                if index == 1 {
+                    self.delete_session(&ReplOutput::Tui(st)).await;
                 }
-                let removed = remove_notes(remove).await;
-                say(st, format!("[memory] removed {removed} note(s)"));
             }
         }
     }
@@ -170,77 +182,77 @@ impl Repl {
             g.open_info_modal(format!("dcode-ai/{child_session_id}"), lines);
         }
     }
+}
 
-    /// `/memory tidy`: find duplicate and empty notes and ask before
-    /// removing them.
-    pub(super) async fn memory_tidy(&self, out: &ReplOutput<'_>, apply: bool) {
-        let mut paths = vec![self.runtime.memory_store_path()];
-        if let Some(user) = dcode_ai_runtime::memory_tool::user_memory_path() {
-            paths.insert(0, user);
-        }
-        let mut total = 0;
-        let mut remove = Vec::new();
-        let mut body = Vec::new();
-        for path in paths {
-            let Ok(m) = MemoryStore::new(&path).load().await else {
-                continue;
-            };
-            total += m.notes.len();
-            for r in tidy_plan(&m.notes) {
-                let text: String = r.content.split_whitespace().collect::<Vec<_>>().join(" ");
-                body.push(format!(
-                    "  {}  {} · {}",
-                    r.id,
-                    r.reason,
-                    crate::tui::render_helpers::truncate_chars(&text, 60)
-                ));
-                remove.push((path.clone(), r.id));
-            }
-        }
-        if remove.is_empty() {
-            out.println(&format!(
-                "[memory] already tidy — {total} note(s), no duplicates"
-            ));
-            return;
-        }
-        let n = remove.len();
-        if apply {
-            let removed = remove_notes(remove).await;
-            out.println(&format!("[memory] removed {removed} note(s)"));
-            return;
-        }
-        const SHOWN: usize = 8;
-        let more = body.len().saturating_sub(SHOWN);
-        body.truncate(SHOWN);
-        if more > 0 {
-            body.push(format!("  … {more} more"));
-        }
-        body.insert(0, format!("{n} of {total} notes are duplicates or empty:"));
-        let prompt = ChoicePrompt {
-            title: "Tidy memory".into(),
-            body,
-            options: vec![
-                format!("Remove {n} note{}", if n == 1 { "" } else { "s" }),
-                "Cancel".into(),
-            ],
-            index: 0,
-            esc_index: 1,
-            hint: Some("Esc cancel".into()),
-            action: ChoiceAction::MemoryTidy { remove },
+/// `/memory tidy`: find duplicate and empty notes and ask before
+/// removing them.
+pub(super) async fn memory_tidy(project: &std::path::Path, out: &ReplOutput<'_>, apply: bool) {
+    let mut paths = vec![project.to_path_buf()];
+    if let Some(user) = dcode_ai_runtime::memory_tool::user_memory_path() {
+        paths.insert(0, user);
+    }
+    let mut total = 0;
+    let mut remove = Vec::new();
+    let mut body = Vec::new();
+    for path in paths {
+        let Ok(m) = MemoryStore::new(&path).load().await else {
+            continue;
         };
-        match out {
-            ReplOutput::Tui(st) => {
-                if let Ok(mut g) = st.lock() {
-                    g.choice_prompts.push_front(prompt);
-                    g.touch_transcript();
-                }
+        total += m.notes.len();
+        for r in tidy_plan(&m.notes) {
+            let text: String = r.content.split_whitespace().collect::<Vec<_>>().join(" ");
+            body.push(format!(
+                "  {}  {} · {}",
+                r.id,
+                r.reason,
+                crate::tui::render_helpers::truncate_chars(&text, 60)
+            ));
+            remove.push((path.clone(), r.id));
+        }
+    }
+    if remove.is_empty() {
+        out.println(&format!(
+            "[memory] already tidy — {total} note(s), no duplicates"
+        ));
+        return;
+    }
+    let n = remove.len();
+    if apply {
+        let removed = remove_notes(remove).await;
+        out.println(&format!("[memory] removed {removed} note(s)"));
+        return;
+    }
+    const SHOWN: usize = 8;
+    let more = body.len().saturating_sub(SHOWN);
+    body.truncate(SHOWN);
+    if more > 0 {
+        body.push(format!("  … {more} more"));
+    }
+    body.insert(0, format!("{n} of {total} notes are duplicates or empty:"));
+    let prompt = ChoicePrompt {
+        title: "Tidy memory".into(),
+        body,
+        options: vec![
+            format!("Remove {n} note{}", if n == 1 { "" } else { "s" }),
+            "Cancel".into(),
+        ],
+        index: 0,
+        esc_index: 1,
+        hint: Some("Esc cancel".into()),
+        action: ChoiceAction::MemoryTidy { remove },
+    };
+    match out {
+        ReplOutput::Tui(st) => {
+            if let Ok(mut g) = st.lock() {
+                g.choice_prompts.push_front(prompt);
+                g.touch_transcript();
             }
-            _ => {
-                for l in &prompt.body {
-                    out.println(l);
-                }
-                out.println("[memory] run `/memory tidy apply` to remove them");
+        }
+        _ => {
+            for l in &prompt.body {
+                out.println(l);
             }
+            out.println("[memory] run `/memory tidy apply` to remove them");
         }
     }
 }

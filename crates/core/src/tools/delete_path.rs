@@ -54,6 +54,18 @@ impl ToolExecutor for DeletePathTool {
             }
         };
 
+        let home = dcode_ai_common::config::home_dir();
+        if recursive
+            && let Some(why) = dcode_ai_common::delete_guard::protected(&canonical, home.as_deref())
+        {
+            return ToolResult {
+                call_id: call.id.clone(),
+                success: false,
+                output: String::new(),
+                error: Some(dcode_ai_common::delete_guard::message(&why)),
+            };
+        }
+
         let metadata = match tokio::fs::metadata(&canonical).await {
             Ok(metadata) => metadata,
             Err(err) => {
